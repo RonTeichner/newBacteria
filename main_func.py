@@ -17,6 +17,7 @@ from scipy import interpolate
 from scipy.optimize import minimize
 import os.path
 import pickle
+import pandas as pd
 from torch.utils.data import Dataset, DataLoader
 
 
@@ -570,12 +571,16 @@ def ml_optimization(lineage, mechanismType, bounds):
     N = int(2**5)
     best_nll = np.inf
     mu_us = np.arange(bounds[0][0], bounds[0][1], 0.1)
+    
+    df = pd.DataFrame(columns=['mu_u', 'sigma_u', 'tau_u', 'nll'])
+
     for i,mu_u in enumerate(mu_us):
         print(f'{i}/{len(mu_us)}', end=" ", flush=True)
         for sigma_u in np.arange(bounds[1][0], bounds[1][1], 0.01):
             #print(f'sigma_u = {sigma_u}', end=" ")
             for tau_u in np.arange(bounds[2][0], bounds[2][1], 5):
                 nll = calc_logLikelihood(np.array([mu_u, sigma_u, tau_u]), lineage, mechanismType)
+                df.loc[len(df)] = [mu_u, sigma_u, tau_u, nll]
                 if nll < best_nll:
                     best_nll = nll
                     initialGuess = np.array([mu_u, sigma_u, tau_u])
@@ -588,7 +593,7 @@ def ml_optimization(lineage, mechanismType, bounds):
     nll = res.fun
     
     
-    return mu_u_est, sigma_u_est, tau_u_est, nll
+    return mu_u_est, sigma_u_est, tau_u_est, nll, df
 
 def calc_logLikelihood(x, lineage, mechanismType, batchProcessing=True, returnLikelihoods=False):
     

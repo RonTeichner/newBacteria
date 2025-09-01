@@ -18,7 +18,7 @@ import time
 nGenerations = 100   
 nLineages = 10
 noiseLess = False
-shuffle = True
+shuffle = False
 
 if noiseLess:
     noiseStr = '_noiseless_'
@@ -36,13 +36,13 @@ for tau_u in [40,200,2]:
     for mechanismType in ['sizer', 'adder']:
         starttime = time.time()
         #filename = mechanismType + '_tau_' + str(tau_u) + '_lineages.pt'
-        filename = mechanismType + noiseStr + '_tau_' + str(tau_u) + '_lineages.pt'
+        filename = 'largeDB_' + mechanismType + noiseStr + '_tau_' + str(tau_u) + '_lineages.pt'
         
         lineageDict = pickle.load(open(filename, 'rb'))
         observations, u, ts = lineageDict['observations'], lineageDict['u'], lineageDict['ts']
         # observations: [f, xb, xd, T])
         #print(mechanismType + ' tau_u = ' + str(tau_u) + f': min(T) = {observations[:,:,3].min()}, max(T) = {observations[:,:,3].max()}')
-        print(mechanismType + noiseStr + ' tau_u = ' + str(tau_u) + f': min(u) = {str(round(u.min(),3))}, max(u) = {str(round(u.max(),3))}; min(f) = {str(round(observations[:,:,0].min(),3))}, max(f) = {str(round(observations[:,:,0].max(),3))}, mean(xd[0]) = {str(round(observations[:,0,2].mean(),5))}, var(xd[0]) = {str(round(observations[:,0,2].var(),5))}; mean(xd) = {str(round(observations[:,:,2].mean(),5))}, var(xd) = {str(round(observations[:,:,2].var(),5))}, min(xb) = {str(round(observations[:,:,1].min(),5))}, , max(xb) = {str(round(observations[:,:,1].max(),5))}')
+        print('largeDB_' + mechanismType + noiseStr + ' tau_u = ' + str(tau_u) + f': min(u) = {str(round(u.min(),3))}, max(u) = {str(round(u.max(),3))}; min(f) = {str(round(observations[:,:,0].min(),3))}, max(f) = {str(round(observations[:,:,0].max(),3))}, mean(xd[0]) = {str(round(observations[:,0,2].mean(),5))}, var(xd[0]) = {str(round(observations[:,0,2].var(),5))}; mean(xd) = {str(round(observations[:,:,2].mean(),5))}, var(xd) = {str(round(observations[:,:,2].var(),5))}, min(xb) = {str(round(observations[:,:,1].min(),5))}, , max(xb) = {str(round(observations[:,:,1].max(),5))}')
 
 u0_lim = torch.asarray([0.2, 1.6])
 xb_lim = torch.asarray([0.2, 1.0])
@@ -71,7 +71,7 @@ for lineageIdx in range(nLineages):
             
             starttime = time.time()
             #filename = mechanismType + '_tau_' + str(tau_u) + '_lineages.pt'
-            filename = mechanismType + noiseStr + '_tau_' + str(tau_u) + '_lineages.pt'
+            filename = 'largeDB_' + mechanismType + noiseStr + '_tau_' + str(tau_u) + '_lineages.pt'
             
             lineageDict = pickle.load(open(filename, 'rb'))
             observations, u, ts = lineageDict['observations'][:,:nGenerations], lineageDict['u'], lineageDict['ts']
@@ -86,13 +86,14 @@ for lineageIdx in range(nLineages):
             print('')
             print('gt:' + mechanismType + noiseStr + shuffleStr + f' lineage {lineageIdx} out of {nLineages} nGens={nGenerations}: mu_u_gt = {str(round(mu_u_gt, 4))}, sigma_u_gt = {str(round(sigma_u_gt, 4))}, tau_u_gt = {str(round(tau_u, 4))}. nll_gt = {str(round(nlogLikelihood_gt, 4))}')
             
-            mu_u_est, sigma_u_est, tau_u_est, nloglikelihood_est = ml_optimization(observations[lineageIdx], 'sizer', bounds)
+            mu_u_est, sigma_u_est, tau_u_est, nloglikelihood_est, df = ml_optimization(observations[lineageIdx], 'sizer', bounds)
             sizer_est_dict = {'mu_u_est': mu_u_est, 'sigma_u_est': sigma_u_est, 'tau_u_est': tau_u_est, 'nll': nloglikelihood_est}
-            
+            pickle.dump({'gtDict': gtDict, 'sizer_est_dict': sizer_est_dict, 'df':df}, open(mechanismType + '_Mechanism' + 'sizerEst_' + 'detailedResSingleLineage' + noiseStr + shuffleStr + str(nGenerations) + '_.pt', 'wb'))
             print(f'sizer-est: mu_u_est = {str(round(mu_u_est, 4))}, sigma_u_est = {str(round(sigma_u_est, 4))}, tau_u_est = {str(round(tau_u_est, 4))}. nll_est = {str(round(nloglikelihood_est, 4))}')
             
-            mu_u_est, sigma_u_est, tau_u_est, nloglikelihood_est = ml_optimization(observations[lineageIdx], 'adder', bounds)
+            mu_u_est, sigma_u_est, tau_u_est, nloglikelihood_est, df = ml_optimization(observations[lineageIdx], 'adder', bounds)
             adder_est_dict = {'mu_u_est': mu_u_est, 'sigma_u_est': sigma_u_est, 'tau_u_est': tau_u_est, 'nll': nloglikelihood_est}
+            pickle.dump({'gtDict': gtDict, 'sizer_est_dict': sizer_est_dict, 'df':df}, open(mechanismType + '_Mechanism' + 'adderEst_' + 'detailedResSingleLineage' + noiseStr + shuffleStr + str(nGenerations) + '_.pt', 'wb'))
             #print(mechanismType + f': mu_u_gt = {str(round(mu_u_gt, 4))}, sigma_u_gt = {str(round(sigma_u_gt, 4))}, tau_u_gt = {str(round(tau_u, 4))}. nll_gt = {str(round(nlogLikelihood_gt, 4))}')
             print(f'adder-est: mu_u_est = {str(round(mu_u_est, 4))}, sigma_u_est = {str(round(sigma_u_est, 4))}, tau_u_est = {str(round(tau_u_est, 4))}. nll_est = {str(round(nloglikelihood_est, 4))}')
             
