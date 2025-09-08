@@ -10,15 +10,16 @@ import torch
 from torch import nn
 import numpy as np
 import sys
-import copy
+#import copy
 import matplotlib.pyplot as plt
 import torchsde
-from scipy import interpolate
+#from scipy import interpolate
 from scipy.optimize import minimize
 import os.path
 import pickle
 import pandas as pd
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset#, DataLoader
+from ot.lp import wasserstein_1d
 
 
 class FPTDTestDataset(Dataset):
@@ -87,6 +88,95 @@ class FPTDDataset(Dataset):
         x = torch.cat((paramsDict['u0'], paramsDict['barrier']['xb'], paramsDict['barrier']['alpha'], paramsDict['theta_u']['mu_u'], paramsDict['theta_u']['sigma_u'], paramsDict['theta_u']['tau_u']))
         return x, self.hist_list[idx]
 
+
+
+
+def w1_pot_loss(esthists: torch.Tensor,
+                target: torch.Tensor,
+                bin_pos: torch.Tensor | None = None,
+                eps: float = 1e-12) -> torch.Tensor:
+    """
+    Differentiable W1 between 1D histograms on a (possibly uniform) grid.
+    esthists, target: (B, n_bins) densities such that sum(density*dx)=1.
+    Returns: scalar mean W1 across the batch (in 'minutes' units).
+    """
+    # Use provided grid (bin edges) if available; otherwise assume unit spacing.
+    # Since this function lives in main_func.py, we can fetch your global bins:
+    bin_edges_np = get_FTPD_bins()  # numpy array of length n_bins+1
+    device = esthists.device
+    dtype = esthists.dtype
+
+    bin_edges = torch.tensor(bin_edges_np, device=device, dtype=dtype)      # (n+1,)
+    dx = torch.diff(bin_edges)                                              # (n,)
+
+    # Convert densities -> masses
+    p = esthists * dx[None, :]  # (B, n)
+    q = target   * dx[None, :]  # (B, n)
+
+    # CDF difference (in mass units)
+    cdf_diff = torch.cumsum(p - q, dim=-1)                                  # (B, n)
+
+    # Integral of |F_p - F_q| over x ≈ sum_i |cdf_diff_i| * dx_i
+    w1 = (cdf_diff.abs() * dx[None, :]).sum(dim=-1)                         # (B,)
+    return w1.mean()
+
+
+class Wasserstein1DLoss(nn.Module):
+    def __init__(self, reduction: str = "mean", normalize: bool = True, eps: float = 1e-12):
+        """
+        Computes W1 between batched 1D histograms on a uniform grid.
+
+        Args:
+            reduction: "none" | "mean" | "sum"
+            normalize: if True, renormalizes each histogram to sum to 1
+            eps: small constant to avoid div-by-zero during normalization
+        """
+        super().__init__()
+        assert reduction in ("none", "mean", "sum")
+        self.reduction = reduction
+        self.normalize = normalize
+        self.eps = eps
+
+    def forward(self, p: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
+        """
+        p, q: tensors of shape (B, n_bins)
+        Returns: scalar if reduction != "none", else (B,)
+        """
+        if self.normalize:
+            p = p.clamp_min(0)
+            q = q.clamp_min(0)
+            p = p / (p.sum(dim=-1, keepdim=True) + self.eps)
+            q = q / (q.sum(dim=-1, keepdim=True) + self.eps)
+
+        # CDF difference
+        cdf_diff = torch.cumsum(p - q, dim=-1)            # (B, n_bins)
+        w1 = cdf_diff.abs().sum(dim=-1)                   # uniform bin width = 1
+
+        if self.reduction == "mean":
+            return w1.mean()
+        elif self.reduction == "sum":
+            return w1.sum()
+        else:
+            return w1  # per-sample
+
+def w1_torch_cdf(esthists: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """
+    esthists, target: (B, n_bins) DENSITIES s.t. sum(density*dx)=1
+    Returns mean W1 across batch in 'minutes'.
+    """
+    device, dtype = esthists.device, esthists.dtype
+    bin_edges = torch.tensor(get_FTPD_bins(), device=device, dtype=dtype)
+    dx = torch.diff(bin_edges)  # (n,)
+
+    # densities -> masses
+    p = esthists * dx[None, :]
+    q = target   * dx[None, :]
+
+    cdf_diff = torch.cumsum(p - q, dim=-1)          # (B, n)
+    w1 = (cdf_diff.abs() * dx[None, :]).sum(-1)     # (B,)
+    return w1.mean()
+
+
 class ResBlock(torch.nn.Module):
     def __init__(self, input_size, output_size):
         super().__init__()
@@ -102,10 +192,11 @@ class ResBlock(torch.nn.Module):
         return torch.nn.ReLU()(input)
     
 class PyTorchMLP(torch.nn.Module):
-    def __init__(self, num_features, num_outputs, means, stds):
+    def __init__(self, num_features, num_outputs, means, stds, softMax=False):
         super().__init__()
         self.means = means
         self.stds = stds
+        self.softmax = softMax
         
         self.bin_edges = torch.tensor(get_FTPD_bins(), dtype=torch.float)
         self.bin_width = torch.diff(self.bin_edges)[0]
@@ -115,25 +206,48 @@ class PyTorchMLP(torch.nn.Module):
         self.t = torch.arange(0,60,5) # min
         #np.diff(bin_edges)*hist).sum()
         
-        self.all_layers = torch.nn.Sequential(
-            # 1st hidden layer
-            torch.nn.Linear(num_features + 3*len(self.t), self.intermediateWidth),
-            self.resBlock(self.intermediateWidth, self.intermediateWidth),
-            self.resBlock(self.intermediateWidth, self.intermediateWidth),
-            self.resBlock(self.intermediateWidth, self.intermediateWidth),
-            self.resBlock(self.intermediateWidth, self.intermediateWidth),
-            self.resBlock(self.intermediateWidth, self.intermediateWidth),
-            self.resBlock(self.intermediateWidth, self.intermediateWidth),
-            
-            
-            # output layer
-            #torch.nn.Linear(self.intermediateWidth, 512),
-            #torch.nn.ReLU(),
-            #torch.nn.Linear(512, num_outputs),
-            torch.nn.Linear(self.intermediateWidth, num_outputs),
-            torch.nn.Softmax(dim=-1)
-            #torch.nn.ReLU()
-        )
+        if self.softmax:
+            self.all_layers = torch.nn.Sequential(
+                # 1st hidden layer
+                torch.nn.Linear(num_features + 3*len(self.t), self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                
+                
+                # output layer
+                #torch.nn.Linear(self.intermediateWidth, 512),
+                #torch.nn.ReLU(),
+                #torch.nn.Linear(512, num_outputs),
+                torch.nn.Linear(self.intermediateWidth, num_outputs),
+                
+                torch.nn.Softmax(dim=-1)
+                #torch.nn.ReLU()
+            )
+        else:
+            self.all_layers = torch.nn.Sequential(
+                # 1st hidden layer
+                torch.nn.Linear(num_features + 3*len(self.t), self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                self.resBlock(self.intermediateWidth, self.intermediateWidth),
+                
+                
+                # output layer
+                #torch.nn.Linear(self.intermediateWidth, 512),
+                #torch.nn.ReLU(),
+                #torch.nn.Linear(512, num_outputs),
+                torch.nn.Linear(self.intermediateWidth, num_outputs)#,
+                
+                #torch.nn.Softmax(dim=-1)
+                #torch.nn.ReLU()
+            )
 
     def forward(self, x):
         
@@ -148,9 +262,26 @@ class PyTorchMLP(torch.nn.Module):
         
         x = (x - self.means[None].expand(x.shape[0],-1))/self.stds[None].expand(x.shape[0],-1)
         
-        hists = self.all_layers(torch.cat((x, (cellSize-self.means[1])/self.stds[1], (addedSize-self.means[1])/self.stds[1], (noiselessThreshold-self.means[3])/self.stds[3]), dim=1)) / self.bin_width
+        if self.softmax:
+            hists = self.all_layers(torch.cat((x, (cellSize-self.means[1])/self.stds[1], (addedSize-self.means[1])/self.stds[1], (noiselessThreshold-self.means[3])/self.stds[3]), dim=1)) / self.bin_width
+        else:
+            # In PyTorchMLP.forward (replace last line):
+            logits = self.all_layers(torch.cat(
+                (x,
+                 (cellSize - self.means[1]) / self.stds[1],
+                 (addedSize - self.means[1]) / self.stds[1],
+                 (noiselessThreshold - self.means[3]) / self.stds[3]),
+                dim=1
+            ))
+            
+            # Positive values with softer saturation than Softmax:
+            dens_pos = torch.nn.functional.softplus(logits) + 1e-12  # (B, n_bins)
+            
+            dx = self.bin_width  # constant 0.5
+            mass = dens_pos * dx                      # mass per bin
+            mass = mass / (mass.sum(dim=-1, keepdim=True) + 1e-12)   # sum(mass)=1
+            hists = mass / dx                         # back to density so that sum(hists*dx)=1
         
-        #hists = hists / (torch.diff(self.bin_edges)[None].expand(hists.shape[0],-1)*hists).sum(dim=1).unsqueeze(-1).expand(-1,hists.shape[1])
         return hists
     
 
@@ -422,7 +553,7 @@ def calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=None, mec
         if not(query_T is None):
             indices = np.logical_and(query_T >= binStarts, query_T < binStops)
             if indices.any():
-                f_T_adder = hist_sizer[indices][0]
+                f_T_adder = hist_adder[indices][0]
             else:
                 f_T_adder = 0
         else:
