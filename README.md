@@ -61,10 +61,7 @@ The framework accounts for fluctuating thresholds modeled as an Ornstein-Uhlenbe
 
 ## Usage
 
-1. Generate lineage data:
-```bash
-python createLineagesDump.py
-```
+1. Generate and analyze lineage data using the provided notebook [BacteriaDataVisualization.ipynb](BacteriaDataVisualization.ipynb)
 
 2. Train FPTD neural networks:
 ```bash
@@ -76,9 +73,8 @@ python learnFPTD.py
 python ml_estimation.py
 ```
 
-4. Generate visualizations:
+4. Generate likelihood visualizations:
 ```bash
-python correlationPlots.py
 python nll_contours.py
 ```
 
