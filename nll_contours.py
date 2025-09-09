@@ -12,6 +12,42 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
+# nll_contours.py
+
+import pickle
+
+
+# ---------- Configuration ----------
+sizer_mechanism = False
+if sizer_mechanism:
+    # Load pickle files and save to CSV
+    data = pickle.load(open('sizer_Mechanism_sizerEst_detailedResSingleLineage100_.pt.pt', 'rb'))
+    nll_df = data['df']
+    nll_df.to_csv('sizer_Mechanism_nll_df_full_sizer.csv')
+    
+    data = pickle.load(open('sizer_Mechanism_adderEst_detailedResSingleLineage100_.pt.pt', 'rb'))
+    nll_df = data['df']
+    nll_df.to_csv('sizer_Mechanism_nll_df_full_adder.csv')
+    
+    CSV_PATH_sizer = Path("sizer_Mechanism_nll_df_full_sizer.csv")
+    CSV_PATH_adder = Path("sizer_Mechanism_nll_df_full_adder.csv")
+else:
+    # Load pickle files and save to CSV
+    data = pickle.load(open('adder_Mechanism_sizerEst_detailedResSingleLineage100_.pt', 'rb'))
+    nll_df = data['df']
+    nll_df.to_csv('adder_Mechanism_nll_df_full_sizer.csv')
+    
+    data = pickle.load(open('adder_Mechanism_adderEst_detailedResSingleLineage100_.pt', 'rb'))
+    nll_df = data['df']
+    nll_df.to_csv('adder_Mechanism_nll_df_full_adder.csv')
+    
+    CSV_PATH_sizer = Path("adder_Mechanism_nll_df_full_sizer.csv")
+    CSV_PATH_adder = Path("adder_Mechanism_nll_df_full_adder.csv")
+
+OUT_DIR = Path(".")
+OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+# Rest of your existing nll_contours.py code...
 
 # ---------- Configuration ----------
 sizer_mechanism = False
