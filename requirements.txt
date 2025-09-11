@@ -1,8 +1,17 @@
-numpy
-pandas
-matplotlib
-scipy
-scikit-learn
-jupyter
-notebook
-ipykernel
+# Base scientific stack
+numpy>=1.23
+scipy>=1.10
+pandas>=1.5
+matplotlib>=3.6
+
+# Machine learning
+# If you need GPU acceleration, install torch from https://pytorch.org/get-started/locally/ with the right CUDA/ROCm wheel
+# and then adjust this pin accordingly (or uninstall/reinstall torch after `pip install -r requirements.txt`).
+torch>=2.6,<3.0
+
+# SDE solvers built on PyTorch
+# torchsde requires PyTorch and provides torchsde.sdeint used by the code
+torchsde>=0.2.6
+
+# Optimal Transport library (imported as `ot`)
+POT>=0.9.5
