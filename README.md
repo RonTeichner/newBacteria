@@ -67,13 +67,13 @@ The framework accounts for fluctuating thresholds modeled as an Ornstein-Uhlenbe
 ```bash
 python learnFPTD.py
 ```
-The train script generates a dataset. Another option is to download our generated dataset [here](https://technionmail-my.sharepoint.com/:f:/r/personal/ron_teichner_technion_ac_il/Documents/Bacteria/Paper%20backups/NuralNetDataset?csf=1).
+The train script generates a dataset. Another option is to download our generated dataset [here](https://technionmail-my.sharepoint.com/:f:/r/personal/ron_teichner_technion_ac_il/Documents/Bacteria/Paper%20backups/NuralNetDataset?csf=1), and place the files in the directory of the project. Then the script will only train the neural network.
 
 3. Run likelihood analysis:
 ```bash
 python ml_estimation.py
 ```
-The analysis runs on lineasges that are generated using [createLineagesDump.py](createLineagesDump.py). Another option is to download our generated lineages [here](https://technionmail-my.sharepoint.com/:f:/r/personal/ron_teichner_technion_ac_il/Documents/Bacteria/Paper%20backups/LineageDataset?csf=1&web=1&e=HY5hKy).
+The analysis runs on lineasges that are generated using [createLineagesDump.py](createLineagesDump.py). Rather then creating the lineages, another option is to download our generated lineages [here](https://technionmail-my.sharepoint.com/:f:/r/personal/ron_teichner_technion_ac_il/Documents/Bacteria/Paper%20backups/LineageDataset?csf=1&web=1&e=HY5hKy).
 
 4. Generate likelihood visualizations:
 ```bash
