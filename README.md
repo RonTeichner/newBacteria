@@ -100,10 +100,6 @@ If you use this code in your research, please cite our paper:
 }
 ```
 
-## License
-
-[Add license information]
-
 ## Contributors
 
 - Ron Teichner
