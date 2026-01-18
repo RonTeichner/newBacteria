@@ -1,0 +1,1102 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{mathtools}
+\usepackage{algorithm, algorithmic}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+% Theorem environments
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+\title{Mathematical Framework for Parametric Modeling of First Passage Time Distributions in Bacterial Cell Division}
+\author{}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Bacterial cell division is fundamentally a stochastic process governed by growth dynamics and threshold-crossing events. We present a rigorous mathematical framework for modeling First Passage Time Distributions (FPTDs) arising from Ornstein-Uhlenbeck processes with division mechanisms. This document establishes the theoretical foundation for parametric distribution modeling, comparing it to histogram-based approaches, and provides comprehensive treatment of candidate distributions, maximum likelihood estimation, model selection criteria, and goodness-of-fit tests. We establish theoretical predictions favoring the Inverse Gaussian distribution based on first passage time theory for Brownian motion with drift.
+\end{abstract}
+
+\section{Introduction and Problem Formulation}
+
+\subsection{Biological Context}
+
+Bacterial cell division represents one of the most fundamental biological processes, wherein a single cell grows over time and divides into two daughter cells. This process exhibits inherent stochasticity arising from molecular-level fluctuations in growth rate, cell size sensing mechanisms, and division apparatus assembly. Understanding the statistical properties of division timing—the \emph{first passage time} to a division event—is crucial for elucidating cellular control mechanisms.
+
+The key observables in experimental studies are:
+\begin{itemize}
+    \item Initial cell size at birth: $x_b$
+    \item Cell size at division: $x_d$
+    \item Division time (interdivision time): $T$
+    \item Growth trajectory: $x(t)$ for $t \in [0, T]$
+\end{itemize}
+
+Two competing hypotheses govern how cells decide when to divide:
+\begin{enumerate}
+    \item \textbf{Sizer mechanism}: Division occurs when cell size $x(t)$ reaches a threshold $x_b + u(t)$
+    \item \textbf{Adder mechanism}: Division occurs when added size $\Delta(t) = x(t) - x_b$ reaches a threshold $u(t)$
+\end{enumerate}
+
+In both cases, the threshold $u(t)$ is not constant but fluctuates stochastically according to cellular noise processes.
+
+\subsection{Stochastic Differential Equation Model}
+
+The threshold dynamics are modeled as an Ornstein-Uhlenbeck (OU) process, which describes mean-reverting stochastic evolution:
+
+\begin{equation}
+\label{eq:ou_process}
+du(t) = \frac{\mu_u - u(t)}{\tau_u} dt + \sigma_u dW(t)
+\end{equation}
+
+where:
+\begin{itemize}
+    \item $u(t)$ is the division threshold at time $t$
+    \item $\mu_u > 0$ is the long-term mean threshold
+    \item $\tau_u > 0$ is the correlation timescale (relaxation time)
+    \item $\sigma_u > 0$ is the noise magnitude
+    \item $W(t)$ is a standard Wiener process (Brownian motion)
+\end{itemize}
+
+\begin{proposition}[OU Process Solution]
+The solution to equation~\eqref{eq:ou_process} with initial condition $u(0) = u_0$ is:
+\begin{equation}
+\label{eq:ou_solution}
+u(t) = \mu_u + (u_0 - \mu_u) e^{-t/\tau_u} + \sigma_u \int_0^t e^{-(t-s)/\tau_u} dW(s)
+\end{equation}
+\end{proposition}
+
+\begin{proof}
+See Appendix A for detailed derivation using integrating factor method.
+\end{proof}
+
+The statistical properties of $u(t)$ are:
+\begin{align}
+\mathbb{E}[u(t)] &= \mu_u + (u_0 - \mu_u) e^{-t/\tau_u} \label{eq:ou_mean} \\
+\text{Var}[u(t)] &= \sigma_u^2 \tau_u (1 - e^{-2t/\tau_u}) \label{eq:ou_variance} \\
+\lim_{t \to \infty} \mathbb{E}[u(t)] &= \mu_u, \quad \lim_{t \to \infty} \text{Var}[u(t)] = \sigma_u^2 \tau_u \label{eq:ou_stationary}
+\end{align}
+
+Cell growth follows deterministic exponential dynamics:
+\begin{equation}
+\label{eq:cell_growth}
+x(t) = x_b e^{\alpha t}
+\end{equation}
+where $\alpha > 0$ is the (assumed constant) specific growth rate.
+
+\subsection{Division Mechanisms}
+
+\begin{definition}[Sizer Mechanism]
+Under the sizer mechanism, division occurs at the first time $T$ when cell size crosses the threshold:
+\begin{equation}
+\label{eq:sizer_mechanism}
+T = \inf\{t > 0 : x(t) \geq x_b + u(t)\}
+\end{equation}
+\end{definition}
+
+\begin{definition}[Adder Mechanism]
+Under the adder mechanism, division occurs at the first time $T$ when added size crosses the threshold:
+\begin{equation}
+\label{eq:adder_mechanism}
+T = \inf\{t > 0 : \Delta(t) = x(t) - x_b \geq u(t)\}
+\end{equation}
+\end{definition}
+
+For the sizer mechanism with exponential growth, the condition becomes:
+\begin{equation}
+x_b e^{\alpha T} = x_b + u(T)
+\end{equation}
+
+For the adder mechanism:
+\begin{equation}
+x_b (e^{\alpha T} - 1) = u(T)
+\end{equation}
+
+\subsection{First Passage Time Distribution (FPTD)}
+
+\begin{definition}[FPTD]
+The First Passage Time Distribution is the probability density function $p(T \mid \boldsymbol{\theta})$ of the division time $T$, conditioned on the model parameters:
+\begin{equation}
+\boldsymbol{\theta} = (u_0, x_b, \alpha, \mu_u, \sigma_u, \tau_u)
+\end{equation}
+\end{definition}
+
+Given parameters $\boldsymbol{\theta}$, we can simulate $N$ cell divisions to obtain a sample $\{T_1, T_2, \ldots, T_N\}$ of first passage times. The FPTD characterizes the distribution of $T$.
+
+\section{Current Approach: Histogram-Based Neural Network}
+
+\subsection{Discretization}
+
+The current implementation discretizes the time domain into a finite set of bins. Specifically:
+
+\begin{itemize}
+    \item Number of bins: $n_{\text{bins}} = 721$
+    \item Time range: $[0, 360]$ minutes
+    \item Bin width: $\Delta t = 0.5$ minutes
+    \item Bin edges: $\{t_0 = 0, t_1 = 0.5, \ldots, t_{721} = 360\}$
+\end{itemize}
+
+The histogram representation of the FPTD is a vector $\mathbf{h} = (h_1, h_2, \ldots, h_{721})$ where $h_i$ is the probability density in bin $i$, normalized such that:
+\begin{equation}
+\sum_{i=1}^{721} h_i \cdot \Delta t = 1
+\end{equation}
+
+\subsection{Neural Network Formulation}
+
+The current model is a deep neural network that maps input parameters to output histograms:
+
+\begin{equation}
+f_{\text{NN}}: \mathbb{R}^6 \to \mathbb{R}^{721}
+\end{equation}
+
+\noindent\textbf{Architecture:}
+\begin{itemize}
+    \item Input layer: 6 parameters (normalized by training statistics)
+    \item Hidden layers: Multiple residual blocks with ReLU activations
+    \item Intermediate features include time-dependent quantities at reference times $\mathbf{t} = (0, 5, 10, \ldots, 55)$ min:
+    \begin{align}
+        \text{Cell size:} \quad &x(t_j) = x_b e^{\alpha t_j} \\
+        \text{Added size:} \quad &\Delta(t_j) = x_b (e^{\alpha t_j} - 1) \\
+        \text{Mean threshold:} \quad &\bar{u}(t_j) = \mu_u + (u_0 - \mu_u) e^{-t_j/\tau_u}
+    \end{align}
+    Total features: $6 + 3 \times 12 = 42$
+    \item Output layer: 721 logits
+    \item Final transformation: Either Softmax (early versions) or Softplus with normalization
+\end{itemize}
+
+For the Softplus approach, the output is computed as:
+\begin{align}
+\text{logits}_i &= \text{NN}_i(\boldsymbol{\theta}) \\
+d_i &= \text{softplus}(\text{logits}_i) + \epsilon \\
+m_i &= d_i \cdot \Delta t \\
+h_i &= \frac{m_i}{\sum_{j=1}^{721} m_j} \cdot \frac{1}{\Delta t}
+\end{align}
+
+This ensures $h_i > 0$ and $\sum_i h_i \cdot \Delta t = 1$.
+
+\subsection{Loss Function: Wasserstein-1 Distance}
+
+The network is trained to minimize the Wasserstein-1 (W1) distance between predicted and target histograms:
+
+\begin{definition}[Wasserstein-1 Distance]
+For two probability measures $P$ and $Q$ on $\mathbb{R}$, the Wasserstein-1 (Earth Mover's) distance is:
+\begin{equation}
+\label{eq:w1_continuous}
+W_1(P, Q) = \int_{-\infty}^{\infty} |F_P(t) - F_Q(t)| \, dt
+\end{equation}
+where $F_P$ and $F_Q$ are the cumulative distribution functions.
+\end{definition}
+
+For discrete histograms $\mathbf{h}^{\text{pred}}$ and $\mathbf{h}^{\text{target}}$:
+
+\begin{equation}
+\label{eq:w1_discrete}
+W_1(\mathbf{h}^{\text{pred}}, \mathbf{h}^{\text{target}}) = \sum_{i=1}^{721} \left| \sum_{j=1}^{i} (h_j^{\text{pred}} - h_j^{\text{target}}) \Delta t \right| \cdot \Delta t
+\end{equation}
+
+The training objective is:
+\begin{equation}
+\mathcal{L} = \frac{1}{B} \sum_{k=1}^{B} W_1(\mathbf{h}_k^{\text{pred}}, \mathbf{h}_k^{\text{target}})
+\end{equation}
+where $B$ is the batch size.
+
+\textbf{Properties of W1:}
+\begin{itemize}
+    \item Units: Same as data domain (minutes)
+    \item Interpretation: Average distance probability mass must be moved
+    \item Differentiable: Suitable for gradient-based optimization
+    \item Sensitive to shift: Captures location differences well
+\end{itemize}
+
+\section{Proposed Approach: Parametric Distribution Modeling}
+
+\subsection{Motivation}
+
+The histogram approach has several limitations:
+\begin{enumerate}
+    \item \textbf{High dimensionality}: 721 output values requires large model capacity
+    \item \textbf{Limited interpretability}: Individual bin values lack physical meaning
+    \item \textbf{Discretization artifacts}: Fixed grid may not align with natural scales
+    \item \textbf{Inefficient}: Most probability mass concentrated in small region
+    \item \textbf{Generalization}: Difficult to extrapolate beyond training time range
+\end{enumerate}
+
+\subsection{Parametric Model}
+
+Instead of predicting 721 histogram values, we propose predicting $k$ parameters of a parametric distribution:
+
+\begin{equation}
+f_{\text{NN}}: \mathbb{R}^6 \to \mathbb{R}^k
+\end{equation}
+
+where typically $k \in \{2, 3, 5\}$ depending on the chosen distribution.
+
+\textbf{Advantages:}
+\begin{itemize}
+    \item \textbf{Dimensionality reduction}: $721 \to k$ (99.7\% reduction for $k=2$)
+    \item \textbf{Interpretability}: Parameters have statistical meaning
+    \item \textbf{Smoothness}: No discretization artifacts
+    \item \textbf{Efficiency}: Smaller output layer, faster inference
+    \item \textbf{Theoretical grounding}: Parameters may relate to physical quantities
+\end{itemize}
+
+\section{Candidate Parametric Distributions}
+
+We consider six candidate distributions, each motivated by different theoretical or empirical considerations.
+
+\subsection{Gamma Distribution}
+
+\begin{definition}[Gamma Distribution]
+A random variable $T$ follows a Gamma distribution with shape parameter $k > 0$ and scale parameter $\theta > 0$, denoted $T \sim \text{Gamma}(k, \theta)$, if its PDF is:
+\begin{equation}
+p(t \mid k, \theta) = \frac{1}{\Gamma(k) \theta^k} t^{k-1} e^{-t/\theta}, \quad t > 0
+\end{equation}
+where $\Gamma(k) = \int_0^\infty x^{k-1} e^{-x} dx$ is the gamma function.
+\end{definition}
+
+\textbf{Properties:}
+\begin{align}
+\text{Mean:} \quad &\mu = k\theta \\
+\text{Variance:} \quad &\sigma^2 = k\theta^2 \\
+\text{Skewness:} \quad &\gamma = \frac{2}{\sqrt{k}} \\
+\text{Mode:} \quad &(k-1)\theta \text{ for } k \geq 1
+\end{align}
+
+\textbf{CDF:}
+\begin{equation}
+F(t \mid k, \theta) = \frac{\gamma(k, t/\theta)}{\Gamma(k)}
+\end{equation}
+where $\gamma(k, x) = \int_0^x t^{k-1} e^{-t} dt$ is the lower incomplete gamma function.
+
+\textbf{Parameter constraints:}
+\begin{equation}
+k > 0, \quad \theta > 0
+\end{equation}
+
+\textbf{Remarks:}
+The Gamma distribution is a flexible two-parameter family capable of modeling right-skewed data. It is commonly used for waiting times and arises as the sum of $k$ exponential random variables.
+
+\subsection{Log-Normal Distribution}
+
+\begin{definition}[Log-Normal Distribution]
+A random variable $T$ follows a log-normal distribution if $\log(T)$ is normally distributed. With parameters $\mu \in \mathbb{R}$ and $\sigma > 0$, the PDF is:
+\begin{equation}
+p(t \mid \mu, \sigma) = \frac{1}{t \sigma \sqrt{2\pi}} \exp\left(-\frac{(\log t - \mu)^2}{2\sigma^2}\right), \quad t > 0
+\end{equation}
+\end{definition}
+
+\textbf{Properties:}
+\begin{align}
+\text{Mean:} \quad &\mathbb{E}[T] = \exp\left(\mu + \frac{\sigma^2}{2}\right) \\
+\text{Variance:} \quad &\text{Var}[T] = \left[\exp(\sigma^2) - 1\right] \exp(2\mu + \sigma^2) \\
+\text{Skewness:} \quad &\gamma = \left[\exp(\sigma^2) + 2\right] \sqrt{\exp(\sigma^2) - 1} \\
+\text{Mode:} \quad &\exp(\mu - \sigma^2)
+\end{align}
+
+\textbf{CDF:}
+\begin{equation}
+F(t \mid \mu, \sigma) = \Phi\left(\frac{\log t - \mu}{\sigma}\right)
+\end{equation}
+where $\Phi$ is the standard normal CDF.
+
+\textbf{Parameter constraints:}
+\begin{equation}
+\mu \in \mathbb{R}, \quad \sigma > 0
+\end{equation}
+
+\textbf{Remarks:}
+Log-normal distributions arise naturally when the logarithm of the quantity is the sum of many small independent effects (central limit theorem in log-space). Common for positive-valued quantities in biology.
+
+\subsection{Inverse Gaussian (Wald) Distribution}
+
+\begin{definition}[Inverse Gaussian Distribution]
+A random variable $T$ follows an Inverse Gaussian distribution with mean parameter $\mu > 0$ and shape parameter $\lambda > 0$, denoted $T \sim \text{IG}(\mu, \lambda)$, if its PDF is:
+\begin{equation}
+\label{eq:invgauss_pdf}
+p(t \mid \mu, \lambda) = \sqrt{\frac{\lambda}{2\pi t^3}} \exp\left(-\frac{\lambda(t - \mu)^2}{2\mu^2 t}\right), \quad t > 0
+\end{equation}
+\end{definition}
+
+\textbf{Properties:}
+\begin{align}
+\text{Mean:} \quad &\mathbb{E}[T] = \mu \\
+\text{Variance:} \quad &\text{Var}[T] = \frac{\mu^3}{\lambda} \\
+\text{Skewness:} \quad &\gamma = 3\sqrt{\frac{\mu}{\lambda}} \\
+\text{Mode:} \quad &\mu\left(\sqrt{1 + \frac{9\mu^2}{4\lambda^2}} - \frac{3\mu}{2\lambda}\right)
+\end{align}
+
+\textbf{CDF:}
+\begin{equation}
+F(t \mid \mu, \lambda) = \Phi\left(\sqrt{\frac{\lambda}{t}}\left(\frac{t}{\mu} - 1\right)\right) + \exp\left(\frac{2\lambda}{\mu}\right) \Phi\left(-\sqrt{\frac{\lambda}{t}}\left(\frac{t}{\mu} + 1\right)\right)
+\end{equation}
+
+\textbf{Parameter constraints:}
+\begin{equation}
+\mu > 0, \quad \lambda > 0
+\end{equation}
+
+\begin{theorem}[First Passage Time for Brownian Motion with Drift]
+\label{thm:fpt_brownian}
+Let $X(t) = x_0 + \nu t + \sigma W(t)$ be a Brownian motion with drift $\nu$ and diffusion coefficient $\sigma$. Define the first passage time to level $a > x_0$:
+\begin{equation}
+T = \inf\{t > 0 : X(t) \geq a\}
+\end{equation}
+Then $T$ follows an Inverse Gaussian distribution:
+\begin{equation}
+T \sim \text{IG}\left(\mu = \frac{a - x_0}{\nu}, \lambda = \frac{(a - x_0)^2}{\sigma^2}\right)
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+This is a classical result in stochastic process theory. See Chhikara \& Folks (1989) or Feller (1968) for complete proof.
+\end{proof}
+
+\textbf{Remarks:}
+The Inverse Gaussian distribution has strong theoretical motivation for first passage time problems. The name "Inverse Gaussian" comes from the relationship between its cumulant generating function and that of the normal distribution. It is also called the Wald distribution.
+
+\subsection{Weibull Distribution}
+
+\begin{definition}[Weibull Distribution]
+A random variable $T$ follows a Weibull distribution with shape parameter $k > 0$ and scale parameter $\lambda > 0$, denoted $T \sim \text{Weibull}(k, \lambda)$, if its PDF is:
+\begin{equation}
+p(t \mid k, \lambda) = \frac{k}{\lambda}\left(\frac{t}{\lambda}\right)^{k-1} \exp\left(-\left(\frac{t}{\lambda}\right)^k\right), \quad t > 0
+\end{equation}
+\end{definition}
+
+\textbf{Properties:}
+\begin{align}
+\text{Mean:} \quad &\mu = \lambda \Gamma\left(1 + \frac{1}{k}\right) \\
+\text{Variance:} \quad &\sigma^2 = \lambda^2 \left[\Gamma\left(1 + \frac{2}{k}\right) - \Gamma^2\left(1 + \frac{1}{k}\right)\right] \\
+\text{Mode:} \quad &\lambda\left(\frac{k-1}{k}\right)^{1/k} \text{ for } k > 1
+\end{align}
+
+\textbf{CDF:}
+\begin{equation}
+F(t \mid k, \lambda) = 1 - \exp\left(-\left(\frac{t}{\lambda}\right)^k\right)
+\end{equation}
+
+\textbf{Parameter constraints:}
+\begin{equation}
+k > 0, \quad \lambda > 0
+\end{equation}
+
+\textbf{Remarks:}
+The Weibull distribution is widely used in reliability engineering and survival analysis. Special cases include the exponential distribution ($k=1$) and approximates the normal distribution for $k \approx 3.5$.
+
+\subsection{Skew-Normal Distribution}
+
+\begin{definition}[Skew-Normal Distribution]
+A random variable $T$ follows a skew-normal distribution with location parameter $\xi \in \mathbb{R}$, scale parameter $\omega > 0$, and shape (skewness) parameter $\alpha \in \mathbb{R}$, if its PDF is:
+\begin{equation}
+p(t \mid \xi, \omega, \alpha) = \frac{2}{\omega} \phi\left(\frac{t - \xi}{\omega}\right) \Phi\left(\alpha \frac{t - \xi}{\omega}\right)
+\end{equation}
+where $\phi$ is the standard normal PDF and $\Phi$ is the standard normal CDF.
+\end{definition}
+
+\textbf{Properties:}
+\begin{align}
+\text{Mean:} \quad &\mu = \xi + \omega \delta \sqrt{\frac{2}{\pi}} \\
+\text{Variance:} \quad &\sigma^2 = \omega^2\left(1 - \frac{2\delta^2}{\pi}\right) \\
+\text{Skewness:} \quad &\gamma = \frac{4-\pi}{2} \frac{(\delta\sqrt{2/\pi})^3}{(1 - 2\delta^2/\pi)^{3/2}}
+\end{align}
+where $\delta = \alpha/\sqrt{1 + \alpha^2}$.
+
+\textbf{CDF:}
+No closed form; computed numerically via:
+\begin{equation}
+F(t \mid \xi, \omega, \alpha) = \int_{-\infty}^t p(s \mid \xi, \omega, \alpha) \, ds
+\end{equation}
+
+\textbf{Parameter constraints:}
+\begin{equation}
+\xi \in \mathbb{R}, \quad \omega > 0, \quad \alpha \in \mathbb{R}
+\end{equation}
+
+\textbf{Remarks:}
+The skew-normal is a generalization of the normal distribution allowing asymmetry. When $\alpha = 0$, it reduces to $N(\xi, \omega^2)$. However, it requires 3 parameters compared to 2 for other candidates.
+
+\subsection{Gaussian Mixture Model (2 Components)}
+
+\begin{definition}[Gaussian Mixture Model]
+A random variable $T$ follows a Gaussian mixture model with 2 components if its PDF is:
+\begin{equation}
+p(t \mid \mu_1, \sigma_1, \mu_2, \sigma_2, w_1) = w_1 \mathcal{N}(t \mid \mu_1, \sigma_1^2) + (1-w_1) \mathcal{N}(t \mid \mu_2, \sigma_2^2)
+\end{equation}
+where $\mathcal{N}(t \mid \mu, \sigma^2) = \frac{1}{\sigma\sqrt{2\pi}} \exp\left(-\frac{(t-\mu)^2}{2\sigma^2}\right)$.
+\end{definition}
+
+\textbf{Parameters:}
+\begin{itemize}
+    \item Component means: $\mu_1, \mu_2$
+    \item Component standard deviations: $\sigma_1, \sigma_2$
+    \item Mixing weight: $w_1 \in [0, 1]$
+\end{itemize}
+
+\textbf{Properties:}
+\begin{align}
+\text{Mean:} \quad &\mu = w_1 \mu_1 + (1-w_1) \mu_2 \\
+\text{Variance:} \quad &\sigma^2 = w_1(\sigma_1^2 + \mu_1^2) + (1-w_1)(\sigma_2^2 + \mu_2^2) - \mu^2
+\end{align}
+
+\textbf{CDF:}
+\begin{equation}
+F(t) = w_1 \Phi\left(\frac{t - \mu_1}{\sigma_1}\right) + (1-w_1) \Phi\left(\frac{t - \mu_2}{\sigma_2}\right)
+\end{equation}
+
+\textbf{Parameter constraints:}
+\begin{equation}
+\mu_1, \mu_2 \in \mathbb{R}, \quad \sigma_1, \sigma_2 > 0, \quad w_1 \in [0, 1]
+\end{equation}
+
+\textbf{Remarks:}
+Gaussian mixtures are highly flexible and can model multimodal distributions. However, they require 5 parameters and risk overfitting. Each component allows support on the entire real line, which is suboptimal for strictly positive times (though truncation at $t=0$ can be imposed).
+
+\section{Maximum Likelihood Estimation (MLE)}
+
+\subsection{Likelihood Function}
+
+Given $N$ independent observations $\{T_1, T_2, \ldots, T_N\}$ from a parametric distribution with PDF $p(t \mid \boldsymbol{\theta})$, the likelihood function is:
+
+\begin{equation}
+L(\boldsymbol{\theta}) = \prod_{i=1}^N p(T_i \mid \boldsymbol{\theta})
+\end{equation}
+
+The log-likelihood is:
+\begin{equation}
+\label{eq:log_likelihood}
+\ell(\boldsymbol{\theta}) = \log L(\boldsymbol{\theta}) = \sum_{i=1}^N \log p(T_i \mid \boldsymbol{\theta})
+\end{equation}
+
+\subsection{Maximum Likelihood Estimator}
+
+\begin{definition}[Maximum Likelihood Estimator]
+The maximum likelihood estimator (MLE) $\hat{\boldsymbol{\theta}}_{\text{MLE}}$ is the parameter value that maximizes the likelihood:
+\begin{equation}
+\hat{\boldsymbol{\theta}}_{\text{MLE}} = \arg\max_{\boldsymbol{\theta}} \ell(\boldsymbol{\theta})
+\end{equation}
+Equivalently, it minimizes the negative log-likelihood (NLL):
+\begin{equation}
+\label{eq:nll}
+\hat{\boldsymbol{\theta}}_{\text{MLE}} = \arg\min_{\boldsymbol{\theta}} \left[-\ell(\boldsymbol{\theta})\right] = \arg\min_{\boldsymbol{\theta}} \text{NLL}(\boldsymbol{\theta})
+\end{equation}
+\end{definition}
+
+\begin{theorem}[Properties of MLE]
+Under regularity conditions, the MLE has the following asymptotic properties as $N \to \infty$:
+\begin{enumerate}
+    \item \textbf{Consistency:} $\hat{\boldsymbol{\theta}}_{\text{MLE}} \xrightarrow{P} \boldsymbol{\theta}_{\text{true}}$
+    \item \textbf{Asymptotic efficiency:} $\hat{\boldsymbol{\theta}}_{\text{MLE}}$ achieves the Cramér-Rao lower bound
+    \item \textbf{Asymptotic normality:}
+    \begin{equation}
+    \sqrt{N}(\hat{\boldsymbol{\theta}}_{\text{MLE}} - \boldsymbol{\theta}_{\text{true}}) \xrightarrow{d} \mathcal{N}(0, \mathcal{I}^{-1}(\boldsymbol{\theta}_{\text{true}}))
+    \end{equation}
+    where $\mathcal{I}(\boldsymbol{\theta})$ is the Fisher information matrix (see Appendix B).
+\end{enumerate}
+\end{theorem}
+
+\textbf{Practical computation:}
+In practice, we compute $\hat{\boldsymbol{\theta}}_{\text{MLE}}$ using numerical optimization:
+\begin{itemize}
+    \item Gradient-based methods: L-BFGS, conjugate gradient
+    \item Built-in methods: \texttt{scipy.stats} distributions provide \texttt{.fit()} methods
+    \item Constraints: Enforce positivity constraints via reparameterization or constrained optimization
+\end{itemize}
+
+\section{Model Selection Criteria}
+
+When comparing multiple candidate distributions, we need criteria that balance goodness-of-fit with model complexity.
+
+\subsection{Akaike Information Criterion (AIC)}
+
+\begin{definition}[AIC]
+The Akaike Information Criterion is defined as:
+\begin{equation}
+\label{eq:aic}
+\text{AIC} = 2k + 2 \cdot \text{NLL}
+\end{equation}
+where $k$ is the number of free parameters and NLL is the minimized negative log-likelihood.
+\end{definition}
+
+\textbf{Interpretation:}
+\begin{itemize}
+    \item AIC estimates the relative information loss when using a model
+    \item Derived from information theory (Kullback-Leibler divergence)
+    \item \textbf{Lower AIC is better}
+    \item Penalty term $2k$ discourages overfitting
+    \item Trade-off: fit quality vs. model complexity
+\end{itemize}
+
+\textbf{Selection rule:}
+Choose the model with minimum AIC:
+\begin{equation}
+\text{Best model} = \arg\min_{\text{models}} \text{AIC}
+\end{equation}
+
+\textbf{AIC differences:}
+Models with $\Delta \text{AIC} = \text{AIC}_i - \text{AIC}_{\min} < 2$ have substantial support. Models with $\Delta \text{AIC} > 10$ have essentially no support.
+
+\subsection{Bayesian Information Criterion (BIC)}
+
+\begin{definition}[BIC]
+The Bayesian Information Criterion (also called Schwarz criterion) is defined as:
+\begin{equation}
+\label{eq:bic}
+\text{BIC} = k \log(N) + 2 \cdot \text{NLL}
+\end{equation}
+where $N$ is the number of data points.
+\end{definition}
+
+\textbf{Interpretation:}
+\begin{itemize}
+    \item BIC approximates the Bayesian posterior probability of models
+    \item Derived from Laplace approximation to model evidence
+    \item \textbf{Lower BIC is better}
+    \item Penalty $k \log(N)$ grows with sample size
+    \item More conservative than AIC (stronger penalty for complexity when $N > e^2 \approx 7.4$)
+\end{itemize}
+
+\textbf{Comparison with AIC:}
+\begin{equation}
+\text{BIC penalty} - \text{AIC penalty} = k[\log(N) - 2]
+\end{equation}
+
+For $N = 100{,}000$ (typical in our simulations):
+\begin{equation}
+k[\log(100{,}000) - 2] = k[11.51 - 2] = 9.51k
+\end{equation}
+
+BIC penalizes complex models much more heavily for large $N$.
+
+\section{Goodness-of-Fit Tests}
+
+Beyond information criteria, we assess how well fitted distributions match empirical data using statistical tests.
+
+\subsection{Kolmogorov-Smirnov Test}
+
+\begin{definition}[KS Test Statistic]
+The Kolmogorov-Smirnov statistic measures the maximum vertical distance between empirical and theoretical CDFs:
+\begin{equation}
+\label{eq:ks_statistic}
+D_N = \sup_{t} |F_N(t) - F(t \mid \hat{\boldsymbol{\theta}})|
+\end{equation}
+where $F_N(t) = \frac{1}{N}\sum_{i=1}^N \mathbb{1}_{T_i \leq t}$ is the empirical CDF.
+\end{definition}
+
+\textbf{Hypothesis test:}
+\begin{align}
+H_0&: \text{Data comes from } F(t \mid \boldsymbol{\theta}) \\
+H_1&: \text{Data does not come from } F(t \mid \boldsymbol{\theta})
+\end{align}
+
+Under $H_0$, the distribution of $D_N$ is known (Kolmogorov distribution), allowing computation of $p$-values.
+
+\textbf{Decision rule:}
+\begin{itemize}
+    \item If $p > \alpha$ (typically $\alpha = 0.05$): Fail to reject $H_0$ (distribution is plausible)
+    \item If $p \leq \alpha$: Reject $H_0$ (distribution does not fit well)
+\end{itemize}
+
+\textbf{Properties:}
+\begin{itemize}
+    \item Distribution-free test (does not depend on $F$)
+    \item \textbf{Lower $D_N$ is better}
+    \item \textbf{Higher $p$-value is better}
+    \item Sensitive to differences in central region of distribution
+    \item Less sensitive in tails
+\end{itemize}
+
+\subsection{Anderson-Darling Test}
+
+\begin{definition}[AD Test Statistic]
+The Anderson-Darling statistic is a weighted version of the KS test that emphasizes tails:
+\begin{equation}
+\label{eq:ad_statistic}
+A^2 = N \int_{-\infty}^{\infty} \frac{[F_N(t) - F(t \mid \hat{\boldsymbol{\theta}})]^2}{F(t \mid \hat{\boldsymbol{\theta}})[1 - F(t \mid \hat{\boldsymbol{\theta}})]} dF(t \mid \hat{\boldsymbol{\theta}})
+\end{equation}
+\end{definition}
+
+\textbf{Computational form:}
+For ordered data $T_{(1)} \leq T_{(2)} \leq \cdots \leq T_{(N)}$:
+\begin{equation}
+A^2 = -N - \frac{1}{N} \sum_{i=1}^N (2i-1)[\log F(T_{(i)}) + \log(1 - F(T_{(N+1-i)}))]
+\end{equation}
+
+\textbf{Properties:}
+\begin{itemize}
+    \item More sensitive in distribution tails than KS test
+    \item \textbf{Lower $A^2$ is better}
+    \item Weight function $1/[F(1-F)]$ gives more weight to tail regions
+    \item Particularly useful for detecting deviations in extreme division times
+\end{itemize}
+
+\subsection{Wasserstein-1 Distance}
+
+While primarily used as a loss function, W1 distance (defined in equation~\eqref{eq:w1_continuous}) also serves as a goodness-of-fit metric.
+
+\textbf{For fitted parametric distribution:}
+\begin{enumerate}
+    \item Sample $N$ points from fitted distribution: $\{T_1^{\text{fit}}, \ldots, T_N^{\text{fit}}\}$
+    \item Compute W1 between empirical samples and fitted samples
+    \item Alternatively, compute integral exactly using CDFs
+\end{enumerate}
+
+\textbf{Properties:}
+\begin{itemize}
+    \item Units: Same as data (minutes)
+    \item Intuitive interpretation as ``transport cost''
+    \item \textbf{Lower W1 is better}
+    \item Continuous measure (not a hypothesis test)
+    \item Comparable across different datasets/distributions
+\end{itemize}
+
+\section{Ranking and Selection Strategy}
+
+\subsection{Multi-Criteria Ranking}
+
+For each sample, we fit all candidate distributions and compute multiple metrics:
+
+\begin{equation}
+\text{Metrics} = \{\text{NLL}, \text{AIC}, \text{BIC}, W_1, D_N, A^2, p_{\text{KS}}\}
+\end{equation}
+
+\textbf{Ranking procedure:}
+\begin{enumerate}
+    \item For each metric $m$ (except $p$-value), rank distributions from best (rank 1) to worst
+    \item For $p$-value, rank from highest (rank 1) to lowest
+    \item Compute aggregate rank:
+    \begin{equation}
+    R_{\text{aggregate}} = \frac{1}{M} \sum_{m=1}^M R_m
+    \end{equation}
+    where $R_m$ is the rank for metric $m$, $M$ is the number of metrics
+    \item Select distribution with lowest aggregate rank
+\end{enumerate}
+
+\textbf{Primary criteria:}
+\begin{itemize}
+    \item AIC: Best for model selection in finite samples
+    \item BIC: More conservative, preferred for large datasets
+    \item W1: Direct measure of distribution distance
+    \item KS statistic: Classical goodness-of-fit
+\end{itemize}
+
+\subsection{Aggregate Analysis Across Samples}
+
+Given $S$ samples (e.g., $S = 100$ different parameter combinations), we analyze:
+
+\textbf{Winner counts:}
+\begin{equation}
+N_{\text{wins}}(d) = \sum_{s=1}^S \mathbb{1}_{\{\text{distribution } d \text{ has lowest AIC in sample } s\}}
+\end{equation}
+
+\textbf{Average metrics:}
+\begin{equation}
+\overline{\text{AIC}}(d) = \frac{1}{S} \sum_{s=1}^S \text{AIC}_s(d)
+\end{equation}
+
+\textbf{Ranking stability:}
+\begin{equation}
+\sigma_{\text{rank}}(d) = \sqrt{\frac{1}{S} \sum_{s=1}^S [R_s(d) - \bar{R}(d)]^2}
+\end{equation}
+
+where $R_s(d)$ is the rank of distribution $d$ in sample $s$.
+
+\textbf{Final selection:}
+Choose distribution that:
+\begin{itemize}
+    \item Has highest win rate across samples
+    \item Has lowest average AIC/BIC
+    \item Shows consistent performance (low $\sigma_{\text{rank}}$)
+    \item Has theoretical motivation (if close competition)
+\end{itemize}
+
+\section{Implementation: Neural Network Training}
+
+\subsection{Network Architecture}
+
+For a parametric approach with Inverse Gaussian distribution ($k=2$ parameters):
+
+\begin{align}
+\text{Input:} \quad &\boldsymbol{\theta} = (u_0, x_b, \alpha, \mu_u, \sigma_u, \tau_u) \in \mathbb{R}^6 \\
+\text{Hidden layers:} \quad &\text{Multiple residual blocks with ReLU} \\
+\text{Output layer:} \quad &\mathbf{z} = (\mu, \lambda) \in \mathbb{R}^2
+\end{align}
+
+\textbf{Constraint enforcement:}
+To ensure $\mu, \lambda > 0$, use softplus activation:
+\begin{align}
+\text{softplus}(x) &= \log(1 + e^x) \\
+\mu &= \text{softplus}(z_1) + \epsilon \\
+\lambda &= \text{softplus}(z_2) + \epsilon
+\end{align}
+where $\epsilon = 10^{-12}$ prevents numerical issues.
+
+\subsection{Loss Function}
+
+The loss function is the negative log-likelihood of observed first passage times under the predicted distribution.
+
+\textbf{For Inverse Gaussian:}
+\begin{align}
+\text{NLL} &= -\frac{1}{N} \sum_{i=1}^N \log p(T_i \mid \mu, \lambda) \\
+&= -\frac{1}{N} \sum_{i=1}^N \left[\frac{1}{2}\log\left(\frac{\lambda}{2\pi T_i^3}\right) - \frac{\lambda(T_i - \mu)^2}{2\mu^2 T_i}\right]
+\end{align}
+
+\textbf{For Gamma:}
+\begin{align}
+\text{NLL} &= -\frac{1}{N} \sum_{i=1}^N \log p(T_i \mid k, \theta) \\
+&= -\frac{1}{N} \sum_{i=1}^N \left[(k-1)\log T_i - \frac{T_i}{\theta} - k\log\theta - \log\Gamma(k)\right]
+\end{align}
+
+The loss is computed over a mini-batch of samples during training.
+
+\subsection{Optimization}
+
+\textbf{Algorithm:} Stochastic Gradient Descent with Adam optimizer
+
+\begin{algorithm}
+\caption{Training Loop for Parametric FPTD Model}
+\begin{algorithmic}[1]
+\STATE Initialize network weights $\mathbf{W}$
+\STATE Set learning rate $\eta$, batch size $B$
+\FOR{epoch $= 1, 2, \ldots, E$}
+    \FOR{each mini-batch $\{(\boldsymbol{\theta}_i, \{T_i^{(j)}\}_{j=1}^N)\}_{i=1}^B$}
+        \STATE Forward pass: $\hat{\boldsymbol{\psi}}_i = f_{\text{NN}}(\boldsymbol{\theta}_i; \mathbf{W})$
+        \STATE Compute NLL: $\mathcal{L} = \frac{1}{B} \sum_{i=1}^B \text{NLL}(\{T_i^{(j)}\}_{j=1}^N \mid \hat{\boldsymbol{\psi}}_i)$
+        \STATE Backward pass: $\nabla_{\mathbf{W}} \mathcal{L}$
+        \STATE Update: $\mathbf{W} \leftarrow \mathbf{W} - \eta \nabla_{\mathbf{W}} \mathcal{L}$
+    \ENDFOR
+    \STATE Evaluate on validation set
+    \STATE Adjust learning rate if needed (learning rate scheduling)
+\ENDFOR
+\end{algorithmic}
+\end{algorithm}
+
+\textbf{Learning rate scheduling:}
+Use ReduceLROnPlateau to adapt learning rate:
+\begin{itemize}
+    \item Initial LR: $\eta_0 = 10^{-4}$
+    \item Reduction factor: 0.5
+    \item Patience: 8 epochs
+    \item Minimum LR: $10^{-7}$
+\end{itemize}
+
+\section{Expected Results and Theoretical Predictions}
+
+\subsection{Hypothesis: Inverse Gaussian Will Rank Best}
+
+Based on Theorem~\ref{thm:fpt_brownian} and the structure of the OU process, we predict:
+
+\begin{enumerate}
+    \item \textbf{Inverse Gaussian should consistently rank \#1 or \#2}
+    
+    \textit{Reasoning:} The threshold $u(t)$ evolves as an OU process, which can be approximated by Brownian motion with drift over relevant timescales. First passage times for Brownian motion with drift exactly follow Inverse Gaussian distributions.
+    
+    \item \textbf{Inverse Gaussian should win on AIC/BIC}
+    
+    \textit{Reasoning:} Only 2 parameters yet theoretically motivated $\Rightarrow$ excellent complexity-accuracy tradeoff.
+    
+    \item \textbf{Gamma may be competitive}
+    
+    \textit{Reasoning:} Also 2 parameters, flexible shape. However, lacks theoretical justification specific to first passage times.
+    
+    \item \textbf{3+ parameter distributions may overfit}
+    
+    \textit{Reasoning:} Skew-normal (3 params) and Gaussian mixture (5 params) have more flexibility but pay higher penalty in AIC/BIC. May fit individual samples well but not generalize.
+    
+    \item \textbf{Mechanism dependence may be weak}
+    
+    \textit{Reasoning:} Both sizer and adder mechanisms involve threshold crossing of OU processes, so distributional form should be similar.
+\end{enumerate}
+
+\subsection{Parameter Interpretability}
+
+\textbf{For Inverse Gaussian $T \sim \text{IG}(\mu, \lambda)$:}
+
+\begin{itemize}
+    \item $\mu$: Expected division time
+    \begin{equation}
+    \mu \approx f(\mu_u, \sigma_u, \tau_u, x_b, \alpha, u_0)
+    \end{equation}
+    Should correlate with mean threshold $\mu_u$ and inversely with growth rate $\alpha$.
+    
+    \item $\lambda$: Precision parameter (inverse variability)
+    \begin{equation}
+    \lambda \sim \frac{\mu^3}{\text{Var}[T]}
+    \end{equation}
+    Should correlate with $\sigma_u$ and $\tau_u$ (noise characteristics).
+\end{itemize}
+
+\textbf{Physical interpretation:}
+\begin{itemize}
+    \item High $\lambda \Rightarrow$ low variability $\Rightarrow$ tight control of division timing
+    \item Low $\lambda \Rightarrow$ high variability $\Rightarrow$ noisy division process
+    \item $\mu$ sets timescale, $\lambda$ sets precision
+\end{itemize}
+
+\section{Summary and Future Directions}
+
+\subsection{Comparison of Approaches}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+\textbf{Aspect} & \textbf{Histogram (Current)} & \textbf{Parametric (Proposed)} \\
+\midrule
+Output dimension & 721 & 2--5 \\
+Interpretability & Low & High \\
+Smoothness & Binning artifacts & Continuous \\
+Extrapolation & Poor & Good \\
+Model size & Large & Small \\
+Training complexity & High & Moderate \\
+Inference speed & Moderate & Fast \\
+Theoretical grounding & None & Strong (IG) \\
+\bottomrule
+\end{tabular}
+\caption{Comparison of histogram-based vs. parametric approaches}
+\end{table}
+
+\subsection{Next Steps}
+
+\textbf{Implementation roadmap:}
+
+\begin{enumerate}
+    \item \textbf{Empirical validation} (completed via \texttt{analyze\_distributions.py})
+    \begin{itemize}
+        \item Fit all 6 distributions to training samples
+        \item Compute AIC, BIC, W1, KS, AD statistics
+        \item Rank distributions and identify best performer
+    \end{itemize}
+    
+    \item \textbf{Neural network modification}
+    \begin{itemize}
+        \item Replace 721-dimensional output layer with $k$-dimensional layer
+        \item Implement distribution-specific PDF/NLL functions
+        \item Add softplus constraints for positive parameters
+    \end{itemize}
+    
+    \item \textbf{Loss function implementation}
+    \begin{itemize}
+        \item Code NLL for best distribution (likely Inverse Gaussian)
+        \item Ensure numerical stability (log-space computations)
+        \item Test gradient flow
+    \end{itemize}
+    
+    \item \textbf{Training and validation}
+    \begin{itemize}
+        \item Train parametric model on same dataset
+        \item Compare W1 distance on validation set vs. histogram model
+        \item Verify parameters have expected relationships with inputs
+    \end{itemize}
+    
+    \item \textbf{Downstream evaluation}
+    \begin{itemize}
+        \item Test mechanism identification accuracy
+        \item Measure computational speedups
+        \item Assess interpretability gains
+        \item Compare generalization to out-of-distribution parameters
+    \end{itemize}
+\end{enumerate}
+
+\textbf{Potential extensions:}
+\begin{itemize}
+    \item Mixture of Inverse Gaussians for multi-modal FPTDs
+    \item Mechanism-specific distribution selection
+    \item Uncertainty quantification via Bayesian neural networks
+    \item Incorporate uncertainty in parameter predictions
+\end{itemize}
+
+\appendix
+
+\section{Derivation of OU Process Solution}
+\label{app:ou_derivation}
+
+We derive the solution to the Ornstein-Uhlenbeck SDE:
+\begin{equation}
+du(t) = \frac{\mu_u - u(t)}{\tau_u} dt + \sigma_u dW(t)
+\end{equation}
+
+\textbf{Step 1: Rewrite in standard form}
+\begin{equation}
+du(t) + \frac{u(t)}{\tau_u} dt = \frac{\mu_u}{\tau_u} dt + \sigma_u dW(t)
+\end{equation}
+
+\textbf{Step 2: Apply integrating factor}
+Multiply both sides by $e^{t/\tau_u}$:
+\begin{equation}
+e^{t/\tau_u} du(t) + e^{t/\tau_u} \frac{u(t)}{\tau_u} dt = e^{t/\tau_u} \frac{\mu_u}{\tau_u} dt + e^{t/\tau_u} \sigma_u dW(t)
+\end{equation}
+
+The left side is the differential of $e^{t/\tau_u} u(t)$:
+\begin{equation}
+d[e^{t/\tau_u} u(t)] = e^{t/\tau_u} \frac{\mu_u}{\tau_u} dt + e^{t/\tau_u} \sigma_u dW(t)
+\end{equation}
+
+\textbf{Step 3: Integrate from 0 to $t$}
+\begin{equation}
+e^{t/\tau_u} u(t) - u_0 = \mu_u \int_0^t \frac{e^{s/\tau_u}}{\tau_u} ds + \sigma_u \int_0^t e^{s/\tau_u} dW(s)
+\end{equation}
+
+\textbf{Step 4: Evaluate integral}
+\begin{equation}
+\int_0^t \frac{e^{s/\tau_u}}{\tau_u} ds = \left[e^{s/\tau_u}\right]_0^t = e^{t/\tau_u} - 1
+\end{equation}
+
+Therefore:
+\begin{equation}
+e^{t/\tau_u} u(t) = u_0 + \mu_u (e^{t/\tau_u} - 1) + \sigma_u \int_0^t e^{s/\tau_u} dW(s)
+\end{equation}
+
+\textbf{Step 5: Multiply by $e^{-t/\tau_u}$}
+\begin{equation}
+u(t) = u_0 e^{-t/\tau_u} + \mu_u (1 - e^{-t/\tau_u}) + \sigma_u e^{-t/\tau_u} \int_0^t e^{s/\tau_u} dW(s)
+\end{equation}
+
+Rearranging:
+\begin{equation}
+u(t) = \mu_u + (u_0 - \mu_u) e^{-t/\tau_u} + \sigma_u \int_0^t e^{-(t-s)/\tau_u} dW(s)
+\end{equation}
+
+This is the solution stated in equation~\eqref{eq:ou_solution}.
+
+\section{Fisher Information for Parametric Distributions}
+\label{app:fisher_info}
+
+\begin{definition}[Fisher Information]
+For a parametric distribution $p(t \mid \boldsymbol{\theta})$, the Fisher information matrix is:
+\begin{equation}
+\mathcal{I}(\boldsymbol{\theta})_{ij} = \mathbb{E}\left[\frac{\partial \log p(T \mid \boldsymbol{\theta})}{\partial \theta_i} \frac{\partial \log p(T \mid \boldsymbol{\theta})}{\partial \theta_j}\right]
+\end{equation}
+\end{definition}
+
+Under regularity conditions:
+\begin{equation}
+\mathcal{I}(\boldsymbol{\theta})_{ij} = -\mathbb{E}\left[\frac{\partial^2 \log p(T \mid \boldsymbol{\theta})}{\partial \theta_i \partial \theta_j}\right]
+\end{equation}
+
+The Fisher information quantifies how much information the data carries about the parameters. The inverse $\mathcal{I}^{-1}$ provides the asymptotic covariance matrix of the MLE (Cramér-Rao bound).
+
+\textbf{For Inverse Gaussian $\text{IG}(\mu, \lambda)$:}
+
+The score functions are:
+\begin{align}
+\frac{\partial \log p}{\partial \mu} &= \frac{\lambda(T - \mu)(2\mu + T)}{\mu^3 T^2} \\
+\frac{\partial \log p}{\partial \lambda} &= \frac{1}{2\lambda} - \frac{(T - \mu)^2}{2\mu^2 T}
+\end{align}
+
+The Fisher information matrix elements can be computed by taking expectations. For the Inverse Gaussian:
+\begin{equation}
+\mathcal{I}(\mu, \lambda) = \begin{pmatrix}
+\frac{\lambda}{\mu^3} & 0 \\
+0 & \frac{1}{2\lambda^2}
+\end{pmatrix}
+\end{equation}
+
+The parameters are orthogonal (off-diagonal terms are zero), which simplifies inference.
+
+\section{Computational Complexity Analysis}
+\label{app:complexity}
+
+\textbf{Histogram approach:}
+
+\begin{itemize}
+    \item Forward pass: $O(6 \cdot d + d^2 \cdot L + d \cdot 721)$
+    \begin{itemize}
+        \item $d$: hidden dimension
+        \item $L$: number of layers
+    \end{itemize}
+    \item Output processing: Softmax over 721 bins: $O(721)$
+    \item Loss computation (W1): $O(721)$ per sample
+    \item Backward pass: Same as forward
+    \item Total parameters: $\sim 721d + Ld^2$
+\end{itemize}
+
+\textbf{Parametric approach (IG with $k=2$):}
+
+\begin{itemize}
+    \item Forward pass: $O(6 \cdot d + d^2 \cdot L + d \cdot 2)$
+    \item Output processing: Softplus: $O(2)$
+    \item Loss computation (NLL): $O(N)$ where $N$ is number of FPT samples
+    \item Backward pass: Same as forward
+    \item Total parameters: $\sim 2d + Ld^2$
+\end{itemize}
+
+\textbf{Speedup factors:}
+\begin{itemize}
+    \item Output layer size: $721/2 = 360.5\times$ smaller
+    \item Forward pass (output dominated): $\approx 360\times$ faster
+    \item Memory footprint: $\approx 360\times$ smaller for output layer
+    \item Inference: Dramatically faster for applications requiring distribution evaluation
+\end{itemize}
+
+\textbf{Training time per epoch:}
+
+Assuming similar number of layers and hidden dimensions:
+\begin{equation}
+\frac{T_{\text{histogram}}}{T_{\text{parametric}}} \approx \frac{721d + \text{const}}{2d + \text{const}} \approx \frac{721}{2} \approx 360 \quad \text{(if output layer dominates)}
+\end{equation}
+
+In practice, the speedup is less dramatic because hidden layers dominate for deep networks, but the parametric approach still offers significant computational advantages.
+
+\begin{thebibliography}{9}
+
+\bibitem{chhikara1989}
+Chhikara, R. S., \& Folks, J. L. (1989).
+\textit{The Inverse Gaussian Distribution: Theory, Methodology, and Applications}.
+Marcel Dekker, New York.
+
+\bibitem{seshadri1999}
+Seshadri, V. (1999).
+\textit{The Inverse Gaussian Distribution: Statistical Theory and Applications}.
+Springer-Verlag, New York.
+
+\bibitem{feller1968}
+Feller, W. (1968).
+\textit{An Introduction to Probability Theory and Its Applications, Volume 1} (3rd ed.).
+Wiley, New York.
+
+\bibitem{akaike1974}
+Akaike, H. (1974).
+A new look at the statistical model identification.
+\textit{IEEE Transactions on Automatic Control}, 19(6), 716--723.
+
+\bibitem{schwarz1978}
+Schwarz, G. (1978).
+Estimating the dimension of a model.
+\textit{The Annals of Statistics}, 6(2), 461--464.
+
+\bibitem{burnham2002}
+Burnham, K. P., \& Anderson, D. R. (2002).
+\textit{Model Selection and Multimodel Inference: A Practical Information-Theoretic Approach} (2nd ed.).
+Springer-Verlag, New York.
+
+\bibitem{kolmogorov1933}
+Kolmogorov, A. (1933).
+Sulla determinazione empirica di una legge di distribuzione.
+\textit{Giornale dell'Istituto Italiano degli Attuari}, 4, 83--91.
+
+\bibitem{anderson1952}
+Anderson, T. W., \& Darling, D. A. (1952).
+Asymptotic theory of certain ``goodness of fit'' criteria based on stochastic processes.
+\textit{The Annals of Mathematical Statistics}, 23(2), 193--212.
+
+\bibitem{villani2003}
+Villani, C. (2003).
+\textit{Topics in Optimal Transportation}.
+American Mathematical Society, Providence, RI.
+
+\end{thebibliography}
+
+\end{document}
