@@ -170,8 +170,7 @@ If you use this mathematical framework in your research, please cite:
 
 ```bibtex
 @techreport{teichner2025mathematical,
-  title={Mathematical Framework for Parametric Modeling of First Passage Time 
-         Distributions in Bacterial Cell Division},
+  title={Mathematical Framework for Parametric Modeling of First Passage Time Distributions in Bacterial Cell Division},
   author={Teichner, Ron and Meir, Ron and Brenner, Naama},
   institution={Technion - Israel Institute of Technology},
   year={2025}
