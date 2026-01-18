@@ -17,7 +17,7 @@ from main_func import SDE_1D, plot, get_divisionTime, plot_cs_and_lineage, get_C
 from IPython import display
 import pickle
 
-plt.close('all')
+#plt.close('all')
 
 mu_u, sigma_u = 2.4, 0.15357#1.0, 0.1 # [mu m]
 tau_u = 40#[2, 40, 200] # [min]
@@ -40,10 +40,30 @@ observations_sizer, observations_adder, ts, t_step, u, hist_sizer, bin_edges_siz
 titleStr = ''
 paramStr = r'$\mu_u=$'+f'{str(round(mu_u,2))}'+r'$\mathrm{\mu m}, $'+r'$\sigma_u=$'+f'{str(round(sigma_u,2))}'+r'$\mathrm{\mu m}, $'+r'$\tau_u=$'+f'{str(round(tau_u))}'+r'$\mathrm{min}$'
 l = 0
-plot_cs_and_lineage(ts[:int((observations_sizer[:,0,3].max()+5)/t_step)], u[:,l:l+3], observations_sizer[l:l+3], xlabel='min', ylabel='$\mathrm{[\mu m]}$', title=titleStr, mechanismType=mechanismType, FPTs=observations_sizer[:,:,3].flatten(), paramStr=paramStr, hist=hist_sizer, bin_edges=bin_edges_sizer, plotOnlyInputHist=True)
+
+if mechanismType == 'sizer':
+    observations = observations_sizer
+else:
+    observations = observations_adder
+
+FPTs = observations[:,:,3].flatten()
+idx1 = np.argmin(np.abs(observations[:,:,3] - np.quantile(FPTs, 15/100)))
+idx2 = np.argmin(np.abs(observations[:,:,3] - np.quantile(FPTs, 50/100)))
+idx3 = np.argmin(np.abs(observations[:,:,3] - np.quantile(FPTs, 85/100)))
+
+observations[0] = observations[idx1]
+observations[1] = observations[idx2]
+observations[2] = observations[idx3]
+
+u[:,0] = u[:,idx1]
+u[:,1] = u[:,idx2]
+u[:,2] = u[:,idx3]
+
+
+plot_cs_and_lineage(ts[:int((observations[:,0,3].max()+5)/t_step)], u[:,l:l+3], observations[l:l+3], xlabel='min', ylabel='$\mathrm{[\mu m]}$', title=titleStr, mechanismType=mechanismType, FPTs=observations[:,:,3].flatten(), paramStr=paramStr, hist=hist_sizer, bin_edges=bin_edges_sizer, plotOnlyInputHist=True)
 
 for l in range(u.shape[1]):
-    plot_cs_and_lineage(ts[:int((observations_sizer[:,0,3].max()+5)/t_step)], u[:,l:l+1], observations_sizer[l:l+1], xlabel='min', ylabel='$\mathrm{[\mu m]}$', title=titleStr + ' ' + str(l), mechanismType=mechanismType, FPTs=observations_sizer[:,:,3].flatten(), paramStr=paramStr, hist=hist_sizer, bin_edges=bin_edges_sizer, plotOnlyInputHist=True)    
+    plot_cs_and_lineage(ts[:int((observations[:,0,3].max()+5)/t_step)], u[:,l:l+1], observations[l:l+1], xlabel='min', ylabel='$\mathrm{[\mu m]}$', title=titleStr + ' ' + str(l), mechanismType=mechanismType, FPTs=observations[:,:,3].flatten(), paramStr=paramStr, hist=hist_sizer, bin_edges=bin_edges_sizer, plotOnlyInputHist=True)    
 
 
 nGenerations = 25
@@ -83,8 +103,9 @@ for tau_u in [2,40,200]:
 plt.xlabel('min')
 plt.grid()
 plt.legend(loc='upper left', fontsize=14)
-plt.savefig('FPTD_hist.png', dpi=150)
-plt.close()
+#plt.savefig('FPTD_hist.png', dpi=150)
+plt.show()
+#plt.close()
 
 
 
@@ -134,9 +155,9 @@ for tau_u in [2,40,200]:
 plt.xlabel('min')
 plt.grid()
 plt.legend(loc='upper left', fontsize=14)
-plt.savefig('FPTD_hist.png', dpi=150)
-plt.close()
-    
+#plt.savefig('FPTD_hist.png', dpi=150)
+#plt.close()
+plt.show()    
   
 
 nGenerations = 1

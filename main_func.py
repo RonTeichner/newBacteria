@@ -42,7 +42,7 @@ class FPTDTestDataset(Dataset):
 
     def __getitem__(self, idx):
         
-        params, hist = rand_FTPD_wrapper(self.u0_lim, self.xb_lim, self.alpha_lim, self.mu_u_lim, self.sigma_u_lim, self.tau_u_lim, self.batch_size, self.mechanismType)
+        params, hist, FTPs = rand_FTPD_wrapper(self.u0_lim, self.xb_lim, self.alpha_lim, self.mu_u_lim, self.sigma_u_lim, self.tau_u_lim, self.batch_size, self.mechanismType)
         
         return params, torch.tensor(hist, dtype=torch.float)
 
@@ -68,17 +68,18 @@ class FPTDDataset(Dataset):
         self.maxT = 160 # min
         
         if not(os.path.isfile(self.val_filename)):
-            params_list, hist_list = list(), list()
+            params_list, hist_list, FTPs_list = list(), list(), list()
             for i in range(self.datasetSize):
                 print(datasetType + f': staring {i} out of {self.datasetSize}')
                 
-                params, hist = rand_FTPD_wrapper(self.u0_lim, self.xb_lim, self.alpha_lim, self.mu_u_lim, self.sigma_u_lim, self.tau_u_lim, self.batch_size, self.mechanismType, sdeRes=self.sdeRes, maxT=self.maxT)
+                params, hist, FTPs = rand_FTPD_wrapper(self.u0_lim, self.xb_lim, self.alpha_lim, self.mu_u_lim, self.sigma_u_lim, self.tau_u_lim, self.batch_size, self.mechanismType, sdeRes=self.sdeRes, maxT=self.maxT)
                 
                 params_list.append(params)
                 hist_list.append(torch.tensor(hist, dtype=torch.float))
-            pickle.dump({'params_list': params_list, 'hist_list': hist_list}, open(self.val_filename, 'wb'))
+                FTPs_list.append(FTPs)
+            pickle.dump({'params_list': params_list, 'hist_list': hist_list, 'FTPs_list': FTPs_list}, open(self.val_filename, 'wb'))
         dataDict = pickle.load(open(self.val_filename, 'rb'))
-        self.params_list, self.hist_list = dataDict['params_list'], dataDict['hist_list']
+        self.params_list, self.hist_list, self.FTPs_list = dataDict['params_list'], dataDict['hist_list'], dataDict['FTPs_list']
 
     def __len__(self):
         return self.datasetSize
@@ -318,8 +319,8 @@ def plot_cs_and_lineage(ts, samples, observations, xlabel, ylabel, title='', mec
         plt.subplot(1,2,1)
     for i, sample in enumerate(samples):
         singleLineageObservations = observations[i]# : [f, xb, xd, T])
-        t_xb = np.concatenate((np.zeros((1,)), singleLineageObservations[:,3].cumsum()))[:-1] - singleLineageObservations[0,3]
-        t_xd = singleLineageObservations[:,3].cumsum() - singleLineageObservations[0,3]
+        t_xb = np.concatenate((np.zeros((1,)), singleLineageObservations[:,3].cumsum()))[:-1]# - singleLineageObservations[0,3]
+        t_xd = singleLineageObservations[:,3].cumsum()# - singleLineageObservations[0,3]
         xb = singleLineageObservations[:,1]
         xd = singleLineageObservations[:,2]
         tIndices = t_xb < ts[-1]
@@ -570,9 +571,9 @@ def get_FTPD_bins():
 def rand_FTPD_wrapper(u0_lim, xb_lim, alpha_lim, mu_u_lim, sigma_u_lim, tau_u_lim, batch_size, mechanismType, sdeRes='adaptive', maxT=np.inf):
     minT = maxT
     while minT >= maxT:
-        params, hist, minT = rand_FTPD(u0_lim, xb_lim, alpha_lim, mu_u_lim, sigma_u_lim, tau_u_lim, batch_size, mechanismType, sdeRes)
+        params, hist, minT, FTPs = rand_FTPD(u0_lim, xb_lim, alpha_lim, mu_u_lim, sigma_u_lim, tau_u_lim, batch_size, mechanismType, sdeRes)
     
-    return params, hist
+    return params, hist, FTPs
 
 def rand_FTPD(u0_lim, xb_lim, alpha_lim, mu_u_lim, sigma_u_lim, tau_u_lim, batch_size, mechanismType, sdeRes):
     
@@ -598,14 +599,16 @@ def rand_FTPD(u0_lim, xb_lim, alpha_lim, mu_u_lim, sigma_u_lim, tau_u_lim, batch
         hist = hist_sizer
         bin_edges = bin_edges_sizer
         minT = observations_sizer[:,:,3].min()
+        FTPs = observations_sizer[:,:,3]
     elif mechanismType == 'adder':
         hist = hist_adder
         bin_edges = bin_edges_adder
         minT = observations_adder[:,:,3].min()
+        FTPs = observations_adder[:,:,3]
         
     assert np.abs((np.diff(bin_edges)*hist).sum() - 1) < 1e-3, f'hist.sum()-1 = {(np.diff(bin_edges)*hist).sum()-1}'
     
-    return params, hist, minT
+    return params, hist, minT, FTPs
     
     
     

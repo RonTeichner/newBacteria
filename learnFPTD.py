@@ -19,7 +19,7 @@ enableTrain = True
 enable_mseLoss = False
 enable_Both = False
 
-for mechanismType in ['sizer']:#,'adder']:
+for mechanismType in ['adder']:#,'sizer']:
 
 
     binDiff = torch.tensor(get_FTPD_bins(), dtype=torch.float).diff()[0]
