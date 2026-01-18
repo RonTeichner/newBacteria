@@ -127,8 +127,8 @@ class DistributionFitter:
             print("  Warning: sklearn not available, skipping Gaussian Mixture")
             return None, np.inf
         
-        FPTs_flat = FPTs.flatten().reshape(-1, 1)
-        FPTs_flat = FPTs_flat[FPTs_flat > 0]
+        FPTs_flat = FPTs.flatten()
+        FPTs_flat = FPTs_flat[FPTs_flat > 0].reshape(-1, 1)
         
         if len(FPTs_flat) < 10:
             return None, np.inf
