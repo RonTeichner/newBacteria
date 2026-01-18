@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Analyze and Fit Parametric Distributions to FPTDs
+
+This script loads First Passage Time Distributions (FPTDs) from cached datasets
+and fits multiple parametric distributions to identify the best model for
+replacing the current 721-dimensional histogram approach.
+
+Usage:
+    python analyze_distributions.py --mechanism sizer --n_samples 100
+    python analyze_distributions.py --mechanism adder --n_samples 100
+    python analyze_distributions.py --mechanism both --n_samples 500
+"""
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import pickle
+import os
+import argparse
+from tqdm import tqdm
+import warnings
+warnings.filterwarnings('ignore')
+
+from main_func import FPTDDataset
+from distribution_utils import DistributionFitter, compute_summary_statistics
+
+
+def create_output_directories(mechanism):
+    """Create directory structure for results"""
+    base_dir = 'distribution_analysis_results'
+    mechanism_dir = os.path.join(base_dir, mechanism)
+    plots_dir = os.path.join(mechanism_dir, 'sample_plots')
+    
+    os.makedirs(plots_dir, exist_ok=True)
+    
+    return {
+        'base': base_dir,
+        'mechanism': mechanism_dir,
+        'plots': plots_dir
+    }
+
+
+def analyze_mechanism(mechanism, n_samples=100, max_plots=10):
+    """
+    Analyze distribution fits for a single mechanism
+    
+    Args:
+        mechanism: 'sizer' or 'adder'
+        n_samples: number of samples to analyze
+        max_plots: maximum number of individual plots to generate
+    
+    Returns:
+        aggregate_results: dict with aggregate statistics
+    """
+    print(f"\n{'='*60}")
+    print(f"ANALYZING {mechanism.upper()} MECHANISM")
+    print(f"{'='*60}\n")
+    
+    # Create output directories
+    dirs = create_output_directories(mechanism)
+    
+    # Load training data
+    print(f"Loading {mechanism} training data...")
+    try:
+        training_data = FPTDDataset(mechanism, 'train')
+        print(f"✓ Loaded dataset with {len(training_data)} samples")
+        print(f"  Each sample contains {training_data.FTPs_list[0].shape[0]} FPTs")
+    except Exception as e:
+        print(f"✗ Error loading data: {e}")
+        print(f"  Note: Dataset will be generated on first run (may take time)")
+        return None
+    
+    # Limit number of samples to analyze
+    n_samples = min(n_samples, len(training_data))
+    print(f"\nAnalyzing {n_samples} samples...")
+    
+    # Initialize fitter
+    fitter = DistributionFitter()
+    
+    # Storage for results
+    all_results = []
+    
+    # Analyze each sample
+    for i in tqdm(range(n_samples), desc="Fitting distributions"):
+        # Get FPTs for this sample
+        FPTs = training_data.FTPs_list[i]
+        
+        # Skip if data is invalid
+        if FPTs is None or len(FPTs) == 0:
+            continue
+        
+        # Fit all distributions
+        try:
+            results = fitter.fit_all_distributions(FPTs, include_gmm=True)
+            
+            if len(results) > 0:
+                all_results.append({
+                    'sample_idx': i,
+                    'results': results,
+                    'summary_stats': compute_summary_statistics(FPTs)
+                })
+                
+                # Generate plot for first few samples
+                if i < max_plots:
+                    plot_path = os.path.join(dirs['plots'], f'sample_{i}_fit.png')
+                    fitter.plot_fit_comparison(FPTs, results, save_path=plot_path, show_title=True)
+        
+        except Exception as e:
+            print(f"\n  Warning: Failed to analyze sample {i}: {e}")
+            continue
+    
+    print(f"\n✓ Successfully analyzed {len(all_results)} samples")
+    
+    # Compute aggregate statistics
+    print("\nComputing aggregate statistics...")
+    aggregate_stats = compute_aggregate_statistics(all_results)
+    
+    # Save detailed results
+    results_file = os.path.join(dirs['mechanism'], 'detailed_results.pkl')
+    with open(results_file, 'wb') as f:
+        pickle.dump({'all_results': all_results, 'aggregate_stats': aggregate_stats}, f)
+    print(f"✓ Saved detailed results to: {results_file}")
+    
+    # Create ranking table
+    ranking_df = create_ranking_table(aggregate_stats, all_results)
+    
+    # Save ranking CSV
+    csv_file = os.path.join(dirs['mechanism'], 'aggregate_ranking.csv')
+    ranking_df.to_csv(csv_file, index=False)
+    print(f"✓ Saved ranking table to: {csv_file}")
+    
+    # Generate summary report
+    report_file = os.path.join(dirs['mechanism'], 'summary_report.txt')
+    generate_summary_report(mechanism, ranking_df, all_results, aggregate_stats, report_file)
+    print(f"✓ Saved summary report to: {report_file}")
+    
+    # Display results
+    print("\n" + "="*60)
+    print(f"AGGREGATE RANKING - {mechanism.upper()} MECHANISM ({n_samples} samples)")
+    print("="*60 + "\n")
+    print(ranking_df.to_string(index=False))
+    
+    # Print recommendation
+    print("\n" + "="*60)
+    best_dist = ranking_df.iloc[0]['distribution']
+    best_rank = ranking_df.iloc[0]['overall_rank']
+    best_aic = ranking_df.iloc[0]['mean_aic']
+    best_w1 = ranking_df.iloc[0]['mean_w1']
+    times_first = ranking_df.iloc[0]['times_ranked_1st']
+    
+    print(f"RECOMMENDATION: {best_dist}")
+    print(f"- Ranked #1 in {times_first}/{n_samples} samples ({100*times_first/n_samples:.1f}%)")
+    print(f"- Mean AIC: {best_aic:.0f}")
+    print(f"- Mean W1 distance: {best_w1:.2f} min")
+    
+    if best_dist == 'invgauss':
+        print("- Theoretically motivated for first passage times")
+    
+    print(f"\nResults saved to: {dirs['mechanism']}/")
+    print("="*60 + "\n")
+    
+    return {
+        'mechanism': mechanism,
+        'n_samples': n_samples,
+        'ranking': ranking_df,
+        'dirs': dirs
+    }
+
+
+def compute_aggregate_statistics(all_results):
+    """
+    Compute aggregate statistics across all samples
+    
+    Returns dict with mean, std, etc. for each metric across all samples
+    """
+    # Collect all distribution names
+    dist_names = set()
+    for result in all_results:
+        dist_names.update(result['results'].keys())
+    
+    dist_names = sorted(list(dist_names))
+    
+    # Initialize storage
+    aggregate = {dist: {
+        'aic': [],
+        'bic': [],
+        'w1_distance': [],
+        'ks_statistic': [],
+        'ad_statistic': [],
+        'nll': [],
+        'n_params': None,
+        'rank_by_aic': [],
+        'rank_by_bic': [],
+        'rank_by_w1': [],
+        'rank_by_ks': []
+    } for dist in dist_names}
+    
+    # Collect metrics from each sample
+    for result in all_results:
+        sample_results = result['results']
+        
+        # Collect metrics
+        for dist in dist_names:
+            if dist in sample_results:
+                r = sample_results[dist]
+                aggregate[dist]['aic'].append(r['aic'])
+                aggregate[dist]['bic'].append(r['bic'])
+                aggregate[dist]['w1_distance'].append(r['w1_distance'])
+                aggregate[dist]['ks_statistic'].append(r['ks_statistic'])
+                aggregate[dist]['ad_statistic'].append(r['ad_statistic'])
+                aggregate[dist]['nll'].append(r['nll'])
+                aggregate[dist]['n_params'] = r['n_params']
+        
+        # Rank distributions for this sample
+        sample_df = pd.DataFrame([
+            {
+                'dist': dist,
+                'aic': sample_results[dist]['aic'],
+                'bic': sample_results[dist]['bic'],
+                'w1': sample_results[dist]['w1_distance'],
+                'ks': sample_results[dist]['ks_statistic']
+            }
+            for dist in sample_results.keys()
+        ])
+        
+        sample_df['rank_aic'] = sample_df['aic'].rank()
+        sample_df['rank_bic'] = sample_df['bic'].rank()
+        sample_df['rank_w1'] = sample_df['w1'].rank()
+        sample_df['rank_ks'] = sample_df['ks'].rank()
+        
+        for _, row in sample_df.iterrows():
+            dist = row['dist']
+            aggregate[dist]['rank_by_aic'].append(row['rank_aic'])
+            aggregate[dist]['rank_by_bic'].append(row['rank_bic'])
+            aggregate[dist]['rank_by_w1'].append(row['rank_w1'])
+            aggregate[dist]['rank_by_ks'].append(row['rank_ks'])
+    
+    # Compute summary statistics
+    for dist in dist_names:
+        for metric in ['aic', 'bic', 'w1_distance', 'ks_statistic', 'ad_statistic', 'nll']:
+            values = aggregate[dist][metric]
+            # Remove NaN values for statistics
+            clean_values = [v for v in values if not (np.isnan(v) if isinstance(v, float) else False)]
+            if len(clean_values) > 0:
+                aggregate[dist][f'{metric}_mean'] = np.mean(clean_values)
+                aggregate[dist][f'{metric}_std'] = np.std(clean_values)
+                aggregate[dist][f'{metric}_median'] = np.median(clean_values)
+            else:
+                aggregate[dist][f'{metric}_mean'] = np.nan
+                aggregate[dist][f'{metric}_std'] = np.nan
+                aggregate[dist][f'{metric}_median'] = np.nan
+    
+    return aggregate
+
+
+def create_ranking_table(aggregate_stats, all_results):
+    """Create a ranking table for all distributions"""
+    
+    ranking_data = []
+    
+    for dist, stats in aggregate_stats.items():
+        # Count how many times this distribution ranked #1 by AIC
+        times_ranked_1st = sum(1 for r in stats['rank_by_aic'] if r == 1.0)
+        
+        ranking_data.append({
+            'distribution': dist,
+            'n_params': stats['n_params'],
+            'mean_aic': stats['aic_mean'],
+            'std_aic': stats['aic_std'],
+            'mean_bic': stats['bic_mean'],
+            'std_bic': stats['bic_std'],
+            'mean_w1': stats['w1_distance_mean'],
+            'std_w1': stats['w1_distance_std'],
+            'mean_ks': stats['ks_statistic_mean'],
+            'std_ks': stats['ks_statistic_std'],
+            'times_ranked_1st': times_ranked_1st
+        })
+    
+    df = pd.DataFrame(ranking_data)
+    
+    # Compute overall ranking
+    df['rank_by_aic'] = df['mean_aic'].rank()
+    df['rank_by_bic'] = df['mean_bic'].rank()
+    df['rank_by_w1'] = df['mean_w1'].rank()
+    df['rank_by_ks'] = df['mean_ks'].rank()
+    
+    # Overall rank (average of individual ranks, ignoring NaN)
+    rank_cols = ['rank_by_aic', 'rank_by_bic', 'rank_by_w1', 'rank_by_ks']
+    df['overall_rank'] = df[rank_cols].mean(axis=1, skipna=True)
+    
+    # Sort by overall rank
+    df = df.sort_values('overall_rank')
+    
+    return df
+
+
+def generate_summary_report(mechanism, ranking_df, all_results, aggregate_stats, output_file):
+    """Generate a comprehensive text summary report"""
+    
+    with open(output_file, 'w') as f:
+        f.write("="*70 + "\n")
+        f.write(f"DISTRIBUTION ANALYSIS REPORT - {mechanism.upper()} MECHANISM\n")
+        f.write("="*70 + "\n\n")
+        
+        f.write(f"Analysis Date: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+        f.write(f"Number of Samples Analyzed: {len(all_results)}\n")
+        f.write(f"FPTs per Sample: {all_results[0]['summary_stats']['n_samples']}\n\n")
+        
+        f.write("-"*70 + "\n")
+        f.write("AGGREGATE RANKING TABLE\n")
+        f.write("-"*70 + "\n\n")
+        f.write(ranking_df.to_string(index=False))
+        f.write("\n\n")
+        
+        f.write("-"*70 + "\n")
+        f.write("DETAILED DISTRIBUTION STATISTICS\n")
+        f.write("-"*70 + "\n\n")
+        
+        for _, row in ranking_df.iterrows():
+            dist = row['distribution']
+            f.write(f"\n{dist.upper()}:\n")
+            f.write(f"  Parameters: {row['n_params']}\n")
+            f.write(f"  Mean AIC: {row['mean_aic']:.2f} ± {row['std_aic']:.2f}\n")
+            f.write(f"  Mean BIC: {row['mean_bic']:.2f} ± {row['std_bic']:.2f}\n")
+            f.write(f"  Mean W1 distance: {row['mean_w1']:.3f} ± {row['std_w1']:.3f} min\n")
+            f.write(f"  Mean KS statistic: {row['mean_ks']:.5f} ± {row['std_ks']:.5f}\n")
+            f.write(f"  Times ranked #1 (by AIC): {row['times_ranked_1st']}/{len(all_results)}\n")
+            f.write(f"  Overall rank: {row['overall_rank']:.2f}\n")
+        
+        f.write("\n" + "-"*70 + "\n")
+        f.write("RECOMMENDATION\n")
+        f.write("-"*70 + "\n\n")
+        
+        best_dist = ranking_df.iloc[0]['distribution']
+        best_row = ranking_df.iloc[0]
+        
+        f.write(f"Best Distribution: {best_dist.upper()}\n\n")
+        f.write(f"Justification:\n")
+        f.write(f"  - Lowest mean AIC: {best_row['mean_aic']:.2f}\n")
+        f.write(f"  - Lowest mean BIC: {best_row['mean_bic']:.2f}\n")
+        f.write(f"  - Ranked #1 in {best_row['times_ranked_1st']}/{len(all_results)} samples ")
+        f.write(f"({100*best_row['times_ranked_1st']/len(all_results):.1f}%)\n")
+        f.write(f"  - Number of parameters: {best_row['n_params']}\n")
+        
+        if best_dist == 'invgauss':
+            f.write("\nTheoretical Motivation:\n")
+            f.write("  The Inverse Gaussian (Wald) distribution is theoretically motivated\n")
+            f.write("  for first passage times. Cell growth follows an Ornstein-Uhlenbeck\n")
+            f.write("  stochastic differential equation, and division occurs when size\n")
+            f.write("  crosses a threshold. For Brownian motion with drift, the first\n")
+            f.write("  passage time follows an Inverse Gaussian distribution.\n")
+        
+        f.write("\n" + "-"*70 + "\n")
+        f.write("SUMMARY STATISTICS OF FPT DATA\n")
+        f.write("-"*70 + "\n\n")
+        
+        # Average summary statistics across all samples
+        avg_stats = {key: np.mean([r['summary_stats'][key] for r in all_results])
+                    for key in all_results[0]['summary_stats'].keys() if key != 'n_samples'}
+        
+        f.write(f"Mean of means: {avg_stats['mean']:.2f} min\n")
+        f.write(f"Mean of std devs: {avg_stats['std']:.2f} min\n")
+        f.write(f"Mean of medians: {avg_stats['median']:.2f} min\n")
+        f.write(f"Mean skewness: {avg_stats['skewness']:.3f}\n")
+        f.write(f"Mean kurtosis: {avg_stats['kurtosis']:.3f}\n")
+        f.write(f"Mean CV: {avg_stats['cv']:.3f}\n")
+        
+        f.write("\n" + "-"*70 + "\n")
+        f.write("NEXT STEPS\n")
+        f.write("-"*70 + "\n\n")
+        f.write("1. Use the recommended distribution for neural network training\n")
+        f.write("2. Update network output layer to predict distribution parameters\n")
+        f.write(f"3. Replace 721-dimensional histogram with {best_row['n_params']}-parameter model\n")
+        f.write("4. Train network to predict parameters using MLE-based loss\n")
+        f.write("5. Compare performance with histogram-based approach\n\n")
+        
+        f.write("="*70 + "\n")
+
+
+def main():
+    """Main entry point"""
+    parser = argparse.ArgumentParser(
+        description='Analyze parametric distributions for FPTDs',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Analyze sizer mechanism with 100 samples
+  python analyze_distributions.py --mechanism sizer --n_samples 100
+  
+  # Analyze adder mechanism with 100 samples
+  python analyze_distributions.py --mechanism adder --n_samples 100
+  
+  # Analyze both mechanisms with 500 samples each
+  python analyze_distributions.py --mechanism both --n_samples 500
+  
+  # Quick test with 5 samples
+  python analyze_distributions.py --mechanism sizer --n_samples 5
+        """
+    )
+    
+    parser.add_argument('--mechanism', type=str, required=True,
+                       choices=['sizer', 'adder', 'both'],
+                       help='Which mechanism to analyze')
+    parser.add_argument('--n_samples', type=int, default=100,
+                       help='Number of samples to analyze (default: 100)')
+    parser.add_argument('--max_plots', type=int, default=10,
+                       help='Maximum number of individual plots to generate (default: 10)')
+    
+    args = parser.parse_args()
+    
+    print("\n" + "="*70)
+    print("FPTD PARAMETRIC DISTRIBUTION ANALYSIS")
+    print("="*70)
+    print(f"\nConfiguration:")
+    print(f"  Mechanism(s): {args.mechanism}")
+    print(f"  Samples to analyze: {args.n_samples}")
+    print(f"  Max individual plots: {args.max_plots}")
+    
+    # Run analysis
+    if args.mechanism == 'both':
+        mechanisms = ['sizer', 'adder']
+    else:
+        mechanisms = [args.mechanism]
+    
+    results = {}
+    for mechanism in mechanisms:
+        result = analyze_mechanism(mechanism, args.n_samples, args.max_plots)
+        if result is not None:
+            results[mechanism] = result
+    
+    # Final summary
+    print("\n" + "="*70)
+    print("ANALYSIS COMPLETE")
+    print("="*70)
+    
+    for mechanism in mechanisms:
+        if mechanism in results:
+            print(f"\n{mechanism.upper()} results: {results[mechanism]['dirs']['mechanism']}/")
+    
+    print("\n")
+
+
+if __name__ == '__main__':
+    main()
