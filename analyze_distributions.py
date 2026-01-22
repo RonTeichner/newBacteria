@@ -105,6 +105,7 @@ def analyze_mechanism(mechanism, n_samples=100, max_plots=10):
                 # Generate plot for first few samples
                 if i < max_plots:
                     plot_path = os.path.join(dirs['plots'], f'sample_{i}_fit.png')
+                    #print("keys per dist:", {k: list(v.keys()) for k, v in results.items()})
                     fitter.plot_fit_comparison(FPTs, results, save_path=plot_path, show_title=True)
         
         except Exception as e:
@@ -400,7 +401,7 @@ Examples:
         """
     )
     
-    parser.add_argument('--mechanism', type=str, required=True,
+    parser.add_argument('--mechanism', type=str, default='both', required=False,
                        choices=['sizer', 'adder', 'both'],
                        help='Which mechanism to analyze')
     parser.add_argument('--n_samples', type=int, default=100,
