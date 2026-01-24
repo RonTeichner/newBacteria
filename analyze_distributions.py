@@ -20,6 +20,7 @@ import pickle
 import os
 import argparse
 from tqdm import tqdm
+import json
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -40,6 +41,125 @@ def create_output_directories(mechanism):
         'mechanism': mechanism_dir,
         'plots': plots_dir
     }
+
+
+
+
+def _to_scalar(x):
+    """
+    Convert common scalar containers (torch tensor, numpy scalar/array, list) to Python float.
+    Returns np.nan if conversion fails.
+    """
+    try:
+        # torch.Tensor: detach -> cpu -> numpy
+        if hasattr(x, "detach"):
+            x = x.detach()
+        if hasattr(x, "cpu"):
+            x = x.cpu()
+        if hasattr(x, "numpy"):
+            x = x.numpy()
+
+        # numpy array / list / tuple
+        if isinstance(x, (list, tuple, np.ndarray)):
+            x = np.asarray(x).reshape(-1)
+            if x.size == 0:
+                return np.nan
+            x = x[0]
+
+        # numpy scalar or python numeric
+        return float(x)
+    except Exception:
+        return np.nan
+
+
+def extract_theta_from_params_list(training_data, i):
+    """
+    Extract θ = (u0, xb, alpha, mu_u, sigma_u, tau_u) for sample i from training_data.params_list[i].
+
+    Expected structure (your example):
+      {
+        'u0': tensor([..]),
+        'barrier': {'xb': tensor([..]), 'alpha': tensor([..]), 'mechanismType': 'sizer'},
+        'theta_u': {'mu_u': tensor([..]), 'sigma_u': tensor([..]), 'tau_u': tensor([..])}
+      }
+    """
+    p = training_data.params_list[i]
+
+    barrier = p.get("barrier", {}) if isinstance(p, dict) else {}
+    theta_u = p.get("theta_u", {}) if isinstance(p, dict) else {}
+
+    theta = {
+        "u0": _to_scalar(p.get("u0", np.nan)) if isinstance(p, dict) else np.nan,
+        "xb": _to_scalar(barrier.get("xb", np.nan)),
+        "alpha": _to_scalar(barrier.get("alpha", np.nan)),
+        "mu_u": _to_scalar(theta_u.get("mu_u", np.nan)),
+        "sigma_u": _to_scalar(theta_u.get("sigma_u", np.nan)),
+        "tau_u": _to_scalar(theta_u.get("tau_u", np.nan)),
+        # Optional extra column (often handy):
+        "mechanismType": barrier.get("mechanismType", np.nan),
+    }
+    return theta
+
+
+def flatten_sample_to_csv_row(sample_idx, theta_dict, fit_results):
+    """
+    Flatten one sample's fit_results into one wide CSV row:
+    - θ columns
+    - fitted parameters per distribution
+    - metrics per distribution
+
+    fit_results is the dict returned by DistributionFitter.fit_all_distributions(). [1](https://technionmail.sharepoint.com/:fl:/r/contentstorage/x8FNO-xtskuCRX2_fMTHLcLDcgxHGNhApDet7IZ3UXM/Document%20Library/Copilot/temp.page?d=wf5eb5d931fca45ae9b125e36a2df8a5c&csf=1&web=1&nav=cz0lMkZjb250ZW50c3RvcmFnZSUyRng4Rk5PLXh0c2t1Q1JYMl9mTVRITGNMRGNneEhHTmhBcERldDdJWjNVWE0mZD1iIUg3eVFpWk1FUEUyeFVwX3VGQmU2S2hpS3lNWnJxbE5Fb1YtWmRMSVQtSW0zQlZLSW5wNmtUb2tLOWdDWVhtb1EmZj0wMTNESkNBNk1UTFhWN0xTUTdWWkNaV0VTNkcyUk43Q1M0JmM9JTJGJmZsdWlkPTEmcD0lNDBmbHVpZHglMkZsb29wLXBhZ2UtY29udGFpbmVy)
+    """
+    row = {"sample_idx": sample_idx, **theta_dict}
+
+    metric_keys = [
+        "nll", "aic", "bic", "w1_distance",
+        "ks_statistic", "ks_pvalue", "ad_statistic",
+        "n_params"
+    ]
+
+    for dist_name, r in fit_results.items():
+        # -------- Parameters --------
+        if dist_name == "gaussian_mixture_2":
+            # GMM params_full is a dict with means/stds/weights. [1](https://technionmail.sharepoint.com/:fl:/r/contentstorage/x8FNO-xtskuCRX2_fMTHLcLDcgxHGNhApDet7IZ3UXM/Document%20Library/Copilot/temp.page?d=wf5eb5d931fca45ae9b125e36a2df8a5c&csf=1&web=1&nav=cz0lMkZjb250ZW50c3RvcmFnZSUyRng4Rk5PLXh0c2t1Q1JYMl9mTVRITGNMRGNneEhHTmhBcERldDdJWjNVWE0mZD1iIUg3eVFpWk1FUEUyeFVwX3VGQmU2S2hpS3lNWnJxbE5Fb1YtWmRMSVQtSW0zQlZLSW5wNmtUb2tLOWdDWVhtb1EmZj0wMTNESkNBNk1UTFhWN0xTUTdWWkNaV0VTNkcyUk43Q1M0JmM9JTJGJmZsdWlkPTEmcD0lNDBmbHVpZHglMkZsb29wLXBhZ2UtY29udGFpbmVy)
+            p = r.get("params_full", {}) or {}
+            means = np.asarray(p.get("means", []), dtype=float)
+            stds = np.asarray(p.get("stds", []), dtype=float)
+            weights = np.asarray(p.get("weights", []), dtype=float)
+
+            for j, val in enumerate(means, start=1):
+                row[f"{dist_name}_param_mean{j}"] = _to_scalar(val)
+            for j, val in enumerate(stds, start=1):
+                row[f"{dist_name}_param_std{j}"] = _to_scalar(val)
+            for j, val in enumerate(weights, start=1):
+                row[f"{dist_name}_param_weight{j}"] = _to_scalar(val)
+
+        else:
+            # Prefer params_free + free_param_names (loc fixed via floc=0 for most) [1](https://technionmail.sharepoint.com/:fl:/r/contentstorage/x8FNO-xtskuCRX2_fMTHLcLDcgxHGNhApDet7IZ3UXM/Document%20Library/Copilot/temp.page?d=wf5eb5d931fca45ae9b125e36a2df8a5c&csf=1&web=1&nav=cz0lMkZjb250ZW50c3RvcmFnZSUyRng4Rk5PLXh0c2t1Q1JYMl9mTVRITGNMRGNneEhHTmhBcERldDdJWjNVWE0mZD1iIUg3eVFpWk1FUEUyeFVwX3VGQmU2S2hpS3lNWnJxbE5Fb1YtWmRMSVQtSW0zQlZLSW5wNmtUb2tLOWdDWVhtb1EmZj0wMTNESkNBNk1UTFhWN0xTUTdWWkNaV0VTNkcyUk43Q1M0JmM9JTJGJmZsdWlkPTEmcD0lNDBmbHVpZHglMkZsb29wLXBhZ2UtY29udGFpbmVy)
+            free_names = r.get("free_param_names", [])
+            free_vals = r.get("params_free", None)
+
+            if free_vals is not None and len(free_names) == len(free_vals):
+                for name, val in zip(free_names, free_vals):
+                    row[f"{dist_name}_param_{name}"] = _to_scalar(val)
+            else:
+                # fallback to full params tuple + full_param_names [1](https://technionmail.sharepoint.com/:fl:/r/contentstorage/x8FNO-xtskuCRX2_fMTHLcLDcgxHGNhApDet7IZ3UXM/Document%20Library/Copilot/temp.page?d=wf5eb5d931fca45ae9b125e36a2df8a5c&csf=1&web=1&nav=cz0lMkZjb250ZW50c3RvcmFnZSUyRng4Rk5PLXh0c2t1Q1JYMl9mTVRITGNMRGNneEhHTmhBcERldDdJWjNVWE0mZD1iIUg3eVFpWk1FUEUyeFVwX3VGQmU2S2hpS3lNWnJxbE5Fb1YtWmRMSVQtSW0zQlZLSW5wNmtUb2tLOWdDWVhtb1EmZj0wMTNESkNBNk1UTFhWN0xTUTdWWkNaV0VTNkcyUk43Q1M0JmM9JTJGJmZsdWlkPTEmcD0lNDBmbHVpZHglMkZsb29wLXBhZ2UtY29udGFpbmVy)
+                full_names = r.get("full_param_names", [])
+                full_vals = r.get("params_full", None)
+                if full_vals is not None and hasattr(full_vals, "__len__") and len(full_names) == len(full_vals):
+                    for name, val in zip(full_names, full_vals):
+                        row[f"{dist_name}_param_{name}"] = _to_scalar(val)
+
+        # -------- Metrics --------
+        # These metrics are computed/stored in fit_all_distributions(). [1](https://technionmail.sharepoint.com/:fl:/r/contentstorage/x8FNO-xtskuCRX2_fMTHLcLDcgxHGNhApDet7IZ3UXM/Document%20Library/Copilot/temp.page?d=wf5eb5d931fca45ae9b125e36a2df8a5c&csf=1&web=1&nav=cz0lMkZjb250ZW50c3RvcmFnZSUyRng4Rk5PLXh0c2t1Q1JYMl9mTVRITGNMRGNneEhHTmhBcERldDdJWjNVWE0mZD1iIUg3eVFpWk1FUEUyeFVwX3VGQmU2S2hpS3lNWnJxbE5Fb1YtWmRMSVQtSW0zQlZLSW5wNmtUb2tLOWdDWVhtb1EmZj0wMTNESkNBNk1UTFhWN0xTUTdWWkNaV0VTNkcyUk43Q1M0JmM9JTJGJmZsdWlkPTEmcD0lNDBmbHVpZHglMkZsb29wLXBhZ2UtY29udGFpbmVy)
+        for mk in metric_keys:
+            
+            val = r.get(mk, np.nan)
+            val = _to_scalar(val)
+            row[f"{dist_name}_{mk}"] = val if np.isfinite(val) else np.nan
+
+
+    return row
 
 
 def analyze_mechanism(mechanism, n_samples=100, max_plots=10):
@@ -81,7 +201,7 @@ def analyze_mechanism(mechanism, n_samples=100, max_plots=10):
     
     # Storage for results
     all_results = []
-    
+    csv_rows = []
     # Analyze each sample
     for i in tqdm(range(n_samples), desc="Fitting distributions"):
         # Get FPTs for this sample
@@ -102,6 +222,13 @@ def analyze_mechanism(mechanism, n_samples=100, max_plots=10):
                     'summary_stats': compute_summary_statistics(FPTs)
                 })
                 
+                
+                
+                theta_dict = extract_theta_from_params_list(training_data, i)
+                csv_rows.append(flatten_sample_to_csv_row(i, theta_dict, results))
+
+
+                
                 # Generate plot for first few samples
                 if i < max_plots:
                     plot_path = os.path.join(dirs['plots'], f'sample_{i}_fit.png')
@@ -113,6 +240,16 @@ def analyze_mechanism(mechanism, n_samples=100, max_plots=10):
             continue
     
     print(f"\n✓ Successfully analyzed {len(all_results)} samples")
+    
+    
+    
+    # NEW: Save a single CSV with ALL per-sample results
+    all_csv_file = os.path.join(dirs['mechanism'], 'all_samples_all_distributions.csv')
+    df_all = pd.DataFrame(csv_rows)
+    df_all.to_csv(all_csv_file, index=False)
+    print(f"✓ Saved full per-sample results CSV to: {all_csv_file}")
+
+
     
     # Compute aggregate statistics
     print("\nComputing aggregate statistics...")
@@ -404,7 +541,7 @@ Examples:
     parser.add_argument('--mechanism', type=str, default='both', required=False,
                        choices=['sizer', 'adder', 'both'],
                        help='Which mechanism to analyze')
-    parser.add_argument('--n_samples', type=int, default=100,
+    parser.add_argument('--n_samples', type=int, default=10,
                        help='Number of samples to analyze (default: 100)')
     parser.add_argument('--max_plots', type=int, default=10,
                        help='Maximum number of individual plots to generate (default: 10)')

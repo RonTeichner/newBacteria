@@ -661,8 +661,7 @@ class DistributionFitter:
         scipy_dist = dist_info['scipy']
         
         try:
-            ks_stat, p_value = stats.kstest(FPTs_flat, 
-                                            lambda x: scipy_dist.cdf(x, *params))
+            ks_stat, p_value = stats.kstest(FPTs_flat, lambda x: scipy_dist.cdf(x, *params))
             return ks_stat, p_value
         except:
             return np.nan, np.nan
@@ -686,8 +685,7 @@ class DistributionFitter:
             n = len(FPTs_flat)
             cdf_sorted = np.sort(cdf_vals)
             i = np.arange(1, n + 1)
-            ad_stat = -n - np.sum((2*i - 1) / n *
-                                  (np.log(cdf_sorted) + np.log(1 - cdf_sorted[::-1])))
+            ad_stat = -n - np.sum((2*i - 1) / n * (np.log(cdf_sorted) + np.log(1 - cdf_sorted[::-1])))
     
             return ad_stat
         except:
