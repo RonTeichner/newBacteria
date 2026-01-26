@@ -67,13 +67,13 @@ The framework accounts for fluctuating thresholds modeled as an Ornstein-Uhlenbe
 ```bash
 python learnFPTD.py
 ```
-The train script generates a dataset. Another option is to download our generated dataset [here](https://technionmail-my.sharepoint.com/:f:/g/personal/ron_teichner_technion_ac_il/EjTFMT3BKhVIgQ3JIqp5bkIB0iLAXSd-z8o6CwXgZzD1Xg?e=AXbF4Y), and place the files in the directory of the project. Then the script will only train the neural network.
+The train script generates a dataset. Another option is to download our generated dataset [here]([https://technionmail-my.sharepoint.com/:f:/g/personal/ron_teichner_technion_ac_il/EjTFMT3BKhVIgQ3JIqp5bkIB0iLAXSd-z8o6CwXgZzD1Xg?e=AXbF4Y](https://technionmail-my.sharepoint.com/:f:/g/personal/ron_teichner_technion_ac_il/IgA0xTE9wSoVSIENySKqeW5CAdIiwF0nfs_KOgsF4Gcw9V4?e=F6i1tD)), and place the files in the directory of the project. Then the script will only train the neural network.
 
 3. Run likelihood analysis:
 ```bash
 python ml_estimation.py
 ```
-The analysis runs on lineasges that are generated using [createLineagesDump.py](createLineagesDump.py). Rather then creating the lineages, another option is to download our generated lineages [here](https://technionmail-my.sharepoint.com/:f:/g/personal/ron_teichner_technion_ac_il/EpSU20Kq-XRIkYpCI0kFoj0BbFhTkU7PpYA1Tb_2jASmZw?e=riPWWD).
+The analysis runs on lineasges that are generated using [createLineagesDump.py](createLineagesDump.py). Rather then creating the lineages, another option is to download our generated lineages [here]([https://technionmail-my.sharepoint.com/:f:/g/personal/ron_teichner_technion_ac_il/EpSU20Kq-XRIkYpCI0kFoj0BbFhTkU7PpYA1Tb_2jASmZw?e=riPWWD](https://technionmail-my.sharepoint.com/:f:/g/personal/ron_teichner_technion_ac_il/IgCUlNtCqvl0SJGKQiNJBaI9AWxYU5FOz6WANU2_9owEpmc?e=uEu5FX)).
 
 4. Generate likelihood visualizations:
 ```bash
