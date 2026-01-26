@@ -7,6 +7,7 @@ Created on Wed Jan 22 19:26:02 2025
 """
 
 import torch
+import math
 from torch import nn
 import numpy as np
 import sys
@@ -47,7 +48,178 @@ class FPTDTestDataset(Dataset):
         return params, torch.tensor(hist, dtype=torch.float)
 
 
+
+def ou_exact_step(u, mu, sigma, tau, dt, *, generator=None):
+    """
+    Exact OU update for:
+        du = (mu - u)/tau dt + sqrt(2*sigma^2/tau) dW
+    Produces exact samples at grid points. (OU Gaussian transition)
+    """
+    # Make sure everything is a tensor on the same device/dtype as u
+    mu    = torch.as_tensor(mu,    device=u.device, dtype=u.dtype)
+    sigma = torch.as_tensor(sigma, device=u.device, dtype=u.dtype)
+    tau   = torch.as_tensor(tau,   device=u.device, dtype=u.dtype)
+    dt    = torch.as_tensor(dt,    device=u.device, dtype=u.dtype)
+
+    phi = torch.exp(-dt / tau)
+    s = sigma * torch.sqrt(1.0 - phi * phi)
+
+    if generator is None:
+        z = torch.randn_like(u)
+    else:
+        # randn_like(generator=...) not supported in some torch versions
+        z = torch.randn(u.shape, device=u.device, dtype=u.dtype, generator=generator)
+
+    return mu + (u - mu) * phi + s * z
+
+
+def simulate_fpt_ou_exact(
+    *,
+    u0, xb, alpha, mu_u, sigma_u, tau_u,
+    batch_size: int,
+    t_step: float,
+    n_steps: int,
+    mechanismType: str,
+    device=None,
+    generator=None,
+    return_u: bool = False,
+    track_indices=None,   # list/np array/torch tensor of indices to store
+):
+    device = device or "cpu"
+    dtype = torch.float32
+
+    # Scalars -> tensors
+    u = torch.full((batch_size,), float(u0), device=device, dtype=dtype)
+    mu  = torch.tensor(float(mu_u), device=device, dtype=dtype)
+    sig = torch.tensor(float(sigma_u), device=device, dtype=dtype)
+    tau = torch.tensor(float(tau_u), device=device, dtype=dtype)
+    xb_t = torch.tensor(float(xb), device=device, dtype=dtype)
+    a    = torch.tensor(float(alpha), device=device, dtype=dtype)
+    dt   = torch.tensor(float(t_step), device=device, dtype=dtype)
+
+    crossed = torch.zeros((batch_size,), device=device, dtype=torch.bool)
+    t_cross = torch.full((batch_size,), float("nan"), device=device, dtype=dtype)
+    xd_cross = torch.full((batch_size,), float("nan"), device=device, dtype=dtype)
+
+    # ---- optional u storage for plotting ----
+    u_store = None
+    if return_u:
+        if track_indices is None:
+            # WARNING: storing all batch trajectories is huge; do this only for small batch_size.
+            track_indices = torch.arange(batch_size, device=device)
+        else:
+            track_indices = torch.as_tensor(track_indices, device=device)
+
+        n_track = track_indices.numel()
+        u_store = torch.empty((n_steps, n_track, 1), device=device, dtype=dtype)
+        u_store[0, :, 0] = u[track_indices]  # t=0
+
+    # ---- time stepping ----
+    for k in range(1, n_steps):
+        t = dt * k  # tensor time
+
+        # exact OU step
+        u = ou_exact_step(u, mu, sig, tau, dt, generator=generator)
+
+        # store subset trajectory
+        if return_u:
+            u_store[k, :, 0] = u[track_indices]
+
+        # barrier and crossing condition
+        if mechanismType == "sizer":
+            barrier_val = xb_t * torch.exp(a * t)     # scalar
+            cond = barrier_val > u
+            xd_val = barrier_val                      # scalar xd
+        elif mechanismType == "adder":
+            delta = xb_t * torch.exp(a * t) - xb_t    # scalar
+            cond = delta > u
+            xd_val = delta + xb_t                     # scalar xd
+        else:
+            raise ValueError(f"Unknown mechanismType: {mechanismType}")
+
+        newly = cond & (~crossed)
+        if newly.any():
+            t_cross[newly] = t
+            xd_cross[newly] = xd_val  # scalar broadcast OK
+            crossed[newly] = True
+
+        if crossed.all():
+            break
+
+    return t_cross, xd_cross, u_store
+
 class FPTDDataset(Dataset):
+    def __init__(self, mechanismType, datasetType):
+        self.mechanismType = mechanismType
+        self.batch_size = 100000
+        self.sdeRes = "exact_ou"   # informational only now
+        self.maxT = 160
+
+        if datasetType == "validation":
+            self.cache_filename = f"{mechanismType}_validationData.pkl"
+            self.datasetSize = 4096
+        elif datasetType == "train":
+            self.cache_filename = f"{mechanismType}_trainData.pkl"
+            self.datasetSize = 4096 * 4
+        else:
+            raise ValueError("datasetType must be 'train' or 'validation'")
+
+        self.u0_lim = torch.as_tensor([0.2, 1.6])
+        self.xb_lim = torch.as_tensor([0.2, 1.0])
+        self.alpha_lim = torch.as_tensor([0.01, 0.04])
+        self.mu_u_lim = torch.as_tensor([0.1, 2.5])
+        self.sigma_u_lim = torch.as_tensor([0.01, 0.25])
+        self.tau_u_lim = torch.as_tensor([1, 450])
+
+        if not os.path.isfile(self.cache_filename):
+            params_list, hist_list, FTPs_list = [], [], []
+            chunk_size = 64  # checkpoint every 64 samples
+
+            for i in range(self.datasetSize):
+                if i % 25 == 0:
+                    print(f"{datasetType}: generating {i}/{self.datasetSize}")
+
+                params, hist, FTPs = rand_FTPD_wrapper(
+                    self.u0_lim, self.xb_lim, self.alpha_lim,
+                    self.mu_u_lim, self.sigma_u_lim, self.tau_u_lim,
+                    self.batch_size, self.mechanismType,
+                    sdeRes="exact_ou", maxT=self.maxT
+                )
+                params_list.append(params)
+                hist_list.append(torch.tensor(hist, dtype=torch.float))
+                FTPs_list.append(FTPs)
+
+                # checkpoint safely
+                if (i + 1) % chunk_size == 0 or (i + 1) == self.datasetSize:
+                    tmp = self.cache_filename + ".tmp"
+                    with open(tmp, "wb") as f:
+                        pickle.dump({"params_list": params_list, "hist_list": hist_list, 'FTPs_list': FTPs_list}, f)
+                    os.replace(tmp, self.cache_filename)
+
+        with open(self.cache_filename, "rb") as f:
+            data = pickle.load(f)
+        self.params_list = data["params_list"]
+        self.hist_list = data["hist_list"]
+        self.FTPs_list = data["FTPs_list"]
+        self.datasetSize = len(self.params_list)  # consistent even if partial
+
+    def __len__(self):
+        return self.datasetSize
+
+    def __getitem__(self, idx):
+        paramsDict = self.params_list[idx]
+        x = torch.cat((
+            paramsDict['u0'],
+            paramsDict['barrier']['xb'],
+            paramsDict['barrier']['alpha'],
+            paramsDict['theta_u']['mu_u'],
+            paramsDict['theta_u']['sigma_u'],
+            paramsDict['theta_u']['tau_u'],
+        ))
+        return x, self.hist_list[idx]
+
+
+class FPTDDataset_torchsde(Dataset):
     def __init__(self, mechanismType, datasetType):
         self.mechanismType = mechanismType
         self.batch_size = 100000
@@ -445,13 +617,13 @@ def get_divisionTime(xb, t_xb, cs, ts, gamma_shape, gamma_scale, mechanismType, 
     
   return t_xd, xd
     
-def calc_FTPD_wrapper(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=None, mechanismType=None, sdeRes='adaptive'):
+def calc_FTPD_wrapper(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=None, mechanismType=None, sdeRes='adaptive', generator=None, return_u=False, track_indices=None):
     
-    outputList = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=query_T, mechanismType=mechanismType, sdeRes=sdeRes)
+    outputList = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=query_T, mechanismType=mechanismType, sdeRes=sdeRes, generator=generator, return_u=return_u, track_indices=track_indices)
     
     while len(outputList) == 1:
         currentGenTime = outputList[0]
-        outputList = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=query_T, mechanismType=mechanismType, sdeRes=sdeRes, nMinPerGeneration=currentGenTime*1.5, noRecursion=True)
+        outputList = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=query_T, mechanismType=mechanismType, sdeRes=sdeRes, nMinPerGeneration=currentGenTime*1.5, noRecursion=True, generator=generator, return_u=return_u, track_indices=track_indices)
         if len(outputList) > 1:
             break
         
@@ -461,7 +633,7 @@ def calc_FTPD_wrapper(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=N
     return observations_sizer, observations_adder, ts, t_step, u, hist_sizer, bin_edges_sizer, hist_adder, bin_edges_adder, f_T_sizer, f_T_adder
     
 
-def calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=None, mechanismType=None, sdeRes='adaptive', nMinPerGeneration=360, noRecursion=False):
+def calc_FTPD_torchsde(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=None, mechanismType=None, sdeRes='adaptive', nMinPerGeneration=360, noRecursion=False):
     
     if not noRecursion:
         r_observations_sizer, r_observations_adder, _, _, _, _, _, _, _, _, _ = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, 250, query_T=query_T, mechanismType=mechanismType, sdeRes=sdeRes, nMinPerGeneration=360, noRecursion=True)
@@ -565,6 +737,112 @@ def calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=None, mec
     
     return [observations_sizer, observations_adder, ts, t_step, u, hist_sizer, bin_edges_sizer, hist_adder, bin_edges_adder, f_T_sizer, f_T_adder]
 
+
+def calc_FTPD(
+    u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size,
+    query_T=None, mechanismType=None, sdeRes='adaptive',
+    nMinPerGeneration=360, noRecursion=False, generator=None, return_u=False, track_indices=None
+):
+    # Keep your recursion logic (to extend the horizon if some paths don't cross)
+    if not noRecursion:
+        r_obs_sizer, r_obs_adder, *_ = calc_FTPD(
+            u0, xb, alpha, mu_u, sigma_u, tau_u, 250,
+            query_T=query_T, mechanismType=mechanismType,
+            sdeRes=sdeRes, nMinPerGeneration=360, noRecursion=True, generator=None, return_u=False, track_indices=None
+        )
+        if mechanismType == 'sizer':
+            T_max = r_obs_sizer[:, 0, 3].max()
+        elif mechanismType == 'adder':
+            T_max = r_obs_adder[:, 0, 3].max()
+        else:
+            # if mechanismType is None you can decide a policy; keep as before or pick max of both
+            T_max = np.nanmax([r_obs_sizer[:,0,3].max(), r_obs_adder[:,0,3].max()])
+        nMinPerGeneration = float(T_max) * 1.5
+
+    nGenerations = 1
+    t_step = 1.0/60.0 * 1.0  # minutes
+    sim_duration = nMinPerGeneration * nGenerations
+    ts = np.arange(0, sim_duration, t_step)
+
+    n_steps = len(ts)
+
+    # --- NEW: exact OU first passage simulation (no torchsde, no full paths) ---
+    # Choose device: CPU by default; you can pass 'cuda' if desired.
+    device = "cpu"
+    t_cross, xd_cross, u_store = simulate_fpt_ou_exact(
+        u0=u0, xb=xb, alpha=alpha, mu_u=mu_u, sigma_u=sigma_u, tau_u=tau_u,
+        batch_size=batch_size, t_step=t_step, n_steps=n_steps,
+        mechanismType=mechanismType, device=device, generator=generator, return_u=return_u, track_indices=track_indices)
+    t_cross_np = t_cross.detach().cpu().numpy()
+    xd_cross_np = xd_cross.detach().cpu().numpy()
+
+    # If any paths didn't cross within horizon, match your old behavior: request longer sim
+    if np.isnan(t_cross_np).any():
+        return [nMinPerGeneration]
+
+    # Build observations arrays matching your previous format: (batch, 1, 4)
+    if mechanismType is None or mechanismType == "sizer":
+        observations_sizer = np.zeros((batch_size, 1, 4))
+        observations_sizer[:, 0, 0] = np.nan
+        observations_sizer[:, 0, 1] = xb
+        # xd at crossing is xd_cross for sizer
+        if mechanismType == "sizer":
+            observations_sizer[:, 0, 2] = xd_cross_np
+            observations_sizer[:, 0, 3] = t_cross_np
+        else:
+            observations_sizer = None
+    else:
+        observations_sizer = None
+
+    if mechanismType is None or mechanismType == "adder":
+        observations_adder = np.zeros((batch_size, 1, 4))
+        observations_adder[:, 0, 0] = np.nan
+        observations_adder[:, 0, 1] = xb
+        if mechanismType == "adder":
+            observations_adder[:, 0, 2] = xd_cross_np
+            observations_adder[:, 0, 3] = t_cross_np
+        else:
+            observations_adder = None
+    else:
+        observations_adder = None
+
+    
+    u = u_store
+
+    # Histogram part — unchanged logic
+    if mechanismType is None or mechanismType == 'sizer':
+        if mechanismType == 'sizer':
+            FPTs = observations_sizer[:, :, 3].flatten()
+            hist_sizer, bin_edges_sizer = np.histogram(FPTs, bins=get_FTPD_bins(), density=True)
+            binStarts, binStops = bin_edges_sizer[:-1], bin_edges_sizer[1:]
+            if query_T is not None:
+                idx = np.logical_and(query_T >= binStarts, query_T < binStops)
+                f_T_sizer = hist_sizer[idx][0] if idx.any() else 0
+            else:
+                f_T_sizer = None
+        else:
+            hist_sizer, bin_edges_sizer, f_T_sizer = None, None, None
+    else:
+        hist_sizer, bin_edges_sizer, f_T_sizer = None, None, None
+
+    if mechanismType is None or mechanismType == 'adder':
+        if mechanismType == 'adder':
+            FPTs = observations_adder[:, :, 3].flatten()
+            hist_adder, bin_edges_adder = np.histogram(FPTs, bins=get_FTPD_bins(), density=True)
+            binStarts, binStops = bin_edges_adder[:-1], bin_edges_adder[1:]
+            if query_T is not None:
+                idx = np.logical_and(query_T >= binStarts, query_T < binStops)
+                f_T_adder = hist_adder[idx][0] if idx.any() else 0
+            else:
+                f_T_adder = None
+        else:
+            hist_adder, bin_edges_adder, f_T_adder = None, None, None
+    else:
+        hist_adder, bin_edges_adder, f_T_adder = None, None, None
+
+    return [observations_sizer, observations_adder, ts, t_step, u,
+            hist_sizer, bin_edges_sizer, hist_adder, bin_edges_adder, f_T_sizer, f_T_adder]
+
 def get_FTPD_bins():
     return np.arange(0, 360 + 0.5, 0.5)
 
@@ -611,10 +889,137 @@ def rand_FTPD(u0_lim, xb_lim, alpha_lim, mu_u_lim, sigma_u_lim, tau_u_lim, batch
     return params, hist, minT, FTPs
     
     
-    
 
-    
-def createLineages(mu_eta, sigma_eta, gamma_shape, gamma_scale, mu_u, sigma_u, tau_u, nGenerations, batch_size, mechanismType, noiseLess=False, sdeRes='adaptive'):
+def ou_generate_paths_on_grid(
+    u0: torch.Tensor,  # shape (batch,)
+    mu: float,
+    sigma: float,
+    tau: float,
+    ts: np.ndarray,    # 1D increasing array
+    device=None,
+    generator=None
+) -> torch.Tensor:
+    """
+    Generate OU paths exactly on a fixed time grid ts using the OU exact transition.
+    Returns tensor of shape (len(ts), batch).
+    """
+    device = device or u0.device
+    dtype = torch.float32
+
+    mu_t = torch.tensor(float(mu), device=device, dtype=dtype)
+    sigma_t = torch.tensor(float(sigma), device=device, dtype=dtype)
+    tau_t = torch.tensor(float(tau), device=device, dtype=dtype)
+
+    ts_t = torch.tensor(ts, device=device, dtype=dtype)
+    # assumes uniform spacing (as in your code); if not uniform we can use per-step dt
+    dt = ts_t[1] - ts_t[0]
+
+    n_steps = ts_t.numel()
+    batch = u0.numel()
+
+    u = torch.empty((n_steps, batch), device=device, dtype=dtype)
+    u[0] = u0.to(device=device, dtype=dtype)
+
+    for k in range(1, n_steps):
+        u[k] = ou_exact_step(u[k-1], mu_t, sigma_t, tau_t, dt, generator=generator)
+
+    return u
+
+
+
+def createLineages(
+    mu_eta, sigma_eta, gamma_shape, gamma_scale,
+    mu_u, sigma_u, tau_u,
+    nGenerations, batch_size, mechanismType,
+    noiseLess=False, sdeRes='adaptive'  # kept for compatibility; unused now
+):
+    nMinPerGeneration = 60.0
+    t_step = 1.0/60.0 * 1.0  # minutes (1 second)
+    sim_duration = nMinPerGeneration * nGenerations
+    ts = np.arange(0, sim_duration, t_step)
+
+    device = "cpu"  # or "cuda" if you want; just keep get_divisionTime in mind.
+
+    # --- Sample initial u0 like your original code (normal with rejection for u0>0) ---
+    u0 = mu_u + sigma_u * torch.randn(batch_size, device=device)
+    while (u0 <= 0).any():
+        bad = (u0 <= 0)
+        u0[bad] = mu_u + sigma_u * torch.randn(int(bad.sum().item()), device=device)
+
+    # --- Generate OU paths exactly on ts ---
+    # Note: This generates u of shape (len(ts), batch_size).
+    u = ou_generate_paths_on_grid(
+        u0=u0,
+        mu=mu_u, sigma=sigma_u, tau=tau_u,
+        ts=ts,
+        device=device
+    )
+
+    # Optional: your original code rejects *entire simulations* if any u<=0 anywhere.
+    # That is expensive and biases the process. If you want to preserve it, uncomment below.
+    # while (u <= 0).any():
+    #     u0 = mu_u + sigma_u * torch.randn(batch_size, device=device)
+    #     while (u0 <= 0).any():
+    #         bad = (u0 <= 0)
+    #         u0[bad] = mu_u + sigma_u * torch.randn(int(bad.sum().item()), device=device)
+    #     u = ou_generate_paths_on_grid(u0=u0, mu=mu_u, sigma=sigma_u, tau=tau_u, ts=ts, device=device)
+
+    # Convert to numpy for downstream code (get_divisionTime uses numpy operations)
+    u_np = u.detach().cpu().numpy()
+
+    observations = np.zeros((batch_size, int(nGenerations), 4))  # [f, xb, xd, T]
+
+    for l in range(batch_size):
+        print(f'lineage {l}')
+        single_cs_series = u_np[:, l]  # length len(ts)
+        u0_lineage = single_cs_series[0]
+
+        for g in range(int(nGenerations)):
+            if g == 0:
+                f = mu_eta
+                if mechanismType == 'sizer':
+                    xd = u0_lineage
+                    xb = 0.5 * u0_lineage
+                elif mechanismType == 'adder':
+                    xd = 2 * u0_lineage
+                    xb = u0_lineage
+                else:
+                    raise ValueError(f"Unknown mechanismType: {mechanismType}")
+
+                t_xd = 0.0
+                T = np.log(xd / xb) / (gamma_shape * gamma_scale)
+                t_xb = t_xd - T
+                initBacteria_t_xb = t_xb
+            else:
+                f_above_1 = True
+                while f_above_1:
+                    if noiseLess:
+                        f = mu_eta
+                    else:
+                        f = mu_eta + sigma_eta * np.random.randn()
+                    f_above_1 = (f >= 1) or (f <= 0)
+
+                xb = observations[l, g-1, 2] * f  # um
+                t_xb = initBacteria_t_xb + observations[l, :g, 3].sum()
+
+                if noiseLess:
+                    t_xd, xd = get_divisionTime(
+                        xb, t_xb, single_cs_series, ts,
+                        gamma_shape, gamma_scale, mechanismType,
+                        alpha=gamma_shape * gamma_scale
+                    )
+                else:
+                    t_xd, xd = get_divisionTime(
+                        xb, t_xb, single_cs_series, ts,
+                        gamma_shape, gamma_scale, mechanismType
+                    )
+
+            observations[l, g] = np.array([f, xb, xd, t_xd - t_xb])
+
+    return observations, u_np, ts
+
+
+def createLineages_torchsde(mu_eta, sigma_eta, gamma_shape, gamma_scale, mu_u, sigma_u, tau_u, nGenerations, batch_size, mechanismType, noiseLess=False, sdeRes='adaptive'):
         nMinPerGeneration = 60.0
         t_step, sim_duration = 1.0/60*1, nMinPerGeneration*nGenerations # [min]
 
