@@ -655,6 +655,163 @@ def plot_w1_distance_comparison(mechanism, dirs):
     print(f"✓ Saved W1 distance comparison plot to: {output_path}")
 
 
+def plot_fpt_distribution_comparison():
+    """
+    Create a visualization comparing the overall distribution of First Passage Time (FPT) 
+    values between sizer and adder mechanisms across all parameter combinations.
+    
+    This function:
+    - Loads training data for both sizer and adder mechanisms
+    - Aggregates ALL FPT values from all available samples for each mechanism
+    - Creates a figure with 2 side-by-side subplots:
+        * Left: Histogram (PDF) showing probability density of FPT values
+        * Right: Empirical cumulative distribution function (CDF)
+    - Adds summary statistics as text annotations on each subplot
+    - Saves the figure to distribution_analysis_results/fpt_distribution_comparison.png
+    
+    Returns:
+        None (saves figure to disk)
+    """
+    print("\n" + "="*70)
+    print("GENERATING FPT DISTRIBUTION COMPARISON: SIZER VS ADDER")
+    print("="*70 + "\n")
+    
+    # Create base directory if it doesn't exist
+    base_dir = 'distribution_analysis_results'
+    os.makedirs(base_dir, exist_ok=True)
+    
+    # Storage for FPT data
+    fpt_data = {}
+    
+    # Load data for both mechanisms
+    for mechanism in ['sizer', 'adder']:
+        print(f"Loading {mechanism} training data...")
+        try:
+            training_data = FPTDDataset(mechanism, 'train')
+            n_samples = len(training_data)
+            print(f"✓ Loaded {mechanism} dataset with {n_samples} samples")
+            
+            # Aggregate all FPT values across all samples
+            all_fpts = []
+            valid_samples = 0
+            
+            for i in range(n_samples):
+                FPTs = training_data.FTPs_list[i]
+                
+                # Skip invalid/empty FPT arrays
+                if FPTs is None or len(FPTs) == 0:
+                    continue
+                
+                # Convert to numpy if needed and flatten
+                if hasattr(FPTs, 'numpy'):
+                    FPTs = FPTs.numpy()
+                elif hasattr(FPTs, 'cpu'):
+                    FPTs = FPTs.cpu().numpy()
+                
+                FPTs = np.asarray(FPTs).flatten()
+                
+                # Filter out invalid values
+                FPTs = FPTs[np.isfinite(FPTs)]
+                
+                if len(FPTs) > 0:
+                    all_fpts.extend(FPTs)
+                    valid_samples += 1
+            
+            all_fpts = np.array(all_fpts)
+            print(f"✓ Collected {len(all_fpts):,} FPTs from {valid_samples} valid samples")
+            
+            # Store data
+            fpt_data[mechanism] = all_fpts
+            
+        except Exception as e:
+            print(f"✗ Error loading {mechanism} data: {e}")
+            print(f"  Skipping {mechanism} mechanism")
+            continue
+    
+    # Check if we have data for both mechanisms
+    if len(fpt_data) < 2:
+        print("\n✗ Could not load data for both mechanisms. Skipping comparison plot.")
+        return
+    
+    # Create figure with 2 subplots
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
+    
+    # Define colors for sizer and adder
+    colors = {'sizer': 'steelblue', 'adder': 'darkorange'}
+    
+    # Process each mechanism
+    stats_text = {}
+    for mechanism in ['sizer', 'adder']:
+        fpts = fpt_data[mechanism]
+        color = colors[mechanism]
+        
+        # Compute summary statistics
+        mean_val = np.mean(fpts)
+        median_val = np.median(fpts)
+        std_val = np.std(fpts)
+        cv_val = std_val / mean_val if mean_val != 0 else 0
+        
+        # Store stats for annotation
+        stats_text[mechanism] = f"{mechanism.capitalize()}: μ={mean_val:.1f}, med={median_val:.1f}, σ={std_val:.1f}, CV={cv_val:.2f}"
+        
+        # Left subplot: Histogram (PDF)
+        ax1.hist(fpts, bins=80, alpha=0.6, label=mechanism.capitalize(), 
+                density=True, color=color, edgecolor='black', linewidth=0.5)
+        
+        # Right subplot: Empirical CDF
+        sorted_fpts = np.sort(fpts)
+        cumulative_prob = np.arange(1, len(sorted_fpts) + 1) / len(sorted_fpts)
+        ax2.plot(sorted_fpts, cumulative_prob, label=mechanism.capitalize(), 
+                color=color, linewidth=2.5, alpha=0.8)
+    
+    # Configure left subplot (PDF)
+    ax1.set_xlabel('First Passage Time (minutes)', fontsize=12)
+    ax1.set_ylabel('Density', fontsize=12)
+    ax1.set_title('Probability Density Function', fontsize=13, fontweight='bold')
+    ax1.legend(loc='upper right', fontsize=11)
+    ax1.grid(True, alpha=0.3)
+    
+    # Add summary statistics as text on left subplot
+    text_y_pos = 0.97
+    for mechanism in ['sizer', 'adder']:
+        ax1.text(0.02, text_y_pos, stats_text[mechanism], 
+                transform=ax1.transAxes, fontsize=9,
+                verticalalignment='top',
+                bbox=dict(boxstyle='round', facecolor=colors[mechanism], alpha=0.2))
+        text_y_pos -= 0.12
+    
+    # Configure right subplot (CDF)
+    ax2.set_xlabel('First Passage Time (minutes)', fontsize=12)
+    ax2.set_ylabel('Cumulative Probability', fontsize=12)
+    ax2.set_title('Cumulative Distribution Function', fontsize=13, fontweight='bold')
+    ax2.legend(loc='lower right', fontsize=11)
+    ax2.grid(True, alpha=0.3)
+    ax2.set_ylim([0, 1.02])
+    
+    # Add summary statistics as text on right subplot
+    text_y_pos = 0.35
+    for mechanism in ['sizer', 'adder']:
+        ax2.text(0.02, text_y_pos, stats_text[mechanism], 
+                transform=ax2.transAxes, fontsize=9,
+                verticalalignment='top',
+                bbox=dict(boxstyle='round', facecolor=colors[mechanism], alpha=0.2))
+        text_y_pos -= 0.12
+    
+    # Overall title
+    fig.suptitle('FPT Distribution Comparison: Sizer vs Adder', 
+                fontsize=15, fontweight='bold', y=0.98)
+    
+    plt.tight_layout()
+    
+    # Save figure
+    output_path = os.path.join(base_dir, 'fpt_distribution_comparison.png')
+    plt.savefig(output_path, dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    print(f"\n✓ Saved FPT distribution comparison plot to: {output_path}")
+    print("="*70 + "\n")
+
+
 def main():
     """Main entry point"""
     parser = argparse.ArgumentParser(
@@ -714,6 +871,10 @@ Examples:
         
         # Generate W1 distance comparison plot (whether results were just generated or already exist)
         plot_w1_distance_comparison(mechanism, dirs)
+    
+    # Generate FPT distribution comparison plot if both mechanisms are being analyzed
+    if len(mechanisms) == 2:
+        plot_fpt_distribution_comparison()
     
     # Final summary
     print("\n" + "="*70)
