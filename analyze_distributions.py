@@ -558,11 +558,29 @@ def plot_w1_distance_comparison(mechanism, dirs):
     dist_names = [col.replace('_w1_distance', '') for col in w1_cols]
     
     # Prepare data and filter out NaN values
+    # Also extract n_params for each distribution
     w1_data = {}
+    n_params_data = {}
     for dist_name, col in zip(dist_names, w1_cols):
         values = df[col].dropna().values
         if len(values) > 0:
             w1_data[dist_name] = values
+            
+            # Try to extract n_params for this distribution
+            n_params_col = f'{dist_name}_n_params'
+            if n_params_col in df.columns:
+                # Get the first valid (non-NaN) n_params value
+                n_params_values = df[n_params_col].dropna().values
+                if len(n_params_values) > 0:
+                    try:
+                        n_params = int(n_params_values[0])
+                        n_params_data[dist_name] = n_params
+                    except (ValueError, TypeError):
+                        n_params_data[dist_name] = None
+                else:
+                    n_params_data[dist_name] = None
+            else:
+                n_params_data[dist_name] = None
     
     if len(w1_data) == 0:
         print(f"Warning: No valid W1 distance data found after filtering NaNs")
@@ -582,7 +600,14 @@ def plot_w1_distance_comparison(mechanism, dirs):
     
     # Left subplot: Histogram (probability density)
     for (dist_name, values), color in zip(w1_data.items(), colors):
-        ax1.hist(values, bins='auto', alpha=0.5, label=dist_name, 
+        # Create label with parameter count if available
+        n_params = n_params_data.get(dist_name)
+        if n_params is not None:
+            label = f'{dist_name} (n={n_params})'
+        else:
+            label = dist_name
+        
+        ax1.hist(values, bins='auto', alpha=0.5, label=label, 
                 density=True, color=color, edgecolor='black', linewidth=0.5)
     
     ax1.set_xlabel('Wasserstein-1 Distance (minutes)', fontsize=12)
@@ -594,11 +619,18 @@ def plot_w1_distance_comparison(mechanism, dirs):
     
     # Right subplot: Empirical CDF
     for (dist_name, values), color in zip(w1_data.items(), colors):
+        # Create label with parameter count if available
+        n_params = n_params_data.get(dist_name)
+        if n_params is not None:
+            label = f'{dist_name} (n={n_params})'
+        else:
+            label = dist_name
+        
         # Sort values for ECDF
         sorted_values = np.sort(values)
         # Calculate cumulative probabilities
         cumulative_prob = np.arange(1, len(sorted_values) + 1) / len(sorted_values)
-        ax2.plot(sorted_values, cumulative_prob, label=dist_name, 
+        ax2.plot(sorted_values, cumulative_prob, label=label, 
                 color=color, linewidth=2, alpha=0.8)
     
     ax2.set_xlabel('Wasserstein-1 Distance (minutes)', fontsize=12)
