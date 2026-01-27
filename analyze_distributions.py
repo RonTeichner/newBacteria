@@ -517,6 +517,104 @@ def generate_summary_report(mechanism, ranking_df, all_results, aggregate_stats,
         f.write("="*70 + "\n")
 
 
+def plot_w1_distance_comparison(mechanism, dirs):
+    """
+    Create visualization comparing W1 distances across all fitted distributions.
+    
+    This function loads the comprehensive results CSV and creates a figure with two subplots:
+    - Left: Histogram (probability density) of W1 distances for each distribution
+    - Right: Empirical CDF of W1 distances for each distribution
+    
+    Args:
+        mechanism: str, mechanism name ('sizer' or 'adder')
+        dirs: dict with directory paths including 'mechanism' key
+    
+    Returns:
+        None (saves figure to disk)
+    """
+    # Path to the comprehensive CSV file
+    csv_file = os.path.join(dirs['mechanism'], 'all_samples_all_distributions.csv')
+    
+    # Check if CSV exists
+    if not os.path.exists(csv_file):
+        print(f"Warning: CSV file not found: {csv_file}")
+        return
+    
+    # Load the CSV
+    try:
+        df = pd.read_csv(csv_file)
+    except Exception as e:
+        print(f"Error loading CSV file: {e}")
+        return
+    
+    # Extract W1 distance columns (columns ending with '_w1_distance')
+    w1_cols = [col for col in df.columns if col.endswith('_w1_distance')]
+    
+    if len(w1_cols) == 0:
+        print(f"Warning: No W1 distance columns found in {csv_file}")
+        return
+    
+    # Extract distribution names from column names
+    dist_names = [col.replace('_w1_distance', '') for col in w1_cols]
+    
+    # Prepare data and filter out NaN values
+    w1_data = {}
+    for dist_name, col in zip(dist_names, w1_cols):
+        values = df[col].dropna().values
+        if len(values) > 0:
+            w1_data[dist_name] = values
+    
+    if len(w1_data) == 0:
+        print(f"Warning: No valid W1 distance data found after filtering NaNs")
+        return
+    
+    # Create figure with 2 subplots
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+    
+    # Define colors for consistency across subplots
+    colors = plt.cm.tab10(np.linspace(0, 1, len(w1_data)))
+    
+    # Left subplot: Histogram (probability density)
+    for (dist_name, values), color in zip(w1_data.items(), colors):
+        ax1.hist(values, bins=30, alpha=0.5, label=dist_name, 
+                density=True, color=color, edgecolor='black', linewidth=0.5)
+    
+    ax1.set_xlabel('Wasserstein-1 Distance (minutes)', fontsize=12)
+    ax1.set_ylabel('Density', fontsize=12)
+    ax1.set_title('Probability Density of W1 Distances', fontsize=13, fontweight='bold')
+    ax1.legend(loc='best', fontsize=9)
+    ax1.grid(True, alpha=0.3)
+    
+    # Right subplot: Empirical CDF
+    for (dist_name, values), color in zip(w1_data.items(), colors):
+        # Sort values for ECDF
+        sorted_values = np.sort(values)
+        # Calculate cumulative probabilities
+        cumulative_prob = np.arange(1, len(sorted_values) + 1) / len(sorted_values)
+        ax2.plot(sorted_values, cumulative_prob, label=dist_name, 
+                color=color, linewidth=2, alpha=0.8)
+    
+    ax2.set_xlabel('Wasserstein-1 Distance (minutes)', fontsize=12)
+    ax2.set_ylabel('Cumulative Probability', fontsize=12)
+    ax2.set_title('Empirical CDF of W1 Distances', fontsize=13, fontweight='bold')
+    ax2.legend(loc='best', fontsize=9)
+    ax2.grid(True, alpha=0.3)
+    ax2.set_ylim([0, 1.05])
+    
+    # Overall title
+    fig.suptitle(f'W1 Distance Comparison - {mechanism.upper()} Mechanism', 
+                fontsize=15, fontweight='bold', y=1.02)
+    
+    plt.tight_layout()
+    
+    # Save figure
+    output_path = os.path.join(dirs['mechanism'], 'w1_distance_comparison.png')
+    plt.savefig(output_path, dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    print(f"✓ Saved W1 distance comparison plot to: {output_path}")
+
+
 def main():
     """Main entry point"""
     parser = argparse.ArgumentParser(
@@ -573,6 +671,9 @@ Examples:
             result = analyze_mechanism(mechanism, args.n_samples, args.max_plots)
             if result is not None:
                 results[mechanism] = result
+        
+        # Generate W1 distance comparison plot (whether results were just generated or already exist)
+        plot_w1_distance_comparison(mechanism, dirs)
     
     # Final summary
     print("\n" + "="*70)
