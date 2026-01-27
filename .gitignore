@@ -28,6 +28,10 @@ test_*.py
 distribution_analysis_results/
 demo_distribution_analysis/
 
+# Training data pickles
+*_trainData.pkl
+*_testData.pkl
+
 # Jupyter Notebook
 .ipynb_checkpoints
 
