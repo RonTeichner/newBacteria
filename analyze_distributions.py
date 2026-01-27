@@ -586,6 +586,7 @@ def plot_w1_distance_comparison(mechanism, dirs):
                 density=True, color=color, edgecolor='black', linewidth=0.5)
     
     ax1.set_xlabel('Wasserstein-1 Distance (minutes)', fontsize=12)
+    ax1.set_xlim([0, 1])
     ax1.set_ylabel('Density', fontsize=12)
     ax1.set_title('Probability Density of W1 Distances', fontsize=13, fontweight='bold')
     ax1.legend(loc='best', fontsize=9)
@@ -601,6 +602,7 @@ def plot_w1_distance_comparison(mechanism, dirs):
                 color=color, linewidth=2, alpha=0.8)
     
     ax2.set_xlabel('Wasserstein-1 Distance (minutes)', fontsize=12)
+    ax2.set_xlim([0, 1])
     ax2.set_ylabel('Cumulative Probability', fontsize=12)
     ax2.set_title('Empirical CDF of W1 Distances', fontsize=13, fontweight='bold')
     ax2.legend(loc='best', fontsize=9)
