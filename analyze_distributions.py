@@ -572,11 +572,17 @@ def plot_w1_distance_comparison(mechanism, dirs):
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
     
     # Define colors for consistency across subplots
-    colors = plt.cm.tab10(np.linspace(0, 1, len(w1_data)))
+    # Use tab20 for up to 20 distributions, otherwise use a continuous colormap
+    if len(w1_data) <= 10:
+        colors = plt.cm.tab10(np.linspace(0, 1, len(w1_data)))
+    elif len(w1_data) <= 20:
+        colors = plt.cm.tab20(np.linspace(0, 1, len(w1_data)))
+    else:
+        colors = plt.cm.viridis(np.linspace(0, 1, len(w1_data)))
     
     # Left subplot: Histogram (probability density)
     for (dist_name, values), color in zip(w1_data.items(), colors):
-        ax1.hist(values, bins=30, alpha=0.5, label=dist_name, 
+        ax1.hist(values, bins='auto', alpha=0.5, label=dist_name, 
                 density=True, color=color, edgecolor='black', linewidth=0.5)
     
     ax1.set_xlabel('Wasserstein-1 Distance (minutes)', fontsize=12)
@@ -599,7 +605,7 @@ def plot_w1_distance_comparison(mechanism, dirs):
     ax2.set_title('Empirical CDF of W1 Distances', fontsize=13, fontweight='bold')
     ax2.legend(loc='best', fontsize=9)
     ax2.grid(True, alpha=0.3)
-    ax2.set_ylim([0, 1.05])
+    ax2.set_ylim([0, 1.02])
     
     # Overall title
     fig.suptitle(f'W1 Distance Comparison - {mechanism.upper()} Mechanism', 
