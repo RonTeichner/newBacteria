@@ -564,9 +564,15 @@ Examples:
     
     results = {}
     for mechanism in mechanisms:
-        result = analyze_mechanism(mechanism, args.n_samples, args.max_plots)
-        if result is not None:
-            results[mechanism] = result
+        dirs = create_output_directories(mechanism)
+        all_csv_file = os.path.join(dirs['mechanism'], 'all_samples_all_distributions.csv')
+        if os.path.exists(all_csv_file):
+            print(f'{all_csv_file} already exists')
+            results[mechanism] = None
+        else:
+            result = analyze_mechanism(mechanism, args.n_samples, args.max_plots)
+            if result is not None:
+                results[mechanism] = result
     
     # Final summary
     print("\n" + "="*70)
@@ -575,7 +581,8 @@ Examples:
     
     for mechanism in mechanisms:
         if mechanism in results:
-            print(f"\n{mechanism.upper()} results: {results[mechanism]['dirs']['mechanism']}/")
+            if not(results[mechanism] is None):
+                print(f"\n{mechanism.upper()} results: {results[mechanism]['dirs']['mechanism']}/")
     
     print("\n")
 
