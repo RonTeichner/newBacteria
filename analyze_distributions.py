@@ -24,7 +24,7 @@ import json
 import warnings
 warnings.filterwarnings('ignore')
 
-from main_func import FPTDDataset
+from main_func import FPTDDataset, get_FTPD_bins
 from distribution_utils import DistributionFitter, compute_summary_statistics
 
 
@@ -657,17 +657,22 @@ def plot_w1_distance_comparison(mechanism, dirs):
 
 def plot_fpt_distribution_comparison():
     """
-    Create a visualization comparing the overall distribution of First Passage Time (FPT) 
-    values between sizer and adder mechanisms across all parameter combinations.
+    Create a memory-efficient visualization comparing the overall distribution of 
+    First Passage Time (FPT) values between sizer and adder mechanisms using 
+    pre-computed histograms.
     
-    This function:
+    This function uses a histogram-based aggregation approach:
     - Loads training data for both sizer and adder mechanisms
-    - Aggregates ALL FPT values from all available samples for each mechanism
+    - Accesses pre-computed histograms from training_data.hist_list
+    - Computes average histogram across all samples for each mechanism
     - Creates a figure with 2 side-by-side subplots:
-        * Left: Histogram (PDF) showing probability density of FPT values
-        * Right: Empirical cumulative distribution function (CDF)
-    - Adds summary statistics as text annotations on each subplot
+        * Left: PDF showing averaged probability density
+        * Right: CDF computed from averaged histogram
+    - Computes and displays summary statistics (mean, median, std, CV)
     - Saves the figure to distribution_analysis_results/fpt_distribution_comparison.png
+    
+    This approach is memory-efficient because we only aggregate 720-dimensional 
+    histograms, not millions of individual FPT values.
     
     Returns:
         None (saves figure to disk)
@@ -680,8 +685,13 @@ def plot_fpt_distribution_comparison():
     base_dir = 'distribution_analysis_results'
     os.makedirs(base_dir, exist_ok=True)
     
-    # Storage for FPT data
-    fpt_data = {}
+    # Get bin information
+    bin_edges = get_FTPD_bins()  # Returns np.arange(0, 360 + 0.5, 0.5)
+    bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2  # Shape: (720,)
+    bin_width = 0.5  # minutes
+    
+    # Storage for histogram data
+    hist_data = {}
     
     # Load data for both mechanisms
     for mechanism in ['sizer', 'adder']:
@@ -689,39 +699,36 @@ def plot_fpt_distribution_comparison():
         try:
             training_data = FPTDDataset(mechanism, 'train')
             n_samples = len(training_data)
-            print(f"✓ Loaded {mechanism} dataset with {n_samples} samples")
+            print(f"✓ Loaded {n_samples} samples for {mechanism}")
             
-            # Aggregate all FPT values across all samples
-            all_fpts = []
-            valid_samples = 0
+            # Validate hist_list exists and is non-empty
+            if not hasattr(training_data, 'hist_list') or len(training_data.hist_list) == 0:
+                print(f"✗ No histogram data found for {mechanism}")
+                print(f"  Skipping {mechanism} mechanism")
+                continue
             
-            for i in range(n_samples):
-                FPTs = training_data.FTPs_list[i]
-                
-                # Skip invalid/empty FPT arrays
-                if FPTs is None or len(FPTs) == 0:
-                    continue
-                
-                # Convert to numpy if needed and flatten
-                if hasattr(FPTs, 'numpy'):
-                    FPTs = FPTs.numpy()
-                elif hasattr(FPTs, 'cpu'):
-                    FPTs = FPTs.cpu().numpy()
-                
-                FPTs = np.asarray(FPTs).flatten()
-                
-                # Filter out invalid values
-                FPTs = FPTs[np.isfinite(FPTs)]
-                
-                if len(FPTs) > 0:
-                    all_fpts.extend(FPTs)
-                    valid_samples += 1
+            # Convert all histograms to numpy arrays and compute average
+            print(f"Computing aggregated histograms...")
+            all_hists = []
+            for hist in training_data.hist_list:
+                # Convert to numpy if needed
+                if hasattr(hist, 'numpy'):
+                    hist_np = hist.numpy()
+                else:
+                    hist_np = np.asarray(hist)
+                all_hists.append(hist_np)
             
-            all_fpts = np.array(all_fpts)
-            print(f"✓ Collected {len(all_fpts):,} FPTs from {valid_samples} valid samples")
+            # Compute average histogram
+            all_hists = np.array(all_hists)
+            avg_hist = np.mean(all_hists, axis=0)  # Shape: (720,)
             
-            # Store data
-            fpt_data[mechanism] = all_fpts
+            # Normalize to ensure valid probability density (integral = 1)
+            integral = np.sum(avg_hist * bin_width)
+            if integral > 0:
+                avg_hist = avg_hist / integral
+            
+            # Store averaged histogram
+            hist_data[mechanism] = avg_hist
             
         except Exception as e:
             print(f"✗ Error loading {mechanism} data: {e}")
@@ -729,73 +736,72 @@ def plot_fpt_distribution_comparison():
             continue
     
     # Check if we have data for both mechanisms
-    if len(fpt_data) < 2:
+    if len(hist_data) < 2:
         print("\n✗ Could not load data for both mechanisms. Skipping comparison plot.")
-        return
+        return None
     
     # Create figure with 2 subplots
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
     
-    # Define colors for sizer and adder
+    # Define colors for sizer and adder (accessible colors)
     colors = {'sizer': 'steelblue', 'adder': 'darkorange'}
     
     # Process each mechanism
     stats_text = {}
     for mechanism in ['sizer', 'adder']:
-        fpts = fpt_data[mechanism]
+        avg_hist = hist_data[mechanism]
         color = colors[mechanism]
         
-        # Compute summary statistics
-        mean_val = np.mean(fpts)
-        median_val = np.median(fpts)
-        std_val = np.std(fpts)
+        # Compute summary statistics from averaged histogram
+        mean_val = np.sum(bin_centers * avg_hist * bin_width)
+        
+        # Compute CDF for median calculation
+        cdf = np.cumsum(avg_hist * bin_width)
+        
+        # Find median (bin center where CDF ≈ 0.5)
+        median_idx = np.argmin(np.abs(cdf - 0.5))
+        median_val = bin_centers[median_idx]
+        
+        # Compute standard deviation
+        std_val = np.sqrt(np.sum((bin_centers**2) * avg_hist * bin_width) - mean_val**2)
+        
+        # Compute coefficient of variation
         cv_val = std_val / mean_val if mean_val != 0 else 0
         
         # Store stats for annotation
         stats_text[mechanism] = f"{mechanism.capitalize()}: μ={mean_val:.1f}, med={median_val:.1f}, σ={std_val:.1f}, CV={cv_val:.2f}"
         
-        # Left subplot: Histogram (PDF)
-        ax1.hist(fpts, bins=80, alpha=0.6, label=mechanism.capitalize(), 
-                density=True, color=color, edgecolor='black', linewidth=0.5)
+        # Left subplot: PDF
+        ax1.plot(bin_centers, avg_hist, label=mechanism.capitalize(), 
+                color=color, linewidth=2)
         
-        # Right subplot: Empirical CDF
-        sorted_fpts = np.sort(fpts)
-        cumulative_prob = np.arange(1, len(sorted_fpts) + 1) / len(sorted_fpts)
-        ax2.plot(sorted_fpts, cumulative_prob, label=mechanism.capitalize(), 
-                color=color, linewidth=2.5, alpha=0.8)
+        # Right subplot: CDF
+        ax2.plot(bin_centers, cdf, label=mechanism.capitalize(), 
+                color=color, linewidth=2)
     
     # Configure left subplot (PDF)
     ax1.set_xlabel('First Passage Time (minutes)', fontsize=12)
-    ax1.set_ylabel('Density', fontsize=12)
-    ax1.set_title('Probability Density Function', fontsize=13, fontweight='bold')
-    ax1.legend(loc='upper right', fontsize=11)
+    ax1.set_ylabel('Probability Density (1/min)', fontsize=12)
+    ax1.set_title('PDF', fontsize=13, fontweight='bold')
+    ax1.legend(loc='best', fontsize=11)
     ax1.grid(True, alpha=0.3)
     
-    # Add summary statistics as text on left subplot
-    text_y_pos = 0.97
+    # Add summary statistics as text on left subplot (lower left to avoid legend)
+    text_y_pos = 0.35
     for mechanism in ['sizer', 'adder']:
         ax1.text(0.02, text_y_pos, stats_text[mechanism], 
                 transform=ax1.transAxes, fontsize=9,
-                verticalalignment='top',
+                verticalalignment='top', horizontalalignment='left',
                 bbox=dict(boxstyle='round', facecolor=colors[mechanism], alpha=0.2))
         text_y_pos -= 0.12
     
     # Configure right subplot (CDF)
     ax2.set_xlabel('First Passage Time (minutes)', fontsize=12)
     ax2.set_ylabel('Cumulative Probability', fontsize=12)
-    ax2.set_title('Cumulative Distribution Function', fontsize=13, fontweight='bold')
+    ax2.set_title('CDF', fontsize=13, fontweight='bold')
     ax2.legend(loc='lower right', fontsize=11)
     ax2.grid(True, alpha=0.3)
     ax2.set_ylim([0, 1.02])
-    
-    # Add summary statistics as text on right subplot
-    text_y_pos = 0.35
-    for mechanism in ['sizer', 'adder']:
-        ax2.text(0.02, text_y_pos, stats_text[mechanism], 
-                transform=ax2.transAxes, fontsize=9,
-                verticalalignment='top',
-                bbox=dict(boxstyle='round', facecolor=colors[mechanism], alpha=0.2))
-        text_y_pos -= 0.12
     
     # Overall title
     fig.suptitle('FPT Distribution Comparison: Sizer vs Adder', 
@@ -808,7 +814,7 @@ def plot_fpt_distribution_comparison():
     plt.savefig(output_path, dpi=150, bbox_inches='tight')
     plt.close()
     
-    print(f"\n✓ Saved FPT distribution comparison plot to: {output_path}")
+    print(f"\n✓ Saved figure to: {output_path}")
     print("="*70 + "\n")
 
 
