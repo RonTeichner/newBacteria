@@ -701,6 +701,12 @@ def plot_fpt_distribution_comparison():
             n_samples = len(training_data)
             print(f"✓ Loaded {n_samples} samples for {mechanism}")
             
+            # Validate hist_list exists and is non-empty
+            if not hasattr(training_data, 'hist_list') or len(training_data.hist_list) == 0:
+                print(f"✗ No histogram data found for {mechanism}")
+                print(f"  Skipping {mechanism} mechanism")
+                continue
+            
             # Convert all histograms to numpy arrays and compute average
             print(f"Computing aggregated histograms...")
             all_hists = []
@@ -716,13 +722,18 @@ def plot_fpt_distribution_comparison():
             all_hists = np.array(all_hists)
             avg_hist = np.mean(all_hists, axis=0)  # Shape: (720,)
             
+            # Normalize to ensure valid probability density (integral = 1)
+            integral = np.sum(avg_hist * bin_width)
+            if integral > 0:
+                avg_hist = avg_hist / integral
+            
             # Store averaged histogram
             hist_data[mechanism] = avg_hist
             
         except Exception as e:
             print(f"✗ Error loading {mechanism} data: {e}")
             print(f"  Skipping {mechanism} mechanism")
-            return None
+            continue
     
     # Check if we have data for both mechanisms
     if len(hist_data) < 2:
@@ -732,8 +743,8 @@ def plot_fpt_distribution_comparison():
     # Create figure with 2 subplots
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
     
-    # Define colors for sizer and adder
-    colors = {'sizer': 'blue', 'adder': 'orange'}
+    # Define colors for sizer and adder (accessible colors)
+    colors = {'sizer': 'steelblue', 'adder': 'darkorange'}
     
     # Process each mechanism
     stats_text = {}
@@ -772,15 +783,15 @@ def plot_fpt_distribution_comparison():
     ax1.set_xlabel('First Passage Time (minutes)', fontsize=12)
     ax1.set_ylabel('Probability Density (1/min)', fontsize=12)
     ax1.set_title('PDF', fontsize=13, fontweight='bold')
-    ax1.legend(loc='upper right', fontsize=11)
+    ax1.legend(loc='best', fontsize=11)
     ax1.grid(True, alpha=0.3)
     
-    # Add summary statistics as text on left subplot
-    text_y_pos = 0.97
+    # Add summary statistics as text on left subplot (lower left to avoid legend)
+    text_y_pos = 0.35
     for mechanism in ['sizer', 'adder']:
-        ax1.text(0.98, text_y_pos, stats_text[mechanism], 
+        ax1.text(0.02, text_y_pos, stats_text[mechanism], 
                 transform=ax1.transAxes, fontsize=9,
-                verticalalignment='top', horizontalalignment='right',
+                verticalalignment='top', horizontalalignment='left',
                 bbox=dict(boxstyle='round', facecolor=colors[mechanism], alpha=0.2))
         text_y_pos -= 0.12
     
@@ -791,6 +802,10 @@ def plot_fpt_distribution_comparison():
     ax2.legend(loc='lower right', fontsize=11)
     ax2.grid(True, alpha=0.3)
     ax2.set_ylim([0, 1.02])
+    
+    # Overall title
+    fig.suptitle('FPT Distribution Comparison: Sizer vs Adder', 
+                fontsize=15, fontweight='bold', y=0.98)
     
     plt.tight_layout()
     
