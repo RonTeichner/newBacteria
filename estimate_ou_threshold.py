@@ -183,26 +183,29 @@ def visualize_xd_T_distributions_from_paths(
         T  = pd.to_numeric(df["D"],      errors="coerce").to_numpy(dtype=float)
 
         # Keep finite, positive (T>0; x_d>0; x_b>=0 is typical)
-        # For added_size, we'll filter to keep only positive values
+        # Also ensure added_size (xd - xb) is positive
         m_valid = np.isfinite(xb) & np.isfinite(xd) & np.isfinite(T) & (xb >= 0) & (xd > 0) & (T > 0)
-
-        xb = xb[m_valid]
-        xd = xd[m_valid]
-        T  = T[m_valid]
         
-        # Calculate added size and filter to keep only positive values
+        # Calculate added size and ensure it's positive
         added_size = xd - xb
         m_added_positive = added_size > 0
-        added_size_filtered = added_size[m_added_positive]
+        
+        # Apply both filters
+        m_final = m_valid & m_added_positive
 
-        if len(xd) == 0 or len(T) == 0 or len(added_size_filtered) == 0:
+        xb = xb[m_final]
+        xd = xd[m_final]
+        T  = T[m_final]
+        added_size = added_size[m_final]
+
+        if len(xd) == 0 or len(T) == 0:
             print(f"[WARN] Dataset '{ds_name}' has no valid x_d, T, or added_size after cleaning. Skipping.")
             continue
 
-        per_ds.append({"name": ds_name, "xd": xd, "T": T, "xb": xb, "added_size": added_size_filtered})
+        per_ds.append({"name": ds_name, "xd": xd, "T": T, "xb": xb, "added_size": added_size})
         all_xd.append(xd)
         all_T.append(T)
-        all_added_size.append(added_size_filtered)
+        all_added_size.append(added_size)
 
     if len(per_ds) == 0:
         print("[INFO] No valid datasets to plot.")
@@ -826,24 +829,24 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
         T  = df["D"].to_numpy(dtype=float)
 
         # Keep finite, positive (T>0; x_d>=0 is typical, but we drop non-positive for stability)
-        m_valid = (xd > 0) & (T > 0) & (xb >= 0)
+        # Also ensure added_size (xd - xb) is positive
+        added_size = xd - xb
+        m_added_positive = added_size > 0
+        m_valid = (xd > 0) & (T > 0) & (xb >= 0) & m_added_positive
+        
         xb = xb[m_valid]
         xd = xd[m_valid]
         T  = T[m_valid]
+        added_size = added_size[m_valid]
 
-        # Calculate added size and filter to keep only positive values
-        added_size = xd - xb
-        m_added_positive = added_size > 0
-        added_size_filtered = added_size[m_added_positive]
-
-        if len(xd) == 0 or len(T) == 0 or len(added_size_filtered) == 0:
+        if len(xd) == 0 or len(T) == 0:
             print(f"[WARN] Dataset '{ds_name}' has no valid x_d, T, or added_size after cleaning. Skipping.")
             continue
 
         # Calculate normalization constants from same filtered data
         if normalization_type == "adder":
             # ADDER: U0 = median(x_d - x_b)
-            U0 = float(np.median(added_size_filtered))
+            U0 = float(np.median(added_size))
         else:  # sizer
             # SIZER: U0 = median(x_d)
             U0 = float(np.median(xd))
@@ -853,7 +856,7 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
         # Normalize (note: we normalize xd and added_size separately)
         xd_norm = xd / U0
         T_norm = T / T0
-        added_size_norm = added_size_filtered / U0
+        added_size_norm = added_size / U0
 
         per_ds.append({"name": ds_name, "xd": xd_norm, "T": T_norm, "added_size": added_size_norm, "U0": U0, "T0": T0})
         all_xd.append(xd_norm)
