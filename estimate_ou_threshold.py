@@ -89,6 +89,11 @@ def _add_adaptive_legend(ax, n_datasets: int, **kwargs) -> None:
         Number of datasets being plotted.
     **kwargs : dict
         Additional keyword arguments to pass to ax.legend().
+    
+    Returns
+    -------
+    None
+        The legend is added in-place to the axes object.
     """
     legend_kwargs = {'frameon': False}
     legend_kwargs.update(kwargs)
