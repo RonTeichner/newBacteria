@@ -160,11 +160,12 @@ def visualize_xd_T_distributions_from_paths(
         return re.sub(r"[^a-zA-Z0-9._\-]+", "_", str(s))
 
     # Load all datasets and collect cleaned arrays
-    per_ds = []  # list of dicts: {"name":..., "xd": np.array, "T": np.array}
+    per_ds = []  # list of dicts: {"name":..., "xb": np.array, "xd": np.array, "T": np.array, "added_size": np.array}
     all_xd = []
     all_T  = []
+    all_added = []
 
-    required = {"l1.0D", "D"}  # x_d, T
+    required = {"l0.0D", "l1.0D", "D"}  # x_b, x_d, T
     for path, ds_name in zip(paths, names):
         try:
             df = load_lineage_dataset(path)  # existing function in your script
@@ -177,23 +178,36 @@ def visualize_xd_T_distributions_from_paths(
             print(f"[WARN] Dataset '{ds_name}' missing required columns {sorted(missing)}. Skipping.")
             continue
 
-        xd = pd.to_numeric(df["l1.0D"], errors="coerce").to_numpy(dtype=float)
-        T  = pd.to_numeric(df["D"],      errors="coerce").to_numpy(dtype=float)
+        xb_raw = pd.to_numeric(df["l0.0D"], errors="coerce").to_numpy(dtype=float)
+        xd_raw = pd.to_numeric(df["l1.0D"], errors="coerce").to_numpy(dtype=float)
+        T_raw  = pd.to_numeric(df["D"],      errors="coerce").to_numpy(dtype=float)
 
-        # Keep finite, positive (T>0; x_d>=0 is typical, but we drop non-positive for stability)
-        m_xd = np.isfinite(xd) & (xd > 0)
-        m_T  = np.isfinite(T)  & (T  > 0)
+        # For xb and xd, we need pairs for added size, so filter together
+        m_xb_xd = np.isfinite(xb_raw) & np.isfinite(xd_raw) & (xb_raw > 0) & (xd_raw > 0)
+        xb = xb_raw[m_xb_xd]
+        xd = xd_raw[m_xb_xd]
+        added_size = xd - xb
+        
+        # Filter out non-positive added sizes
+        m_positive_added = added_size > 0
+        if np.sum(~m_positive_added) > 0:
+            print(f"[WARN] Dataset '{ds_name}' has {np.sum(~m_positive_added)} non-positive added size values. Removing.")
+        xb = xb[m_positive_added]
+        xd = xd[m_positive_added]
+        added_size = added_size[m_positive_added]
 
-        xd = xd[m_xd]
-        T  = T[m_T]
+        # For T, keep finite positive
+        m_T = np.isfinite(T_raw) & (T_raw > 0)
+        T = T_raw[m_T]
 
-        if len(xd) == 0 or len(T) == 0:
-            print(f"[WARN] Dataset '{ds_name}' has no valid x_d or T after cleaning. Skipping.")
+        if len(xd) == 0 or len(T) == 0 or len(added_size) == 0:
+            print(f"[WARN] Dataset '{ds_name}' has no valid x_b, x_d or T after cleaning. Skipping.")
             continue
 
-        per_ds.append({"name": ds_name, "xd": xd, "T": T})
+        per_ds.append({"name": ds_name, "xb": xb, "xd": xd, "T": T, "added_size": added_size})
         all_xd.append(xd)
         all_T.append(T)
+        all_added.append(added_size)
 
     if len(per_ds) == 0:
         print("[INFO] No valid datasets to plot.")
@@ -203,9 +217,10 @@ def visualize_xd_T_distributions_from_paths(
     # Use pooled data ONLY to derive edges; densities remain per-dataset (normalize to 1 each).
     pooled_xd = np.concatenate(all_xd)
     pooled_T  = np.concatenate(all_T)
+    pooled_added = np.concatenate(all_added)
     
     
-    # Compute global (over all datasets) 95% quantiles for x_d and T
+    # Compute global (over all datasets) 99% quantiles for x_d, T, and added size
     def _q99_pos(x: np.ndarray) -> float:
         x = x[np.isfinite(x) & (x > 0)]
         if len(x) == 0:
@@ -214,6 +229,7 @@ def visualize_xd_T_distributions_from_paths(
     
     xd_q99 = _q99_pos(pooled_xd)
     T_q99  = _q99_pos(pooled_T)
+    added_q99 = _q99_pos(pooled_added)
     
     # Define x-limits (fallback if quantile is not usable)
     if not np.isfinite(xd_q99) or xd_q99 <= 0:
@@ -238,14 +254,21 @@ def visualize_xd_T_distributions_from_paths(
         ds_name = rec["name"]
         xd = rec["xd"]
         T  = rec["T"]
+        added_size = rec["added_size"]
 
         xd_hist, _ = np.histogram(xd, bins=xd_edges, density=True)
         T_hist,  _ = np.histogram(T,  bins=T_edges,  density=True)
+        added_hist, _ = np.histogram(added_size, bins=added_edges, density=True)
 
         xd_densities.append(xd_hist)
         T_densities.append(T_hist)
+        added_densities.append(added_hist)
 
         # Summary quantiles
+        added_med = float(np.median(added_size))
+        added_qlo = float(np.quantile(added_size, qlo))
+        added_qhi = float(np.quantile(added_size, qhi))
+
         xd_med = float(np.median(xd))
         xd_qlo = float(np.quantile(xd, qlo))
         xd_qhi = float(np.quantile(xd, qhi))
@@ -255,7 +278,20 @@ def visualize_xd_T_distributions_from_paths(
         T_qhi = float(np.quantile(T, qhi))
 
         # Plot
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
+        fig, (ax0, ax1, ax2) = plt.subplots(1, 3, figsize=(18, 4.5))
+
+        # added size density histogram (common edges)
+        ax0.hist(added_size, bins=added_edges, density=True, color="#e377c2", alpha=0.65)
+        ax0.set_title(r"Added size ($x_d - x_b$) density")
+        ax0.set_xlabel(r"$x_d - x_b$ ($\mu$m)")
+        ax0.set_ylabel("density")
+        ax0.grid(alpha=0.25, linestyle="--")
+        ax0.text(
+            0.98, 0.98,
+            f"n={len(added_size)}\nmedian={added_med:.4g}\n[{qlo:.2f},{qhi:.2f}]=[{added_qlo:.4g},{added_qhi:.4g}]",
+            ha="right", va="top", transform=ax0.transAxes, fontsize=9,
+            bbox=dict(boxstyle="round", fc="white", ec="0.8", alpha=0.9),
+        )
 
         # x_d density histogram (common edges)
         ax1.hist(xd, bins=xd_edges, density=True, color="#377eb8", alpha=0.65)
@@ -283,6 +319,7 @@ def visualize_xd_T_distributions_from_paths(
             bbox=dict(boxstyle="round", fc="white", ec="0.8", alpha=0.9),
         )
         
+        ax0.set_xlim(added_xlim)  # added size axis limit
         ax1.set_xlim(xd_xlim)  # x_d axis limit
         ax2.set_xlim(T_xlim)   # T axis limit
 
@@ -300,16 +337,17 @@ def visualize_xd_T_distributions_from_paths(
     # and one excluding synthesized datasets (noSynth).
     #
     # We reuse:
-    #   - per_ds: list of {"name","xd","T"}
-    #   - pooled_xd, pooled_T (all datasets)
-    #   - xd_edges, T_edges (common bin edges)
-    #   - xd_xlim, T_xlim / T_q95 (95% limits chosen earlier)
-    #   - midpoints(edges) helper defined above
+    #   - per_ds: list of {"name","xb","xd","T","added_size"}
+    #   - pooled_xd, pooled_T, pooled_added (all datasets)
+    #   - xd_edges, T_edges, added_edges (common bin edges)
+    #   - xd_xlim, T_xlim, added_xlim (99% limits chosen earlier)
 
     # ---- 1) WITH SYNTH: identical to your current plot, but new filename
-    xd_densities = np.asarray(xd_densities)  # from earlier per-dataset loop
+    added_densities = np.asarray(added_densities)  # from earlier per-dataset loop
+    xd_densities = np.asarray(xd_densities)
     T_densities  = np.asarray(T_densities)
-    xd_joint = np.mean(xd_densities, axis=0)             # equal weight per dataset
+    added_joint = np.mean(added_densities, axis=0)  # equal weight per dataset
+    xd_joint = np.mean(xd_densities, axis=0)
     T_joint  = np.mean(T_densities,  axis=0)
 
     # Prepare colormap for per-dataset curves (consistent with scatter plots)
@@ -317,10 +355,25 @@ def visualize_xd_T_distributions_from_paths(
     cmap = plt.get_cmap("tab10" if n_datasets <= 10 else "tab20")
     colors = [cmap(i) for i in range(n_datasets)]
 
+    x_added = 0.5 * (added_edges[:-1] + added_edges[1:])
     x_xd = 0.5 * (xd_edges[:-1] + xd_edges[1:])
     x_T  = 0.5 * (T_edges[:-1] + T_edges[1:])
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
+    fig, (ax0, ax1, ax2) = plt.subplots(1, 3, figsize=(18, 4.5))
+    
+    # added size panel: individual datasets
+    for i, rec in enumerate(per_ds):
+        ax0.plot(x_added, added_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
+    
+    # added size panel: joint curve (thick, on top)
+    ax0.plot(x_added, added_joint, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
+    
+    ax0.set_title(r"Joint density of added size ($x_d - x_b$)")
+    ax0.set_xlabel(r"$x_d - x_b$ ($\mu$m)")
+    ax0.set_ylabel("density")
+    ax0.set_xlim(added_xlim)
+    ax0.grid(alpha=0.25, linestyle="--")
+    _add_adaptive_legend(ax0, n_datasets)
     
     # x_d panel: individual datasets
     for i, rec in enumerate(per_ds):
@@ -369,19 +422,25 @@ def visualize_xd_T_distributions_from_paths(
         print("[INFO] No non-synth datasets found — skipping 'noSynth' joint plot.")
     else:
         # Equal-weight densities over REAL-ONLY datasets
+        added_densities_real = []
         xd_densities_real = []
         T_densities_real  = []
         for rec in per_ds_real:
+            added_r = rec["added_size"]
             xd_r = rec["xd"]
             T_r  = rec["T"]
             # Use same edges for comparability
+            added_hist_r, _ = np.histogram(added_r, bins=added_edges, density=True)
             xd_hist_r, _ = np.histogram(xd_r, bins=xd_edges, density=True)
             T_hist_r,  _ = np.histogram(T_r,  bins=T_edges, density=True)
+            added_densities_real.append(added_hist_r)
             xd_densities_real.append(xd_hist_r)
             T_densities_real.append(T_hist_r)
 
+        added_densities_real = np.asarray(added_densities_real)
         xd_densities_real = np.asarray(xd_densities_real)
         T_densities_real  = np.asarray(T_densities_real)
+        added_joint_real = np.mean(added_densities_real, axis=0)
         xd_joint_real = np.mean(xd_densities_real, axis=0)
         T_joint_real  = np.mean(T_densities_real,  axis=0)
 
@@ -391,7 +450,21 @@ def visualize_xd_T_distributions_from_paths(
         colors_real = [cmap_real(i) for i in range(n_datasets_real)]
 
         # Plot
-        fig_r, (ax1r, ax2r) = plt.subplots(1, 2, figsize=(12, 4.5))
+        fig_r, (ax0r, ax1r, ax2r) = plt.subplots(1, 3, figsize=(18, 4.5))
+
+        # added size panel: individual datasets (real only)
+        for i, rec in enumerate(per_ds_real):
+            ax0r.plot(x_added, added_densities_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
+        
+        # added size panel: joint curve (thick, on top)
+        ax0r.plot(x_added, added_joint_real, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
+        
+        ax0r.set_title(r"Joint density of added size ($x_d - x_b$, no synth)")
+        ax0r.set_xlabel(r"$x_d - x_b$ ($\mu$m)")
+        ax0r.set_ylabel("density")
+        ax0r.set_xlim(added_xlim)
+        ax0r.grid(alpha=0.25, linestyle="--")
+        _add_adaptive_legend(ax0r, n_datasets_real)
 
         # x_d panel: individual datasets (real only)
         for i, rec in enumerate(per_ds_real):
@@ -816,22 +889,28 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     
     xd_q99 = _q99_pos(pooled_xd)
     T_q99  = _q99_pos(pooled_T)
+    added_q99 = _q99_pos(pooled_added)
     
     # Define x-limits (fallback if quantile is not usable)
     if not np.isfinite(xd_q99) or xd_q99 <= 0:
         xd_q99 = float(np.nanmax(pooled_xd))
     if not np.isfinite(T_q99) or T_q99 <= 0:
         T_q99 = float(np.nanmax(pooled_T))
+    if not np.isfinite(added_q99) or added_q99 <= 0:
+        added_q99 = float(np.nanmax(pooled_added))
     
     xd_xlim = (0.0, xd_q99)
     T_xlim  = (0.0, T_q99)
+    added_xlim = (0.0, added_q99)
 
     xd_edges = np.histogram_bin_edges(pooled_xd, bins=bins_xd)
     T_edges  = np.histogram_bin_edges(pooled_T,  bins=bins_T)
+    added_edges = np.histogram_bin_edges(pooled_added, bins=bins_xd)
 
     # Store per-dataset densities on common grids for later joint averaging
     xd_densities = []
     T_densities  = []
+    added_densities = []
 
     qlo, qhi = quantiles
 
