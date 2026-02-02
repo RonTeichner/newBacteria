@@ -638,6 +638,7 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     paths: List[str],
     names: List[str],
     save_dir: str = "results_distributions_dimensionless",
+    normalization_type: str = "sizer",
     bins_xd: "int|str" = "fd",
     bins_T: "int|str" = "fd",
     show: bool = False,
@@ -648,10 +649,8 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     Create and save figures of the dimensionless distributions of x_d^k (division size) and T^k (cycle duration)
     for each dataset, plus a joint (equal-weight) distribution across datasets.
     
-    Each dataset is normalized by its median values before plotting:
-    - U0 = median(x_d) for size normalization
-    - T0 = median(T) for time normalization
-
+    Each dataset is normalized by its median values before plotting.
+    
     Parameters
     ----------
     paths : list of str
@@ -660,6 +659,10 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
         Human-friendly dataset names aligned with paths, exactly like args.names.
     save_dir : str
         Directory to save output figures.
+    normalization_type : str
+        Either "sizer" or "adder". Controls how U0 is calculated:
+        - "sizer": U0 = median(x_d) for size normalization
+        - "adder": U0 = median(x_d - x_b) for added size normalization
     bins_xd, bins_T : {"fd", "auto"} or int
         Binning rule or number of bins. Common bin edges are computed across datasets to enable
         proper equal-weight averaging of densities.
@@ -673,12 +676,12 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     Output
     ------
     Saves:
-      - One PNG per dataset: "<dataset>_xd_T_distributions_dimensionless.png"
-      - One PNG joint file: "JOINT_equal_weight_xd_T_distributions_dimensionless.png"
+      - One PNG per dataset: "<dataset>_xd_T_distributions_dimensionless_<normalization_type>.png"
+      - One PNG joint file: "JOINT_equal_weight_xd_T_distributions_dimensionless_<normalization_type>.png"
 
     Assumptions / Columns
     ---------------------
-    - Uses columns 'l1.0D' for x_d (division size) and 'D' for T (cycle length), matching your loader.
+    - Uses columns 'l0.0D' for x_b (birth size), 'l1.0D' for x_d (division size) and 'D' for T (cycle length), matching your loader.
     - Negative or zero values are dropped for stability.
     - Data is normalized by median before plotting.
     """
@@ -695,7 +698,7 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     all_xd = []
     all_T  = []
 
-    required = {"l1.0D", "D"}  # x_d, T
+    required = {"l0.0D", "l1.0D", "D"}  # x_b, x_d, T (need x_b for adder normalization)
     for path, ds_name in zip(paths, names):
         try:
             df = load_lineage_dataset(path)  # existing function in your script
@@ -709,15 +712,18 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
             continue
 
         # Coerce to numeric and drop rows with invalid values (consistent with process_files)
+        df["l0.0D"] = pd.to_numeric(df["l0.0D"], errors="coerce")
         df["l1.0D"] = pd.to_numeric(df["l1.0D"], errors="coerce")
         df["D"] = pd.to_numeric(df["D"], errors="coerce")
-        df = df.dropna(subset=["l1.0D", "D"]).copy()
+        df = df.dropna(subset=["l0.0D", "l1.0D", "D"]).copy()
 
+        xb = df["l0.0D"].to_numpy(dtype=float)
         xd = df["l1.0D"].to_numpy(dtype=float)
         T  = df["D"].to_numpy(dtype=float)
 
         # Keep finite, positive (T>0; x_d>=0 is typical, but we drop non-positive for stability)
-        m_valid = (xd > 0) & (T > 0)
+        m_valid = (xd > 0) & (T > 0) & (xb >= 0)
+        xb = xb[m_valid]
         xd = xd[m_valid]
         T  = T[m_valid]
 
@@ -726,10 +732,18 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
             continue
 
         # Calculate normalization constants from same filtered data
-        U0 = float(np.median(xd))
+        if normalization_type == "adder":
+            # ADDER: U0 = median(x_d - x_b)
+            added_size = xd - xb
+            added_size_clean = added_size[added_size > 0]  # Remove non-positive values
+            U0 = float(np.median(added_size_clean))
+        else:  # sizer
+            # SIZER: U0 = median(x_d)
+            U0 = float(np.median(xd))
+        
         T0 = float(np.median(T))
         
-        # Normalize
+        # Normalize (note: we normalize xd, not added_size, even for adder)
         xd_norm = xd / U0
         T_norm = T / T0
 
@@ -800,10 +814,13 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
         # Plot
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
 
+        # Set normalization label for display
+        norm_label = "sizer-normalized" if normalization_type == "sizer" else "adder-normalized"
+
         # x_d density histogram (common edges)
         ax1.hist(xd, bins=xd_edges, density=True, color="#377eb8", alpha=0.65)
-        ax1.set_title(r"$x_d$ (division size, dimensionless) density")
-        ax1.set_xlabel(r"$x_d$ (dimensionless)")
+        ax1.set_title(rf"$x_d$ (division size, {norm_label}) density")
+        ax1.set_xlabel(rf"$x_d$ ({norm_label})")
         ax1.set_ylabel("density")
         ax1.grid(alpha=0.25, linestyle="--")
         ax1.text(
@@ -815,8 +832,8 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
 
         # T density histogram (common edges)
         ax2.hist(T, bins=T_edges, density=True, color="#4daf4a", alpha=0.65)
-        ax2.set_title(r"$T$ (cycle duration, dimensionless) density")
-        ax2.set_xlabel(r"$T$ (dimensionless)")
+        ax2.set_title(rf"$T$ (cycle duration, {norm_label}) density")
+        ax2.set_xlabel(rf"$T$ ({norm_label})")
         ax2.set_ylabel("density")
         ax2.grid(alpha=0.25, linestyle="--")
         ax2.text(
@@ -829,10 +846,10 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
         ax1.set_xlim(xd_xlim)  # x_d axis limit
         ax2.set_xlim(T_xlim)   # T axis limit
 
-        fig.suptitle(f"Dataset: {ds_name} (dimensionless)", fontsize=13)
+        fig.suptitle(f"Dataset: {ds_name} ({norm_label})", fontsize=13)
         fig.tight_layout(rect=[0, 0.02, 1, 0.95])
 
-        out_file = os.path.join(save_dir, f"{_safe_name(ds_name)}_xd_T_distributions_dimensionless.png")
+        out_file = os.path.join(save_dir, f"{_safe_name(ds_name)}_xd_T_distributions_dimensionless_{normalization_type}.png")
         fig.savefig(out_file, dpi=dpi)
         plt.close(fig)
         if show:
@@ -851,12 +868,15 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     x_xd = 0.5 * (xd_edges[:-1] + xd_edges[1:])
     x_T  = 0.5 * (T_edges[:-1] + T_edges[1:])
 
+    # Set normalization label for display
+    norm_label = "sizer-normalized" if normalization_type == "sizer" else "adder-normalized"
+
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
     # x_d panel
     ax1.plot(x_xd, xd_joint, color="#d62728", lw=2.0, label="joint (equal-weight)")
     ax1.plot(x_xd, xd_pooled, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
-    ax1.set_title(r"Joint density of $x_d$ (dimensionless) across datasets")
-    ax1.set_xlabel(r"$x_d$ (dimensionless)")
+    ax1.set_title(rf"Joint density of $x_d$ ({norm_label}) across datasets")
+    ax1.set_xlabel(rf"$x_d$ ({norm_label})")
     ax1.set_ylabel("density")
     ax1.set_xlim(xd_xlim)
     ax1.grid(alpha=0.25, linestyle="--")
@@ -865,17 +885,17 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     # T panel
     ax2.plot(x_T, T_joint, color="#d62728", lw=2.0, label="joint (equal-weight)")
     ax2.plot(x_T, T_pooled, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
-    ax2.set_title(r"Joint density of $T$ (dimensionless) across datasets")
-    ax2.set_xlabel(r"$T$ (dimensionless)")
+    ax2.set_title(rf"Joint density of $T$ ({norm_label}) across datasets")
+    ax2.set_xlabel(rf"$T$ ({norm_label})")
     ax2.set_ylabel("density")
     ax2.set_xlim(T_xlim)
     ax2.grid(alpha=0.25, linestyle="--")
     ax2.legend(frameon=False)
 
-    fig.suptitle("Joint dimensionless distributions (each dataset contributes equally) — with synth", fontsize=13)
+    fig.suptitle(f"Joint {norm_label} distributions (each dataset contributes equally) — with synth", fontsize=13)
     fig.tight_layout(rect=[0, 0.02, 1, 0.95])
 
-    joint_with_file = os.path.join(save_dir, "JOINT_equal_weight_xd_T_distributions_dimensionless_withSynth.png")
+    joint_with_file = os.path.join(save_dir, f"JOINT_equal_weight_xd_T_distributions_dimensionless_{normalization_type}_withSynth.png")
     fig.savefig(joint_with_file, dpi=dpi)
     plt.close(fig)
     if show:
@@ -915,8 +935,8 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
 
         ax1r.plot(x_xd, xd_joint_real, color="#d62728", lw=2.0, label="joint (equal-weight)")
         ax1r.plot(x_xd, xd_pooled_real, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
-        ax1r.set_title(r"Joint density of $x_d$ (dimensionless, no synth)")
-        ax1r.set_xlabel(r"$x_d$ (dimensionless)")
+        ax1r.set_title(rf"Joint density of $x_d$ ({norm_label}, no synth)")
+        ax1r.set_xlabel(rf"$x_d$ ({norm_label})")
         ax1r.set_ylabel("density")
         ax1r.set_xlim(xd_xlim)
         ax1r.grid(alpha=0.25, linestyle="--")
@@ -924,17 +944,17 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
 
         ax2r.plot(x_T, T_joint_real, color="#d62728", lw=2.0, label="joint (equal-weight)")
         ax2r.plot(x_T, T_pooled_real, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
-        ax2r.set_title(r"Joint density of $T$ (dimensionless, no synth)")
-        ax2r.set_xlabel(r"$T$ (dimensionless)")
+        ax2r.set_title(rf"Joint density of $T$ ({norm_label}, no synth)")
+        ax2r.set_xlabel(rf"$T$ ({norm_label})")
         ax2r.set_ylabel("density")
         ax2r.set_xlim(T_xlim)
         ax2r.grid(alpha=0.25, linestyle="--")
         ax2r.legend(frameon=False)
 
-        fig_r.suptitle("Joint dimensionless distributions (each dataset contributes equally) — no synth", fontsize=13)
+        fig_r.suptitle(f"Joint {norm_label} distributions (each dataset contributes equally) — no synth", fontsize=13)
         fig_r.tight_layout(rect=[0, 0.02, 1, 0.95])
 
-        joint_no_file = os.path.join(save_dir, "JOINT_equal_weight_xd_T_distributions_dimensionless_noSynth.png")
+        joint_no_file = os.path.join(save_dir, f"JOINT_equal_weight_xd_T_distributions_dimensionless_{normalization_type}_noSynth.png")
         fig_r.savefig(joint_no_file, dpi=dpi)
         plt.close(fig_r)
         if show:
@@ -971,15 +991,15 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
 
     ax_sc.set_xlim(xd_xlim)
     ax_sc.set_ylim(0.0, T_q99)
-    ax_sc.set_xlabel(r"$x_d$ (division size, dimensionless)")
-    ax_sc.set_ylabel(r"$T$ (cycle duration, dimensionless)")
-    ax_sc.set_title(r"Joint scatter: $x_d$ vs $T$ (dimensionless, all datasets)")
+    ax_sc.set_xlabel(rf"$x_d$ (division size, {norm_label})")
+    ax_sc.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
+    ax_sc.set_title(rf"Joint scatter: $x_d$ vs $T$ ({norm_label}, all datasets)")
     ax_sc.grid(alpha=0.25, linestyle="--")
 
     ncol = 1 if len(per_ds) <= 10 else 2
     ax_sc.legend(frameon=False, bbox_to_anchor=(1.02, 1), loc="upper left", ncol=ncol)
 
-    joint_scatter_file = os.path.join(save_dir, "JOINT_scatter_xd_vs_T_dimensionless.png")
+    joint_scatter_file = os.path.join(save_dir, f"JOINT_scatter_xd_vs_T_dimensionless_{normalization_type}.png")
     fig_scatter.tight_layout()
     fig_scatter.savefig(joint_scatter_file, dpi=dpi, bbox_inches="tight")
     plt.close(fig_scatter)
@@ -1011,15 +1031,15 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
 
         ax_sc2.set_xlim(xd_xlim)
         ax_sc2.set_ylim(0.0, T_q99)
-        ax_sc2.set_xlabel(r"$x_d$ (division size, dimensionless)")
-        ax_sc2.set_ylabel(r"$T$ (cycle duration, dimensionless)")
-        ax_sc2.set_title(r"Joint scatter: $x_d$ vs $T$ (dimensionless, excluding synthesized)")
+        ax_sc2.set_xlabel(rf"$x_d$ (division size, {norm_label})")
+        ax_sc2.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
+        ax_sc2.set_title(rf"Joint scatter: $x_d$ vs $T$ ({norm_label}, excluding synthesized)")
         ax_sc2.grid(alpha=0.25, linestyle="--")
 
         ncol2 = 1 if len(per_ds_real) <= 10 else 2
         ax_sc2.legend(frameon=False, bbox_to_anchor=(1.02, 1), loc="upper left", ncol=ncol2)
 
-        joint_scatter_nosynth = os.path.join(save_dir, "JOINT_scatter_xd_vs_T_dimensionless_noSynth.png")
+        joint_scatter_nosynth = os.path.join(save_dir, f"JOINT_scatter_xd_vs_T_dimensionless_{normalization_type}_noSynth.png")
         fig_scatter2.tight_layout()
         fig_scatter2.savefig(joint_scatter_nosynth, dpi=dpi, bbox_inches="tight")
         plt.close(fig_scatter2)
@@ -1049,13 +1069,13 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
                               cmap="magma", shading="auto")
         ax2d.set_xlim(xd_xlim)
         ax2d.set_ylim(0.0, T_q99)
-        ax2d.set_xlabel(r"$x_d$ (division size, dimensionless)")
-        ax2d.set_ylabel(r"$T$ (cycle duration, dimensionless)")
-        ax2d.set_title(r"Joint 2D histogram (dimensionless, equal-weight across datasets)")
+        ax2d.set_xlabel(rf"$x_d$ (division size, {norm_label})")
+        ax2d.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
+        ax2d.set_title(rf"Joint 2D histogram ({norm_label}, equal-weight across datasets)")
         ax2d.grid(alpha=0.2, linestyle=":", which="both")
         cbar = fig2d.colorbar(pcm, ax=ax2d)
         cbar.set_label("density", rotation=90)
-        out_eq2d = os.path.join(save_dir, "JOINT_2Dhist_xd_vs_T_dimensionless_equal_weight.png")
+        out_eq2d = os.path.join(save_dir, f"JOINT_2Dhist_xd_vs_T_dimensionless_{normalization_type}_equal_weight.png")
         fig2d.tight_layout()
         fig2d.savefig(out_eq2d, dpi=dpi, bbox_inches="tight")
         plt.close(fig2d)
@@ -1075,13 +1095,13 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
                               cmap="magma", shading="auto")
     ax2d_p.set_xlim(xd_xlim)
     ax2d_p.set_ylim(0.0, T_q99)
-    ax2d_p.set_xlabel(r"$x_d$ (division size, dimensionless)")
-    ax2d_p.set_ylabel(r"$T$ (cycle duration, dimensionless)")
-    ax2d_p.set_title(r"Joint 2D histogram (dimensionless, pooled, unweighted)")
+    ax2d_p.set_xlabel(rf"$x_d$ (division size, {norm_label})")
+    ax2d_p.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
+    ax2d_p.set_title(rf"Joint 2D histogram ({norm_label}, pooled, unweighted)")
     ax2d_p.grid(alpha=0.2, linestyle=":", which="both")
     cbar_p = fig2d_p.colorbar(pcm_p, ax=ax2d_p)
     cbar_p.set_label("density", rotation=90)
-    out_pool2d = os.path.join(save_dir, "JOINT_2Dhist_xd_vs_T_dimensionless_pooled.png")
+    out_pool2d = os.path.join(save_dir, f"JOINT_2Dhist_xd_vs_T_dimensionless_{normalization_type}_pooled.png")
     fig2d_p.tight_layout()
     fig2d_p.savefig(out_pool2d, dpi=dpi, bbox_inches="tight")
     plt.close(fig2d_p)
@@ -1112,13 +1132,13 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
                                       cmap="magma", shading="auto")
             ax2d_r.set_xlim(xd_xlim)
             ax2d_r.set_ylim(0.0, T_q99)
-            ax2d_r.set_xlabel(r"$x_d$ (division size, dimensionless)")
-            ax2d_r.set_ylabel(r"$T$ (cycle duration, dimensionless)")
-            ax2d_r.set_title(r"Joint 2D histogram (dimensionless, equal-weight, no synth)")
+            ax2d_r.set_xlabel(rf"$x_d$ (division size, {norm_label})")
+            ax2d_r.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
+            ax2d_r.set_title(rf"Joint 2D histogram ({norm_label}, equal-weight, no synth)")
             ax2d_r.grid(alpha=0.2, linestyle=":", which="both")
             cbar_r = fig2d_r.colorbar(pcm_r, ax=ax2d_r)
             cbar_r.set_label("density", rotation=90)
-            out_eq2d_real = os.path.join(save_dir, "JOINT_2Dhist_xd_vs_T_dimensionless_equal_weight_noSynth.png")
+            out_eq2d_real = os.path.join(save_dir, f"JOINT_2Dhist_xd_vs_T_dimensionless_{normalization_type}_equal_weight_noSynth.png")
             fig2d_r.tight_layout()
             fig2d_r.savefig(out_eq2d_real, dpi=dpi, bbox_inches="tight")
             plt.close(fig2d_r)
@@ -1141,13 +1161,13 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
                                     cmap="magma", shading="auto")
         ax2d_pr.set_xlim(xd_xlim)
         ax2d_pr.set_ylim(0.0, T_q99)
-        ax2d_pr.set_xlabel(r"$x_d$ (division size, dimensionless)")
-        ax2d_pr.set_ylabel(r"$T$ (cycle duration, dimensionless)")
-        ax2d_pr.set_title(r"Joint 2D histogram (dimensionless, pooled, no synth)")
+        ax2d_pr.set_xlabel(rf"$x_d$ (division size, {norm_label})")
+        ax2d_pr.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
+        ax2d_pr.set_title(rf"Joint 2D histogram ({norm_label}, pooled, no synth)")
         ax2d_pr.grid(alpha=0.2, linestyle=":", which="both")
         cbar_pr = fig2d_pr.colorbar(pcm_pr, ax=ax2d_pr)
         cbar_pr.set_label("density", rotation=90)
-        out_pool2d_real = os.path.join(save_dir, "JOINT_2Dhist_xd_vs_T_dimensionless_pooled_noSynth.png")
+        out_pool2d_real = os.path.join(save_dir, f"JOINT_2Dhist_xd_vs_T_dimensionless_{normalization_type}_pooled_noSynth.png")
         fig2d_pr.tight_layout()
         fig2d_pr.savefig(out_pool2d_real, dpi=dpi, bbox_inches="tight")
         plt.close(fig2d_pr)
@@ -1813,12 +1833,12 @@ def process_files(paths: List[str],
     out_df.to_csv(out_path, index=False)
 
     # =========================================================================
-    # DIMENSIONLESS ANALYSIS
+    # DIMENSIONLESS ANALYSIS - SIZER
     # =========================================================================
     # Run the same analysis with normalized data (each dataset normalized by
-    # its median x_d and T values)
+    # its median x_d and T values) - SIZER normalization: U0 = median(x_d)
     
-    all_rows_dimensionless: List[Dict[str, object]] = []
+    all_rows_dimensionless_sizer: List[Dict[str, object]] = []
     
     for path, ds_name in zip(paths, names):
         df = load_lineage_dataset(path)
@@ -1832,21 +1852,21 @@ def process_files(paths: List[str],
         
         df = df.dropna(subset=list(required_cols)).copy()
         
-        # Calculate normalization constants for this dataset
-        U0 = df["l1.0D"].median()  # Representative size scale
-        T0 = df["D"].median()       # Representative time scale
+        # Calculate normalization constants for this dataset - SIZER
+        U0_sizer = df["l1.0D"].median()  # Representative size scale (division size)
+        T0 = df["D"].median()             # Representative time scale
         
         # Create normalized dataframe
-        df_norm = df.copy()
-        df_norm["l0.0D"] = df_norm["l0.0D"] / U0
-        df_norm["l1.0D"] = df_norm["l1.0D"] / U0
-        df_norm["D"] = df_norm["D"] / T0
+        df_norm_sizer = df.copy()
+        df_norm_sizer["l0.0D"] = df_norm_sizer["l0.0D"] / U0_sizer
+        df_norm_sizer["l1.0D"] = df_norm_sizer["l1.0D"] / U0_sizer
+        df_norm_sizer["D"] = df_norm_sizer["D"] / T0
         
-        for lineage_id, df_lin in df_norm.groupby("Id", sort=True):
+        for lineage_id, df_lin in df_norm_sizer.groupby("Id", sort=True):
             if len(df_lin) < 3:
                 # Write placeholder rows for both hypotheses
                 for hyp in ("sizer", "adder"):
-                    all_rows_dimensionless.append({
+                    all_rows_dimensionless_sizer.append({
                         "dataset": ds_name,
                         "lineage_id": int(lineage_id),
                         "hypothesis": hyp,
@@ -1863,9 +1883,9 @@ def process_files(paths: List[str],
                         "sigma_ci_high": np.nan,
                         "ll_max": np.nan,
                         "bounds_method": "insufficient_data",
-                        "U0": U0,
+                        "U0": U0_sizer,
                         "T0": T0,
-                        "units": "dimensionless",
+                        "units": "dimensionless_sizer",
                     })
                 continue
             
@@ -1880,29 +1900,121 @@ def process_files(paths: List[str],
             
             for r in rows:
                 r["dataset"] = ds_name
-                r["U0"] = U0
+                r["U0"] = U0_sizer
                 r["T0"] = T0
-                r["units"] = "dimensionless"
-                all_rows_dimensionless.append(r)
+                r["units"] = "dimensionless_sizer"
+                all_rows_dimensionless_sizer.append(r)
     
-    out_df_dimensionless = pd.DataFrame(all_rows_dimensionless)
+    out_df_dimensionless_sizer = pd.DataFrame(all_rows_dimensionless_sizer)
     
-    # Column order for dimensionless output
+    # Column order for dimensionless sizer output
     dimensionless_cols = base_cols + ["U0", "T0", "units"]
-    cols_dim = [c for c in dimensionless_cols if c in out_df_dimensionless.columns] + \
-               [c for c in boot_cols if c in out_df_dimensionless.columns]
-    rest_dim = [c for c in out_df_dimensionless.columns if c not in set(cols_dim)]
-    out_df_dimensionless = out_df_dimensionless[cols_dim + rest_dim]
+    cols_dim_sizer = [c for c in dimensionless_cols if c in out_df_dimensionless_sizer.columns] + \
+                     [c for c in boot_cols if c in out_df_dimensionless_sizer.columns]
+    rest_dim_sizer = [c for c in out_df_dimensionless_sizer.columns if c not in set(cols_dim_sizer)]
+    out_df_dimensionless_sizer = out_df_dimensionless_sizer[cols_dim_sizer + rest_dim_sizer]
     
-    # Save dimensionless results to separate CSV
+    # Save dimensionless sizer results to separate CSV
     base, ext = os.path.splitext(out_path)
-    out_path_dimensionless = f"{base}_dimensionless{ext}"
+    out_path_dimensionless_sizer = f"{base}_dimensionless_sizer{ext}"
     
-    parent_dim = os.path.dirname(out_path_dimensionless)
-    if parent_dim:
-        os.makedirs(parent_dim, exist_ok=True)
+    parent_dim_sizer = os.path.dirname(out_path_dimensionless_sizer)
+    if parent_dim_sizer:
+        os.makedirs(parent_dim_sizer, exist_ok=True)
     
-    out_df_dimensionless.to_csv(out_path_dimensionless, index=False)
+    out_df_dimensionless_sizer.to_csv(out_path_dimensionless_sizer, index=False)
+
+    # =========================================================================
+    # DIMENSIONLESS ANALYSIS - ADDER
+    # =========================================================================
+    # Run the same analysis with normalized data (each dataset normalized by
+    # median of added size per cycle) - ADDER normalization: U0 = median(x_d - x_b)
+    
+    all_rows_dimensionless_adder: List[Dict[str, object]] = []
+    
+    for path, ds_name in zip(paths, names):
+        df = load_lineage_dataset(path)
+        missing = required_cols - set(df.columns)
+        if missing:
+            raise ValueError(f"File {path} is missing required columns: {sorted(missing)}")
+        
+        # Coerce numerics
+        for col in required_cols:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        
+        df = df.dropna(subset=list(required_cols)).copy()
+        
+        # Calculate normalization constants for this dataset - ADDER
+        added_size = df["l1.0D"] - df["l0.0D"]  # x_d - x_b
+        added_size_clean = added_size[added_size > 0]  # Remove non-positive values
+        U0_adder = added_size_clean.median()  # Median of (x_d - x_b)
+        T0 = df["D"].median()                  # Representative time scale
+        
+        # Create normalized dataframe
+        df_norm_adder = df.copy()
+        df_norm_adder["l0.0D"] = df_norm_adder["l0.0D"] / U0_adder
+        df_norm_adder["l1.0D"] = df_norm_adder["l1.0D"] / U0_adder
+        df_norm_adder["D"] = df_norm_adder["D"] / T0
+        
+        for lineage_id, df_lin in df_norm_adder.groupby("Id", sort=True):
+            if len(df_lin) < 3:
+                # Write placeholder rows for both hypotheses
+                for hyp in ("sizer", "adder"):
+                    all_rows_dimensionless_adder.append({
+                        "dataset": ds_name,
+                        "lineage_id": int(lineage_id),
+                        "hypothesis": hyp,
+                        "n_cycles": int(len(df_lin)),
+                        "n_transitions": max(int(len(df_lin) - 1), 0),
+                        "mu_hat": np.nan,
+                        "tau_hat": np.nan,
+                        "sigma_hat": np.nan,
+                        "tau_ci_low": np.nan,
+                        "tau_ci_high": np.nan,
+                        "mu_ci_low": np.nan,
+                        "mu_ci_high": np.nan,
+                        "sigma_ci_low": np.nan,
+                        "sigma_ci_high": np.nan,
+                        "ll_max": np.nan,
+                        "bounds_method": "insufficient_data",
+                        "U0": U0_adder,
+                        "T0": T0,
+                        "units": "dimensionless_adder",
+                    })
+                continue
+            
+            rows = fit_lineage(
+                df_lin=df_lin,
+                grid_size=grid_size,
+                tau_min_factor=tau_min_factor,
+                tau_max_factor=tau_max_factor,
+                bootstrap=bootstrap,
+                rng=rng,
+            )
+            
+            for r in rows:
+                r["dataset"] = ds_name
+                r["U0"] = U0_adder
+                r["T0"] = T0
+                r["units"] = "dimensionless_adder"
+                all_rows_dimensionless_adder.append(r)
+    
+    out_df_dimensionless_adder = pd.DataFrame(all_rows_dimensionless_adder)
+    
+    # Column order for dimensionless adder output
+    cols_dim_adder = [c for c in dimensionless_cols if c in out_df_dimensionless_adder.columns] + \
+                     [c for c in boot_cols if c in out_df_dimensionless_adder.columns]
+    rest_dim_adder = [c for c in out_df_dimensionless_adder.columns if c not in set(cols_dim_adder)]
+    out_df_dimensionless_adder = out_df_dimensionless_adder[cols_dim_adder + rest_dim_adder]
+    
+    # Save dimensionless adder results to separate CSV
+    out_path_dimensionless_adder = f"{base}_dimensionless_adder{ext}"
+    
+    parent_dim_adder = os.path.dirname(out_path_dimensionless_adder)
+    if parent_dim_adder:
+        os.makedirs(parent_dim_adder, exist_ok=True)
+    
+    out_df_dimensionless_adder.to_csv(out_path_dimensionless_adder, index=False)
 
 
 def visualize_results_from_output_csv(
@@ -1941,7 +2053,7 @@ def visualize_results_from_output_csv(
     max_lineages_for_scatter : int
         Subsample points for scatter plots to avoid massive overplotting.
     units_type : str
-        Either "physical" (default) or "dimensionless". Controls axis labels.
+        Either "physical" (default), "dimensionless_sizer", or "dimensionless_adder". Controls axis labels.
 
     Notes
     -----
@@ -2012,7 +2124,14 @@ def visualize_results_from_output_csv(
 
         # Prepare figure
         fig = plt.figure(figsize=(14, 10))
-        fig.suptitle(f"Estimation Summary — Dataset: {ds_name}", fontsize=14)
+        
+        # Set figure title based on units_type
+        if units_type == "dimensionless_sizer":
+            fig.suptitle(f"Estimation Summary — Dataset: {ds_name} (sizer-normalized)", fontsize=14)
+        elif units_type == "dimensionless_adder":
+            fig.suptitle(f"Estimation Summary — Dataset: {ds_name} (adder-normalized)", fontsize=14)
+        else:  # physical
+            fig.suptitle(f"Estimation Summary — Dataset: {ds_name}", fontsize=14)
 
         # Layout: 3 rows x 3 cols
         # Row1: mu, tau, sigma hist (by hyp)
@@ -2134,9 +2253,12 @@ def visualize_results_from_output_csv(
         ax_scatter.scatter(x2, y2, s=14, alpha=0.6, label="adder", edgecolors="none")
         
         # Set axis labels based on units_type
-        if units_type == "dimensionless":
-            ax_scatter.set_xlabel(r"$\hat{\mu}_u$ (dimensionless)")
-            ax_scatter.set_ylabel(r"$\hat{\tau}_u$ (dimensionless)")
+        if units_type == "dimensionless_sizer":
+            ax_scatter.set_xlabel(r"$\hat{\mu}_u$ (sizer-normalized)")
+            ax_scatter.set_ylabel(r"$\hat{\tau}_u$ (sizer-normalized)")
+        elif units_type == "dimensionless_adder":
+            ax_scatter.set_xlabel(r"$\hat{\mu}_u$ (adder-normalized)")
+            ax_scatter.set_ylabel(r"$\hat{\tau}_u$ (adder-normalized)")
         else:  # physical
             ax_scatter.set_xlabel(r"$\hat{\mu}_u$ ($\mu$m)")
             ax_scatter.set_ylabel(r"$\hat{\tau}_u$ (min)")
@@ -2277,7 +2399,7 @@ def main() -> None:
     
     save_dir = "/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/results_plots"
     
-    # Physical units visualizations
+    # 1. Physical units visualizations
     visualize_results_from_output_csv(
         args.out, 
         save_dir=os.path.join(save_dir, 'param_est'), 
@@ -2289,26 +2411,47 @@ def main() -> None:
         paths=args.paths,
         names=args.names,
         save_dir=os.path.join(save_dir, 'xd_T_distributions'),
-        bins_xd="fd", bins_T="fd",#"sturges",
+        bins_xd="fd", bins_T="fd",
         show=False,
         quantiles=(0.05, 0.95),
         dpi=160,
     )
     
-    # Dimensionless visualizations
+    # 2. Dimensionless sizer visualizations
     base, ext = os.path.splitext(args.out)
-    out_path_dimensionless = f"{base}_dimensionless{ext}"
+    out_path_dimensionless_sizer = f"{base}_dimensionless_sizer{ext}"
     visualize_results_from_output_csv(
-        out_path_dimensionless, 
-        save_dir=os.path.join(save_dir, 'param_est_dimensionless'), 
+        out_path_dimensionless_sizer, 
+        save_dir=os.path.join(save_dir, 'param_est_dimensionless_sizer'), 
         show=False, 
-        units_type="dimensionless"
+        units_type="dimensionless_sizer"
     )
     
     visualize_xd_T_distributions_from_paths_dimensionless(
         paths=args.paths,
         names=args.names,
-        save_dir=os.path.join(save_dir, 'xd_T_distributions_dimensionless'),
+        save_dir=os.path.join(save_dir, 'xd_T_distributions_dimensionless_sizer'),
+        normalization_type="sizer",
+        bins_xd="fd", bins_T="fd",
+        show=False,
+        quantiles=(0.05, 0.95),
+        dpi=160,
+    )
+    
+    # 3. Dimensionless adder visualizations
+    out_path_dimensionless_adder = f"{base}_dimensionless_adder{ext}"
+    visualize_results_from_output_csv(
+        out_path_dimensionless_adder, 
+        save_dir=os.path.join(save_dir, 'param_est_dimensionless_adder'), 
+        show=False, 
+        units_type="dimensionless_adder"
+    )
+    
+    visualize_xd_T_distributions_from_paths_dimensionless(
+        paths=args.paths,
+        names=args.names,
+        save_dir=os.path.join(save_dir, 'xd_T_distributions_dimensionless_adder'),
+        normalization_type="adder",
         bins_xd="fd", bins_T="fd",
         show=False,
         quantiles=(0.05, 0.95),
