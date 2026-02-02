@@ -283,34 +283,49 @@ def visualize_xd_T_distributions_from_paths(
     xd_joint = np.mean(xd_densities, axis=0)             # equal weight per dataset
     T_joint  = np.mean(T_densities,  axis=0)
 
-    # pooled (unweighted) for reference
-    xd_pooled, _ = np.histogram(pooled_xd, bins=xd_edges, density=True)
-    T_pooled,  _ = np.histogram(pooled_T,  bins=T_edges,  density=True)
-
+    # Prepare colormap for per-dataset curves (consistent with scatter plots)
+    n_datasets = len(per_ds)
+    cmap = plt.get_cmap("tab10" if n_datasets <= 10 else "tab20")
+    colors = [cmap(i) for i in range(n_datasets)]
 
     x_xd = 0.5 * (xd_edges[:-1] + xd_edges[1:])
     x_T  = 0.5 * (T_edges[:-1] + T_edges[1:])
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
-    # x_d panel
-    ax1.plot(x_xd, xd_joint, color="#d62728", lw=2.0, label="joint (equal-weight)")
-    ax1.plot(x_xd, xd_pooled, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+    
+    # x_d panel: individual datasets
+    for i, rec in enumerate(per_ds):
+        ax1.plot(x_xd, xd_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
+    
+    # x_d panel: joint curve (thick, on top)
+    ax1.plot(x_xd, xd_joint, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
+    
     ax1.set_title(r"Joint density of $x_d$ across datasets")
     ax1.set_xlabel(r"$x_d$ ($\mu$m)")
     ax1.set_ylabel("density")
     ax1.set_xlim(xd_xlim)
     ax1.grid(alpha=0.25, linestyle="--")
-    ax1.legend(frameon=False)
+    if n_datasets > 8:
+        ax1.legend(frameon=False, fontsize=7, ncol=2)
+    else:
+        ax1.legend(frameon=False, fontsize=8)
 
-    # T panel
-    ax2.plot(x_T, T_joint, color="#d62728", lw=2.0, label="joint (equal-weight)")
-    ax2.plot(x_T, T_pooled, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+    # T panel: individual datasets
+    for i, rec in enumerate(per_ds):
+        ax2.plot(x_T, T_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
+    
+    # T panel: joint curve (thick, on top)
+    ax2.plot(x_T, T_joint, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
+    
     ax2.set_title(r"Joint density of $T$ across datasets")
     ax2.set_xlabel(r"$T$ (min)")
     ax2.set_ylabel("density")
     ax2.set_xlim(T_xlim)
     ax2.grid(alpha=0.25, linestyle="--")
-    ax2.legend(frameon=False)
+    if n_datasets > 8:
+        ax2.legend(frameon=False, fontsize=7, ncol=2)
+    else:
+        ax2.legend(frameon=False, fontsize=8)
 
     fig.suptitle("Joint distributions (each dataset contributes equally) — with synth", fontsize=13)
     fig.tight_layout(rect=[0, 0.02, 1, 0.95])
@@ -347,32 +362,47 @@ def visualize_xd_T_distributions_from_paths(
         xd_joint_real = np.mean(xd_densities_real, axis=0)
         T_joint_real  = np.mean(T_densities_real,  axis=0)
 
-        # Pooled (unweighted) REAL-ONLY for reference
-        pooled_xd_real = np.concatenate([rec["xd"] for rec in per_ds_real])
-        pooled_T_real  = np.concatenate([rec["T"]  for rec in per_ds_real])
-        xd_pooled_real, _ = np.histogram(pooled_xd_real, bins=xd_edges, density=True)
-        T_pooled_real,  _ = np.histogram(pooled_T_real,  bins=T_edges, density=True)
+        # Prepare colormap for per-dataset curves (REAL-ONLY)
+        n_datasets_real = len(per_ds_real)
+        cmap_real = plt.get_cmap("tab10" if n_datasets_real <= 10 else "tab20")
+        colors_real = [cmap_real(i) for i in range(n_datasets_real)]
 
         # Plot
         fig_r, (ax1r, ax2r) = plt.subplots(1, 2, figsize=(12, 4.5))
 
-        ax1r.plot(x_xd, xd_joint_real, color="#d62728", lw=2.0, label="joint (equal-weight)")
-        ax1r.plot(x_xd, xd_pooled_real, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+        # x_d panel: individual datasets (real only)
+        for i, rec in enumerate(per_ds_real):
+            ax1r.plot(x_xd, xd_densities_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
+        
+        # x_d panel: joint curve (thick, on top)
+        ax1r.plot(x_xd, xd_joint_real, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
+        
         ax1r.set_title(r"Joint density of $x_d$ (no synth)")
         ax1r.set_xlabel(r"$x_d$ ($\mu$m)")
         ax1r.set_ylabel("density")
         ax1r.set_xlim(xd_xlim)     # keep same global 95% limit for comparability
         ax1r.grid(alpha=0.25, linestyle="--")
-        ax1r.legend(frameon=False)
+        if n_datasets_real > 8:
+            ax1r.legend(frameon=False, fontsize=7, ncol=2)
+        else:
+            ax1r.legend(frameon=False, fontsize=8)
 
-        ax2r.plot(x_T, T_joint_real, color="#d62728", lw=2.0, label="joint (equal-weight)")
-        ax2r.plot(x_T, T_pooled_real, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+        # T panel: individual datasets (real only)
+        for i, rec in enumerate(per_ds_real):
+            ax2r.plot(x_T, T_densities_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
+        
+        # T panel: joint curve (thick, on top)
+        ax2r.plot(x_T, T_joint_real, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
+        
         ax2r.set_title(r"Joint density of $T$ (no synth)")
         ax2r.set_xlabel(r"$T$ (min)")
         ax2r.set_ylabel("density")
         ax2r.set_xlim(T_xlim)      # keep same global 95% limit for comparability
         ax2r.grid(alpha=0.25, linestyle="--")
-        ax2r.legend(frameon=False)
+        if n_datasets_real > 8:
+            ax2r.legend(frameon=False, fontsize=7, ncol=2)
+        else:
+            ax2r.legend(frameon=False, fontsize=8)
 
         fig_r.suptitle("Joint distributions (each dataset contributes equally) — no synth", fontsize=13)
         fig_r.tight_layout(rect=[0, 0.02, 1, 0.95])
@@ -861,9 +891,10 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     xd_joint = np.mean(xd_densities, axis=0)
     T_joint  = np.mean(T_densities,  axis=0)
 
-    # pooled (unweighted) for reference
-    xd_pooled, _ = np.histogram(pooled_xd, bins=xd_edges, density=True)
-    T_pooled,  _ = np.histogram(pooled_T,  bins=T_edges,  density=True)
+    # Prepare colormap for per-dataset curves (consistent with scatter plots)
+    n_datasets = len(per_ds)
+    cmap = plt.get_cmap("tab10" if n_datasets <= 10 else "tab20")
+    colors = [cmap(i) for i in range(n_datasets)]
 
     x_xd = 0.5 * (xd_edges[:-1] + xd_edges[1:])
     x_T  = 0.5 * (T_edges[:-1] + T_edges[1:])
@@ -872,25 +903,40 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     norm_label = "sizer-normalized" if normalization_type == "sizer" else "adder-normalized"
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
-    # x_d panel
-    ax1.plot(x_xd, xd_joint, color="#d62728", lw=2.0, label="joint (equal-weight)")
-    ax1.plot(x_xd, xd_pooled, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+    
+    # x_d panel: individual datasets
+    for i, rec in enumerate(per_ds):
+        ax1.plot(x_xd, xd_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
+    
+    # x_d panel: joint curve (thick, on top)
+    ax1.plot(x_xd, xd_joint, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
+    
     ax1.set_title(rf"Joint density of $x_d$ ({norm_label}) across datasets")
     ax1.set_xlabel(rf"$x_d$ ({norm_label})")
     ax1.set_ylabel("density")
     ax1.set_xlim(xd_xlim)
     ax1.grid(alpha=0.25, linestyle="--")
-    ax1.legend(frameon=False)
+    if n_datasets > 8:
+        ax1.legend(frameon=False, fontsize=7, ncol=2)
+    else:
+        ax1.legend(frameon=False, fontsize=8)
 
-    # T panel
-    ax2.plot(x_T, T_joint, color="#d62728", lw=2.0, label="joint (equal-weight)")
-    ax2.plot(x_T, T_pooled, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+    # T panel: individual datasets
+    for i, rec in enumerate(per_ds):
+        ax2.plot(x_T, T_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
+    
+    # T panel: joint curve (thick, on top)
+    ax2.plot(x_T, T_joint, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
+    
     ax2.set_title(rf"Joint density of $T$ ({norm_label}) across datasets")
     ax2.set_xlabel(rf"$T$ ({norm_label})")
     ax2.set_ylabel("density")
     ax2.set_xlim(T_xlim)
     ax2.grid(alpha=0.25, linestyle="--")
-    ax2.legend(frameon=False)
+    if n_datasets > 8:
+        ax2.legend(frameon=False, fontsize=7, ncol=2)
+    else:
+        ax2.legend(frameon=False, fontsize=8)
 
     fig.suptitle(f"Joint {norm_label} distributions (each dataset contributes equally) — with synth", fontsize=13)
     fig.tight_layout(rect=[0, 0.02, 1, 0.95])
@@ -924,32 +970,47 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
         xd_joint_real = np.mean(xd_densities_real, axis=0)
         T_joint_real  = np.mean(T_densities_real,  axis=0)
 
-        # Pooled (unweighted) REAL-ONLY for reference
-        pooled_xd_real = np.concatenate([rec["xd"] for rec in per_ds_real])
-        pooled_T_real  = np.concatenate([rec["T"]  for rec in per_ds_real])
-        xd_pooled_real, _ = np.histogram(pooled_xd_real, bins=xd_edges, density=True)
-        T_pooled_real,  _ = np.histogram(pooled_T_real,  bins=T_edges, density=True)
+        # Prepare colormap for per-dataset curves (REAL-ONLY)
+        n_datasets_real = len(per_ds_real)
+        cmap_real = plt.get_cmap("tab10" if n_datasets_real <= 10 else "tab20")
+        colors_real = [cmap_real(i) for i in range(n_datasets_real)]
 
         # Plot
         fig_r, (ax1r, ax2r) = plt.subplots(1, 2, figsize=(12, 4.5))
 
-        ax1r.plot(x_xd, xd_joint_real, color="#d62728", lw=2.0, label="joint (equal-weight)")
-        ax1r.plot(x_xd, xd_pooled_real, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+        # x_d panel: individual datasets (real only)
+        for i, rec in enumerate(per_ds_real):
+            ax1r.plot(x_xd, xd_densities_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
+        
+        # x_d panel: joint curve (thick, on top)
+        ax1r.plot(x_xd, xd_joint_real, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
+        
         ax1r.set_title(rf"Joint density of $x_d$ ({norm_label}, no synth)")
         ax1r.set_xlabel(rf"$x_d$ ({norm_label})")
         ax1r.set_ylabel("density")
         ax1r.set_xlim(xd_xlim)
         ax1r.grid(alpha=0.25, linestyle="--")
-        ax1r.legend(frameon=False)
+        if n_datasets_real > 8:
+            ax1r.legend(frameon=False, fontsize=7, ncol=2)
+        else:
+            ax1r.legend(frameon=False, fontsize=8)
 
-        ax2r.plot(x_T, T_joint_real, color="#d62728", lw=2.0, label="joint (equal-weight)")
-        ax2r.plot(x_T, T_pooled_real, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+        # T panel: individual datasets (real only)
+        for i, rec in enumerate(per_ds_real):
+            ax2r.plot(x_T, T_densities_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
+        
+        # T panel: joint curve (thick, on top)
+        ax2r.plot(x_T, T_joint_real, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
+        
         ax2r.set_title(rf"Joint density of $T$ ({norm_label}, no synth)")
         ax2r.set_xlabel(rf"$T$ ({norm_label})")
         ax2r.set_ylabel("density")
         ax2r.set_xlim(T_xlim)
         ax2r.grid(alpha=0.25, linestyle="--")
-        ax2r.legend(frameon=False)
+        if n_datasets_real > 8:
+            ax2r.legend(frameon=False, fontsize=7, ncol=2)
+        else:
+            ax2r.legend(frameon=False, fontsize=8)
 
         fig_r.suptitle(f"Joint {norm_label} distributions (each dataset contributes equally) — no synth", fontsize=13)
         fig_r.tight_layout(rect=[0, 0.02, 1, 0.95])
