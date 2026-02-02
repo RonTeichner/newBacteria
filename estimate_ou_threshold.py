@@ -66,6 +66,8 @@ import os
 import pickle
 from pathlib import Path
 
+import matplotlib.pyplot as plt
+import matplotlib as mpl
 
 
 # --- Optional SciPy for Gamma MLE (fallback to MoM if unavailable) ---
@@ -76,6 +78,561 @@ except Exception:
     _HAVE_SCIPY = False
 
 
+
+def visualize_xd_T_distributions_from_paths(
+    paths: List[str],
+    names: List[str],
+    save_dir: str = "results_distributions",
+    bins_xd: "int|str" = "fd",
+    bins_T: "int|str" = "fd",
+    show: bool = False,
+    quantiles: Tuple[float, float] = (0.05, 0.95),
+    dpi: int = 160,
+) -> None:
+    """
+    Create and save figures of the distributions of x_d^k (division size) and T^k (cycle duration)
+    for each dataset, plus a joint (equal-weight) distribution across datasets.
+
+    Parameters
+    ----------
+    paths : list of str
+        Paths to datasets, exactly like args.paths. Each is loaded with load_lineage_dataset(path).
+    names : list of str
+        Human-friendly dataset names aligned with paths, exactly like args.names.
+    save_dir : str
+        Directory to save output figures.
+    bins : {"fd", "auto"} or int
+        Binning rule or number of bins. Common bin edges are computed across datasets to enable
+        proper equal-weight averaging of densities.
+    show : bool
+        If True, call plt.show() after saving each figure (useful in notebooks).
+    quantiles : (float, float)
+        Low/high quantiles to annotate in per-dataset figures.
+    dpi : int
+        Figure DPI for saved PNGs.
+
+    Output
+    ------
+    Saves:
+      - One PNG per dataset: "<dataset>_xd_T_distributions.png"
+      - One PNG joint file: "JOINT_equal_weight_xd_T_distributions.png"
+
+    Assumptions / Columns
+    ---------------------
+    - Uses columns 'l1.0D' for x_d (division size) and 'D' for T (cycle length), matching your loader.
+    - Negative or zero values are dropped for stability.
+    """
+    assert len(paths) == len(names), "--paths and --names must have the same length"
+
+    os.makedirs(save_dir, exist_ok=True)
+
+    # Helper: Safe filename from dataset name
+    def _safe_name(s: str) -> str:
+        return re.sub(r"[^a-zA-Z0-9._\-]+", "_", str(s))
+
+    # Load all datasets and collect cleaned arrays
+    per_ds = []  # list of dicts: {"name":..., "xd": np.array, "T": np.array}
+    all_xd = []
+    all_T  = []
+
+    required = {"l1.0D", "D"}  # x_d, T
+    for path, ds_name in zip(paths, names):
+        try:
+            df = load_lineage_dataset(path)  # existing function in your script
+        except Exception as e:
+            print(f"[WARN] Failed to load '{path}': {e}. Skipping.")
+            continue
+
+        missing = required - set(df.columns)
+        if missing:
+            print(f"[WARN] Dataset '{ds_name}' missing required columns {sorted(missing)}. Skipping.")
+            continue
+
+        xd = pd.to_numeric(df["l1.0D"], errors="coerce").to_numpy(dtype=float)
+        T  = pd.to_numeric(df["D"],      errors="coerce").to_numpy(dtype=float)
+
+        # Keep finite, positive (T>0; x_d>=0 is typical, but we drop non-positive for stability)
+        m_xd = np.isfinite(xd) & (xd > 0)
+        m_T  = np.isfinite(T)  & (T  > 0)
+
+        xd = xd[m_xd]
+        T  = T[m_T]
+
+        if len(xd) == 0 or len(T) == 0:
+            print(f"[WARN] Dataset '{ds_name}' has no valid x_d or T after cleaning. Skipping.")
+            continue
+
+        per_ds.append({"name": ds_name, "xd": xd, "T": T})
+        all_xd.append(xd)
+        all_T.append(T)
+
+    if len(per_ds) == 0:
+        print("[INFO] No valid datasets to plot.")
+        return
+
+    # Common bin edges across datasets for comparability and joint averaging
+    # Use pooled data ONLY to derive edges; densities remain per-dataset (normalize to 1 each).
+    pooled_xd = np.concatenate(all_xd)
+    pooled_T  = np.concatenate(all_T)
+    
+    
+    # Compute global (over all datasets) 95% quantiles for x_d and T
+    def _q99_pos(x: np.ndarray) -> float:
+        x = x[np.isfinite(x) & (x > 0)]
+        if len(x) == 0:
+            return np.nan
+        return float(np.quantile(x, 0.99))
+    
+    xd_q99 = _q99_pos(pooled_xd)
+    T_q99  = _q99_pos(pooled_T)
+    
+    # Define x-limits (fallback if quantile is not usable)
+    if not np.isfinite(xd_q99) or xd_q99 <= 0:
+        xd_q99 = float(np.nanmax(pooled_xd))
+    if not np.isfinite(T_q99) or T_q99 <= 0:
+        T_q99 = float(np.nanmax(pooled_T))
+    
+    xd_xlim = (0.0, xd_q99)
+    T_xlim  = (0.0, T_q99)
+
+    xd_edges = np.histogram_bin_edges(pooled_xd, bins=bins_xd)
+    T_edges  = np.histogram_bin_edges(pooled_T,  bins=bins_T)
+
+    # Store per-dataset densities on common grids for later joint averaging
+    xd_densities = []
+    T_densities  = []
+
+    qlo, qhi = quantiles
+
+    # --- Per-dataset figures
+    for rec in per_ds:
+        ds_name = rec["name"]
+        xd = rec["xd"]
+        T  = rec["T"]
+
+        xd_hist, _ = np.histogram(xd, bins=xd_edges, density=True)
+        T_hist,  _ = np.histogram(T,  bins=T_edges,  density=True)
+
+        xd_densities.append(xd_hist)
+        T_densities.append(T_hist)
+
+        # Summary quantiles
+        xd_med = float(np.median(xd))
+        xd_qlo = float(np.quantile(xd, qlo))
+        xd_qhi = float(np.quantile(xd, qhi))
+
+        T_med = float(np.median(T))
+        T_qlo = float(np.quantile(T, qlo))
+        T_qhi = float(np.quantile(T, qhi))
+
+        # Plot
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
+
+        # x_d density histogram (common edges)
+        ax1.hist(xd, bins=xd_edges, density=True, color="#377eb8", alpha=0.65)
+        ax1.set_title(r"$x_d$ (division size) density")
+        ax1.set_xlabel(r"$x_d$")
+        ax1.set_ylabel("density")
+        ax1.grid(alpha=0.25, linestyle="--")
+        ax1.text(
+            0.98, 0.98,
+            f"n={len(xd)}\nmedian={xd_med:.4g}\n[{qlo:.2f},{qhi:.2f}]=[{xd_qlo:.4g},{xd_qhi:.4g}]",
+            ha="right", va="top", transform=ax1.transAxes, fontsize=9,
+            bbox=dict(boxstyle="round", fc="white", ec="0.8", alpha=0.9),
+        )
+
+        # T density histogram (common edges)
+        ax2.hist(T, bins=T_edges, density=True, color="#4daf4a", alpha=0.65)
+        ax2.set_title(r"$T$ (cycle duration) density")
+        ax2.set_xlabel(r"$T$")
+        ax2.set_ylabel("density")
+        ax2.grid(alpha=0.25, linestyle="--")
+        ax2.text(
+            0.98, 0.98,
+            f"n={len(T)}\nmedian={T_med:.4g}\n[{qlo:.2f},{qhi:.2f}]=[{T_qlo:.4g},{T_qhi:.4g}]",
+            ha="right", va="top", transform=ax2.transAxes, fontsize=9,
+            bbox=dict(boxstyle="round", fc="white", ec="0.8", alpha=0.9),
+        )
+        
+        ax1.set_xlim(xd_xlim)  # x_d axis limit
+        ax2.set_xlim(T_xlim)   # T axis limit
+
+        fig.suptitle(f"Dataset: {ds_name}", fontsize=13)
+        fig.tight_layout(rect=[0, 0.02, 1, 0.95])
+
+        out_file = os.path.join(save_dir, f"{_safe_name(ds_name)}_xd_T_distributions.png")
+        fig.savefig(out_file, dpi=dpi)
+        plt.close(fig)
+        if show:
+            print(f"Saved per-dataset plot: {out_file}")
+
+    # --- Joint (equal-weight) distributions across datasets ---
+    # We will now save TWO figures: one including all datasets (withSynth)
+    # and one excluding synthesized datasets (noSynth).
+    #
+    # We reuse:
+    #   - per_ds: list of {"name","xd","T"}
+    #   - pooled_xd, pooled_T (all datasets)
+    #   - xd_edges, T_edges (common bin edges)
+    #   - xd_xlim, T_xlim / T_q95 (95% limits chosen earlier)
+    #   - midpoints(edges) helper defined above
+
+    # ---- 1) WITH SYNTH: identical to your current plot, but new filename
+    xd_densities = np.asarray(xd_densities)  # from earlier per-dataset loop
+    T_densities  = np.asarray(T_densities)
+    xd_joint = np.mean(xd_densities, axis=0)             # equal weight per dataset
+    T_joint  = np.mean(T_densities,  axis=0)
+
+    # pooled (unweighted) for reference
+    xd_pooled, _ = np.histogram(pooled_xd, bins=xd_edges, density=True)
+    T_pooled,  _ = np.histogram(pooled_T,  bins=T_edges,  density=True)
+
+
+    x_xd = 0.5 * (xd_edges[:-1] + xd_edges[1:])
+    x_T  = 0.5 * (T_edges[:-1] + T_edges[1:])
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
+    # x_d panel
+    ax1.plot(x_xd, xd_joint, color="#d62728", lw=2.0, label="joint (equal-weight)")
+    ax1.plot(x_xd, xd_pooled, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+    ax1.set_title(r"Joint density of $x_d$ across datasets")
+    ax1.set_xlabel(r"$x_d$")
+    ax1.set_ylabel("density")
+    ax1.set_xlim(xd_xlim)
+    ax1.grid(alpha=0.25, linestyle="--")
+    ax1.legend(frameon=False)
+
+    # T panel
+    ax2.plot(x_T, T_joint, color="#d62728", lw=2.0, label="joint (equal-weight)")
+    ax2.plot(x_T, T_pooled, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+    ax2.set_title(r"Joint density of $T$ across datasets")
+    ax2.set_xlabel(r"$T$")
+    ax2.set_ylabel("density")
+    ax2.set_xlim(T_xlim)
+    ax2.grid(alpha=0.25, linestyle="--")
+    ax2.legend(frameon=False)
+
+    fig.suptitle("Joint distributions (each dataset contributes equally) — with synth", fontsize=13)
+    fig.tight_layout(rect=[0, 0.02, 1, 0.95])
+
+    joint_with_file = os.path.join(save_dir, "JOINT_equal_weight_xd_T_distributions_withSynth.png")
+    fig.savefig(joint_with_file, dpi=dpi)
+    plt.close(fig)
+    if show:
+        print(f"Saved joint (with synth): {joint_with_file}")
+
+    # ---- 2) NO SYNTH: exclude datasets whose names start with "s_sizer" or "s_adder"
+    per_ds_real = [
+        rec for rec in per_ds
+        if not str(rec["name"]).startswith(("s_sizer", "s_adder"))
+    ]
+
+    if len(per_ds_real) == 0:
+        print("[INFO] No non-synth datasets found — skipping 'noSynth' joint plot.")
+    else:
+        # Equal-weight densities over REAL-ONLY datasets
+        xd_densities_real = []
+        T_densities_real  = []
+        for rec in per_ds_real:
+            xd_r = rec["xd"]
+            T_r  = rec["T"]
+            # Use same edges for comparability
+            xd_hist_r, _ = np.histogram(xd_r, bins=xd_edges, density=True)
+            T_hist_r,  _ = np.histogram(T_r,  bins=T_edges, density=True)
+            xd_densities_real.append(xd_hist_r)
+            T_densities_real.append(T_hist_r)
+
+        xd_densities_real = np.asarray(xd_densities_real)
+        T_densities_real  = np.asarray(T_densities_real)
+        xd_joint_real = np.mean(xd_densities_real, axis=0)
+        T_joint_real  = np.mean(T_densities_real,  axis=0)
+
+        # Pooled (unweighted) REAL-ONLY for reference
+        pooled_xd_real = np.concatenate([rec["xd"] for rec in per_ds_real])
+        pooled_T_real  = np.concatenate([rec["T"]  for rec in per_ds_real])
+        xd_pooled_real, _ = np.histogram(pooled_xd_real, bins=xd_edges, density=True)
+        T_pooled_real,  _ = np.histogram(pooled_T_real,  bins=T_edges, density=True)
+
+        # Plot
+        fig_r, (ax1r, ax2r) = plt.subplots(1, 2, figsize=(12, 4.5))
+
+        ax1r.plot(x_xd, xd_joint_real, color="#d62728", lw=2.0, label="joint (equal-weight)")
+        ax1r.plot(x_xd, xd_pooled_real, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+        ax1r.set_title(r"Joint density of $x_d$ (no synth)")
+        ax1r.set_xlabel(r"$x_d$")
+        ax1r.set_ylabel("density")
+        ax1r.set_xlim(xd_xlim)     # keep same global 95% limit for comparability
+        ax1r.grid(alpha=0.25, linestyle="--")
+        ax1r.legend(frameon=False)
+
+        ax2r.plot(x_T, T_joint_real, color="#d62728", lw=2.0, label="joint (equal-weight)")
+        ax2r.plot(x_T, T_pooled_real, color="0.3", lw=1.5, ls="--", label="pooled (unweighted)")
+        ax2r.set_title(r"Joint density of $T$ (no synth)")
+        ax2r.set_xlabel(r"$T$")
+        ax2r.set_ylabel("density")
+        ax2r.set_xlim(T_xlim)      # keep same global 95% limit for comparability
+        ax2r.grid(alpha=0.25, linestyle="--")
+        ax2r.legend(frameon=False)
+
+        fig_r.suptitle("Joint distributions (each dataset contributes equally) — no synth", fontsize=13)
+        fig_r.tight_layout(rect=[0, 0.02, 1, 0.95])
+
+        joint_no_file = os.path.join(save_dir, "JOINT_equal_weight_xd_T_distributions_noSynth.png")
+        fig_r.savefig(joint_no_file, dpi=dpi)
+        plt.close(fig_r)
+        if show:
+            print(f"Saved joint (no synth): {joint_no_file}")
+
+        
+    # === Joint scatter plots (x_d vs T) ===
+    # We will (1) save the existing "all datasets" scatter and
+    # (2) save a second scatter that excludes synthesized datasets:
+    #     those whose names start with "s_sizer" or "s_adder".
+
+    # Build a name->color map so colors remain consistent across both figures
+    cmap = plt.get_cmap("tab20", lut=len(per_ds))  # version-safe, no deprecation
+    colors = cmap(np.arange(len(per_ds)))
+    name_to_color = {str(rec["name"]): colors[i] for i, rec in enumerate(per_ds)}
+
+    # Optional: subsample to avoid overplotting for huge datasets
+    max_points_per_dataset = 20000
+    rng = np.random.default_rng(0)
+
+    # -------- (1) ALL datasets (your current behavior) --------
+    fig_scatter, ax_sc = plt.subplots(figsize=(7.2, 6.0))
+    for i, rec in enumerate(per_ds):
+        ds_name = str(rec["name"])
+        xd_i = rec["xd"]
+        T_i  = rec["T"]
+
+        if len(xd_i) > max_points_per_dataset:
+            idx = rng.integers(0, len(xd_i), size=max_points_per_dataset)
+            xd_plot = xd_i[idx]
+            T_plot  = T_i[idx]
+        else:
+            xd_plot = xd_i
+            T_plot  = T_i
+
+        ax_sc.scatter(
+            xd_plot, T_plot,
+            s=10, alpha=0.35, linewidths=0,
+            color=name_to_color[ds_name], label=ds_name
+        )
+
+    # Use the same global limits computed earlier for comparability
+    ax_sc.set_xlim(xd_xlim)            # (0, pooled Q0.95 of x_d across all datasets)
+    ax_sc.set_ylim(0.0, T_q99)         # (0, pooled Q0.95 of T across all datasets)
+    ax_sc.set_xlabel(r"$x_d$ (division size)")
+    ax_sc.set_ylabel(r"$T$ (cycle duration)")
+    ax_sc.set_title(r"Joint scatter: $x_d$ vs $T$ (all datasets)")
+    ax_sc.grid(alpha=0.25, linestyle="--")
+
+    ncol = 1 if len(per_ds) <= 10 else 2
+    ax_sc.legend(frameon=False, bbox_to_anchor=(1.02, 1), loc="upper left", ncol=ncol)
+
+    joint_scatter_file = os.path.join(save_dir, "JOINT_scatter_xd_vs_T.png")
+    fig_scatter.tight_layout()
+    fig_scatter.savefig(joint_scatter_file, dpi=dpi, bbox_inches="tight")
+    plt.close(fig_scatter)
+    if show:
+        print(f"Saved joint scatter: {joint_scatter_file}")
+
+    # -------- (2) REAL-ONLY (exclude synthesized) --------
+    per_ds_real = [
+        rec for rec in per_ds
+        if not str(rec["name"]).startswith(("s_sizer", "s_adder"))
+    ]
+
+    if len(per_ds_real) == 0:
+        print("[INFO] No non-synth datasets to plot for the real-only scatter. Skipping.")
+    else:
+        fig_scatter2, ax_sc2 = plt.subplots(figsize=(7.2, 6.0))
+        for rec in per_ds_real:
+            ds_name = str(rec["name"])
+            xd_i = rec["xd"]
+            T_i  = rec["T"]
+
+            if len(xd_i) > max_points_per_dataset:
+                idx = rng.integers(0, len(xd_i), size=max_points_per_dataset)
+                xd_plot = xd_i[idx]
+                T_plot  = T_i[idx]
+            else:
+                xd_plot = xd_i
+                T_plot  = T_i
+
+            # Use the same color as in the full figure (falls back to gray if ever missing)
+            color = name_to_color.get(ds_name, (0.5, 0.5, 0.5, 1.0))
+            ax_sc2.scatter(
+                xd_plot, T_plot,
+                s=10, alpha=0.35, linewidths=0,
+                color=color, label=ds_name
+            )
+
+        ax_sc2.set_xlim(xd_xlim)
+        ax_sc2.set_ylim(0.0, T_q99)
+        ax_sc2.set_xlabel(r"$x_d$ (division size)")
+        ax_sc2.set_ylabel(r"$T$ (cycle duration)")
+        ax_sc2.set_title(r"Joint scatter: $x_d$ vs $T$ (excluding synthesized)")
+        ax_sc2.grid(alpha=0.25, linestyle="--")
+
+        ncol2 = 1 if len(per_ds_real) <= 10 else 2
+        ax_sc2.legend(frameon=False, bbox_to_anchor=(1.02, 1), loc="upper left", ncol=ncol2)
+
+        joint_scatter_nosynth = os.path.join(save_dir, "JOINT_scatter_xd_vs_T_noSynth.png")
+        fig_scatter2.tight_layout()
+        fig_scatter2.savefig(joint_scatter_nosynth, dpi=dpi, bbox_inches="tight")
+        plt.close(fig_scatter2)
+        if show:
+            print(f"Saved joint scatter (no synth): {joint_scatter_nosynth}")
+            
+    # ---- JOINT 2D histograms: p(x_d, T) ----
+    # We'll save (i) equal-weight across datasets and (ii) pooled (unweighted).
+    # Uses variables computed earlier in this function:
+    #   per_ds (list of {"name", "xd", "T"}), pooled_xd, pooled_T,
+    #   xd_edges, T_edges, xd_xlim, T_q99.  [from this function's earlier code]
+
+    # (i) Equal-weight across datasets
+    H_list = []
+    for rec in per_ds:
+        xd_i = rec["xd"]
+        T_i  = rec["T"]
+
+        # Optional: clip to the same plotting window used elsewhere
+        xd_clip = np.clip(xd_i, 0.0, xd_xlim[1])
+        T_clip  = np.clip(T_i,  0.0, T_q99)
+
+        # 2D density on the common grid (same edges for comparability)
+        H_i, _, _ = np.histogram2d(xd_clip, T_clip,
+                                   bins=[xd_edges, T_edges],
+                                   density=True)
+        H_list.append(H_i)
+
+    if len(H_list):
+        H_eq = np.mean(np.stack(H_list, axis=0), axis=0)  # equal-weight mean density
+
+        fig2d, ax2d = plt.subplots(figsize=(7.8, 6.4))
+        # pcolormesh expects H with shape (ny, nx); our histogram returns H[x_bin, y_bin]
+        # so we transpose:
+        pcm = ax2d.pcolormesh(xd_edges, T_edges, H_eq.T,
+                              cmap="magma", shading="auto")
+        ax2d.set_xlim(xd_xlim)
+        ax2d.set_ylim(0.0, T_q99)
+        ax2d.set_xlabel(r"$x_d$ (division size)")
+        ax2d.set_ylabel(r"$T$ (cycle duration)")
+        ax2d.set_title(r"Joint 2D histogram (equal-weight across datasets)")
+        ax2d.grid(alpha=0.2, linestyle=":", which="both")
+        cbar = fig2d.colorbar(pcm, ax=ax2d)
+        cbar.set_label("density", rotation=90)
+        out_eq2d = os.path.join(save_dir, "JOINT_2Dhist_xd_vs_T_equal_weight.png")
+        fig2d.tight_layout()
+        fig2d.savefig(out_eq2d, dpi=dpi, bbox_inches="tight")
+        plt.close(fig2d)
+        if show:
+            print(f"Saved 2D histogram (equal-weight): {out_eq2d}")
+
+    # (ii) Pooled (unweighted) across all observations
+    # Optional: clip to plotting window for visual consistency
+    pooled_xd_clip = np.clip(pooled_xd, 0.0, xd_xlim[1])
+    pooled_T_clip  = np.clip(pooled_T,  0.0, T_q99)
+
+    H_pool, _, _ = np.histogram2d(pooled_xd_clip, pooled_T_clip,
+                                  bins=[xd_edges, T_edges],
+                                  density=True)
+
+    fig2d_p, ax2d_p = plt.subplots(figsize=(7.8, 6.4))
+    pcm_p = ax2d_p.pcolormesh(xd_edges, T_edges, H_pool.T,
+                              cmap="magma", shading="auto")
+    ax2d_p.set_xlim(xd_xlim)
+    ax2d_p.set_ylim(0.0, T_q99)
+    ax2d_p.set_xlabel(r"$x_d$ (division size)")
+    ax2d_p.set_ylabel(r"$T$ (cycle duration)")
+    ax2d_p.set_title(r"Joint 2D histogram (pooled, unweighted)")
+    ax2d_p.grid(alpha=0.2, linestyle=":", which="both")
+    cbar_p = fig2d_p.colorbar(pcm_p, ax=ax2d_p)
+    cbar_p.set_label("density", rotation=90)
+    out_pool2d = os.path.join(save_dir, "JOINT_2Dhist_xd_vs_T_pooled.png")
+    fig2d_p.tight_layout()
+    fig2d_p.savefig(out_pool2d, dpi=dpi, bbox_inches="tight")
+    plt.close(fig2d_p)
+    if show:
+        print(f"Saved 2D histogram (pooled): {out_pool2d}")
+    
+    # ---- JOINT 2D histograms WITHOUT synthesized datasets ----
+    # Filter out datasets whose names start with "s_sizer" or "s_adder"
+    per_ds_real = [
+        rec for rec in per_ds
+        if not str(rec["name"]).startswith(("s_sizer", "s_adder"))
+    ]
+
+    if len(per_ds_real) == 0:
+        print("[INFO] No non-synth datasets for 2D hist. Skipping 'noSynth' plots.")
+    else:
+        # (i) Equal-weight across REAL-ONLY datasets
+        H_list_real = []
+        for rec in per_ds_real:
+            xd_i = rec["xd"]
+            T_i  = rec["T"]
+
+            # Clip to the same plotting window used elsewhere
+            xd_clip = np.clip(xd_i, 0.0, xd_xlim[1])
+            T_clip  = np.clip(T_i,  0.0, T_q99)
+
+            # 2D density on the common grid (same edges for comparability)
+            H_i, _, _ = np.histogram2d(xd_clip, T_clip,
+                                       bins=[xd_edges, T_edges],
+                                       density=True)
+            H_list_real.append(H_i)
+
+        if len(H_list_real):
+            H_eq_real = np.mean(np.stack(H_list_real, axis=0), axis=0)
+
+            fig2d_r, ax2d_r = plt.subplots(figsize=(7.8, 6.4))
+            pcm_r = ax2d_r.pcolormesh(xd_edges, T_edges, H_eq_real.T,
+                                      cmap="magma", shading="auto")
+            ax2d_r.set_xlim(xd_xlim)
+            ax2d_r.set_ylim(0.0, T_q99)
+            ax2d_r.set_xlabel(r"$x_d$ (division size)")
+            ax2d_r.set_ylabel(r"$T$ (cycle duration)")
+            ax2d_r.set_title(r"Joint 2D histogram (equal-weight, no synth)")
+            ax2d_r.grid(alpha=0.2, linestyle=":", which="both")
+            cbar_r = fig2d_r.colorbar(pcm_r, ax=ax2d_r)
+            cbar_r.set_label("density", rotation=90)
+            out_eq2d_real = os.path.join(save_dir, "JOINT_2Dhist_xd_vs_T_equal_weight_noSynth.png")
+            fig2d_r.tight_layout()
+            fig2d_r.savefig(out_eq2d_real, dpi=dpi, bbox_inches="tight")
+            plt.close(fig2d_r)
+            if show:
+                print(f"Saved 2D histogram (equal-weight, no synth): {out_eq2d_real}")
+
+        # (ii) Pooled (unweighted) REAL-ONLY across all observations
+        pooled_xd_real = np.concatenate([rec["xd"] for rec in per_ds_real])
+        pooled_T_real  = np.concatenate([rec["T"]  for rec in per_ds_real])
+
+        pooled_xd_real_clip = np.clip(pooled_xd_real, 0.0, xd_xlim[1])
+        pooled_T_real_clip  = np.clip(pooled_T_real,  0.0, T_q99)
+
+        H_pool_real, _, _ = np.histogram2d(pooled_xd_real_clip, pooled_T_real_clip,
+                                           bins=[xd_edges, T_edges],
+                                           density=True)
+
+        fig2d_pr, ax2d_pr = plt.subplots(figsize=(7.8, 6.4))
+        pcm_pr = ax2d_pr.pcolormesh(xd_edges, T_edges, H_pool_real.T,
+                                    cmap="magma", shading="auto")
+        ax2d_pr.set_xlim(xd_xlim)
+        ax2d_pr.set_ylim(0.0, T_q99)
+        ax2d_pr.set_xlabel(r"$x_d$ (division size)")
+        ax2d_pr.set_ylabel(r"$T$ (cycle duration)")
+        ax2d_pr.set_title(r"Joint 2D histogram (pooled, no synth)")
+        ax2d_pr.grid(alpha=0.2, linestyle=":", which="both")
+        cbar_pr = fig2d_pr.colorbar(pcm_pr, ax=ax2d_pr)
+        cbar_pr.set_label("density", rotation=90)
+        out_pool2d_real = os.path.join(save_dir, "JOINT_2Dhist_xd_vs_T_pooled_noSynth.png")
+        fig2d_pr.tight_layout()
+        fig2d_pr.savefig(out_pool2d_real, dpi=dpi, bbox_inches="tight")
+        plt.close(fig2d_pr)
+        if show:
+            print(f"Saved 2D histogram (pooled, no synth): {out_pool2d_real}")
+        
 def gamma_mom(alpha: np.ndarray) -> tuple[float, float]:
     """
     Method-of-moments estimate for Gamma(shape=k, scale=theta).
@@ -1094,7 +1651,21 @@ def main() -> None:
         seed=args.seed,
     )
     
-    visualize_results_from_output_csv(args.out, save_dir="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/results_plots", show=False)
+    save_dir = "/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/results_plots"
+    visualize_results_from_output_csv(args.out, save_dir=os.path.join(save_dir, 'param_est'), show=False)
+    
+    
+    
+    visualize_xd_T_distributions_from_paths(
+        paths=args.paths,
+        names=args.names,
+        save_dir=os.path.join(save_dir, 'xd_T_distributions'),
+        bins_xd="fd", bins_T="fd",#"sturges",
+        show=False,
+        quantiles=(0.05, 0.95),
+        dpi=160,
+    )
+
 
 
 if __name__ == "__main__":
