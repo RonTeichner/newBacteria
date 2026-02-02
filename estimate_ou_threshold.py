@@ -78,6 +78,30 @@ except Exception:
     _HAVE_SCIPY = False
 
 
+def _add_adaptive_legend(ax, n_datasets: int, **kwargs) -> None:
+    """Add legend with adaptive fontsize based on number of datasets.
+    
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        The axes to add the legend to.
+    n_datasets : int
+        Number of datasets being plotted.
+    **kwargs : dict
+        Additional keyword arguments to pass to ax.legend().
+    """
+    legend_kwargs = {'frameon': False}
+    legend_kwargs.update(kwargs)
+    
+    if n_datasets > 8:
+        legend_kwargs.setdefault('fontsize', 7)
+        legend_kwargs.setdefault('ncol', 2)
+    else:
+        legend_kwargs.setdefault('fontsize', 8)
+    
+    ax.legend(**legend_kwargs)
+
+
 
 def visualize_xd_T_distributions_from_paths(
     paths: List[str],
@@ -305,10 +329,7 @@ def visualize_xd_T_distributions_from_paths(
     ax1.set_ylabel("density")
     ax1.set_xlim(xd_xlim)
     ax1.grid(alpha=0.25, linestyle="--")
-    if n_datasets > 8:
-        ax1.legend(frameon=False, fontsize=7, ncol=2)
-    else:
-        ax1.legend(frameon=False, fontsize=8)
+    _add_adaptive_legend(ax1, n_datasets)
 
     # T panel: individual datasets
     for i, rec in enumerate(per_ds):
@@ -322,10 +343,7 @@ def visualize_xd_T_distributions_from_paths(
     ax2.set_ylabel("density")
     ax2.set_xlim(T_xlim)
     ax2.grid(alpha=0.25, linestyle="--")
-    if n_datasets > 8:
-        ax2.legend(frameon=False, fontsize=7, ncol=2)
-    else:
-        ax2.legend(frameon=False, fontsize=8)
+    _add_adaptive_legend(ax2, n_datasets)
 
     fig.suptitle("Joint distributions (each dataset contributes equally) — with synth", fontsize=13)
     fig.tight_layout(rect=[0, 0.02, 1, 0.95])
@@ -382,10 +400,7 @@ def visualize_xd_T_distributions_from_paths(
         ax1r.set_ylabel("density")
         ax1r.set_xlim(xd_xlim)     # keep same global 95% limit for comparability
         ax1r.grid(alpha=0.25, linestyle="--")
-        if n_datasets_real > 8:
-            ax1r.legend(frameon=False, fontsize=7, ncol=2)
-        else:
-            ax1r.legend(frameon=False, fontsize=8)
+        _add_adaptive_legend(ax1r, n_datasets_real)
 
         # T panel: individual datasets (real only)
         for i, rec in enumerate(per_ds_real):
@@ -399,10 +414,7 @@ def visualize_xd_T_distributions_from_paths(
         ax2r.set_ylabel("density")
         ax2r.set_xlim(T_xlim)      # keep same global 95% limit for comparability
         ax2r.grid(alpha=0.25, linestyle="--")
-        if n_datasets_real > 8:
-            ax2r.legend(frameon=False, fontsize=7, ncol=2)
-        else:
-            ax2r.legend(frameon=False, fontsize=8)
+        _add_adaptive_legend(ax2r, n_datasets_real)
 
         fig_r.suptitle("Joint distributions (each dataset contributes equally) — no synth", fontsize=13)
         fig_r.tight_layout(rect=[0, 0.02, 1, 0.95])
@@ -916,10 +928,7 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     ax1.set_ylabel("density")
     ax1.set_xlim(xd_xlim)
     ax1.grid(alpha=0.25, linestyle="--")
-    if n_datasets > 8:
-        ax1.legend(frameon=False, fontsize=7, ncol=2)
-    else:
-        ax1.legend(frameon=False, fontsize=8)
+    _add_adaptive_legend(ax1, n_datasets)
 
     # T panel: individual datasets
     for i, rec in enumerate(per_ds):
@@ -933,10 +942,7 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     ax2.set_ylabel("density")
     ax2.set_xlim(T_xlim)
     ax2.grid(alpha=0.25, linestyle="--")
-    if n_datasets > 8:
-        ax2.legend(frameon=False, fontsize=7, ncol=2)
-    else:
-        ax2.legend(frameon=False, fontsize=8)
+    _add_adaptive_legend(ax2, n_datasets)
 
     fig.suptitle(f"Joint {norm_label} distributions (each dataset contributes equally) — with synth", fontsize=13)
     fig.tight_layout(rect=[0, 0.02, 1, 0.95])
@@ -990,10 +996,7 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
         ax1r.set_ylabel("density")
         ax1r.set_xlim(xd_xlim)
         ax1r.grid(alpha=0.25, linestyle="--")
-        if n_datasets_real > 8:
-            ax1r.legend(frameon=False, fontsize=7, ncol=2)
-        else:
-            ax1r.legend(frameon=False, fontsize=8)
+        _add_adaptive_legend(ax1r, n_datasets_real)
 
         # T panel: individual datasets (real only)
         for i, rec in enumerate(per_ds_real):
@@ -1007,10 +1010,7 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
         ax2r.set_ylabel("density")
         ax2r.set_xlim(T_xlim)
         ax2r.grid(alpha=0.25, linestyle="--")
-        if n_datasets_real > 8:
-            ax2r.legend(frameon=False, fontsize=7, ncol=2)
-        else:
-            ax2r.legend(frameon=False, fontsize=8)
+        _add_adaptive_legend(ax2r, n_datasets_real)
 
         fig_r.suptitle(f"Joint {norm_label} distributions (each dataset contributes equally) — no synth", fontsize=13)
         fig_r.tight_layout(rect=[0, 0.02, 1, 0.95])
