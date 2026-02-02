@@ -708,21 +708,24 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
             print(f"[WARN] Dataset '{ds_name}' missing required columns {sorted(missing)}. Skipping.")
             continue
 
-        xd = pd.to_numeric(df["l1.0D"], errors="coerce").to_numpy(dtype=float)
-        T  = pd.to_numeric(df["D"],      errors="coerce").to_numpy(dtype=float)
+        # Coerce to numeric and drop rows with invalid values (consistent with process_files)
+        df["l1.0D"] = pd.to_numeric(df["l1.0D"], errors="coerce")
+        df["D"] = pd.to_numeric(df["D"], errors="coerce")
+        df = df.dropna(subset=["l1.0D", "D"]).copy()
+
+        xd = df["l1.0D"].to_numpy(dtype=float)
+        T  = df["D"].to_numpy(dtype=float)
 
         # Keep finite, positive (T>0; x_d>=0 is typical, but we drop non-positive for stability)
-        m_xd = np.isfinite(xd) & (xd > 0)
-        m_T  = np.isfinite(T)  & (T  > 0)
-
-        xd = xd[m_xd]
-        T  = T[m_T]
+        m_valid = (xd > 0) & (T > 0)
+        xd = xd[m_valid]
+        T  = T[m_valid]
 
         if len(xd) == 0 or len(T) == 0:
             print(f"[WARN] Dataset '{ds_name}' has no valid x_d or T after cleaning. Skipping.")
             continue
 
-        # Calculate normalization constants
+        # Calculate normalization constants from same filtered data
         U0 = float(np.median(xd))
         T0 = float(np.median(T))
         
