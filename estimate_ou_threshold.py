@@ -1892,8 +1892,8 @@ def process_files(paths: List[str],
     out_df_dimensionless = out_df_dimensionless[cols_dim + rest_dim]
     
     # Save dimensionless results to separate CSV
-    out_path_base = out_path.replace('.csv', '')
-    out_path_dimensionless = f"{out_path_base}_dimensionless.csv"
+    base, ext = os.path.splitext(out_path)
+    out_path_dimensionless = f"{base}_dimensionless{ext}"
     
     parent_dim = os.path.dirname(out_path_dimensionless)
     if parent_dim:
@@ -2293,7 +2293,8 @@ def main() -> None:
     )
     
     # Dimensionless visualizations
-    out_path_dimensionless = args.out.replace('.csv', '_dimensionless.csv')
+    base, ext = os.path.splitext(args.out)
+    out_path_dimensionless = f"{base}_dimensionless{ext}"
     visualize_results_from_output_csv(
         out_path_dimensionless, 
         save_dir=os.path.join(save_dir, 'param_est_dimensionless'), 
