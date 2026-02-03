@@ -2622,13 +2622,13 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument(
         "--bin-scale-size",
         type=float,
-        default=1.0,
+        default=2.0,
         help="Scale factor for size dimension bins (0.5=coarser, 2.0=finer). Default: 1.0"
     )
     ap.add_argument(
         "--bin-scale-time",
         type=float,
-        default=1.0,
+        default=8.0,
         help="Scale factor for time dimension bins (0.5=coarser, 2.0=finer). Default: 1.0"
     )
     return ap.parse_args()
