@@ -2378,14 +2378,14 @@ def visualize_results_from_output_csv(
         ax_note.axis("off")
 
         # ---------- Hist helpers ----------
-        def plot_two_hists(ax, x1, x2, label1="sizer", label2="adder", title="", log=False, bin_scale=1.0):
+        def plot_two_hists(ax, x1, x2, label1="sizer", label2="adder", title="", log=False, bin_scale_factor=1.0):
             x1 = np.asarray(x1, dtype=float)
             x2 = np.asarray(x2, dtype=float)
             x1 = x1[np.isfinite(x1)]
             x2 = x2[np.isfinite(x2)]
 
             # Scale the number of bins
-            n_bins = max(1, int(30 / bin_scale))
+            n_bins = max(1, int(30 / bin_scale_factor))
             
             if log:
                 x1p = np.log10(x1[x1 > 0])
@@ -2407,7 +2407,7 @@ def visualize_results_from_output_csv(
             ds_adder["mu_hat"].to_numpy(),
             title=r"OU $\hat{\mu}_u$ (by hypothesis)",
             log=False,
-            bin_scale=bin_scale_size,
+            bin_scale_factor=bin_scale_size,
         )
 
         plot_two_hists(
@@ -2416,7 +2416,7 @@ def visualize_results_from_output_csv(
             ds_adder["tau_hat"].to_numpy(),
             title=r"OU $\hat{\tau}_u$ (by hypothesis)",
             log=log_tau,
-            bin_scale=bin_scale_time,
+            bin_scale_factor=bin_scale_time,
         )
 
         plot_two_hists(
@@ -2425,7 +2425,7 @@ def visualize_results_from_output_csv(
             ds_adder["sigma_hat"].to_numpy(),
             title=r"OU $\hat{\sigma}_u$ (by hypothesis)",
             log=False,
-            bin_scale=bin_scale_size,
+            bin_scale_factor=bin_scale_size,
         )
 
         # ---------- CI width plots ----------
@@ -2450,7 +2450,7 @@ def visualize_results_from_output_csv(
                 tau_w_adder,
                 title=r"CI width: $\tau_u$ (high-low)",
                 log=False,
-                bin_scale=bin_scale_time,
+                bin_scale_factor=bin_scale_time,
             )
         else:
             ax_tau_ci.text(0.5, 0.5, "No tau CI columns in CSV", ha="center", va="center")
@@ -2463,7 +2463,7 @@ def visualize_results_from_output_csv(
                 sig_w_adder,
                 title=r"CI width: $\sigma_u$ (high-low)",
                 log=False,
-                bin_scale=bin_scale_size,
+                bin_scale_factor=bin_scale_size,
             )
         else:
             ax_sig_ci.text(0.5, 0.5, "No sigma CI columns in CSV", ha="center", va="center")
