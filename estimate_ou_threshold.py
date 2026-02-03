@@ -117,6 +117,8 @@ def visualize_xd_T_distributions_from_paths(
     show: bool = False,
     quantiles: Tuple[float, float] = (0.05, 0.95),
     dpi: int = 160,
+    bin_scale_size: float = 1.0,
+    bin_scale_time: float = 1.0,
 ) -> None:
     """
     Create and save figures of the distributions of x_d^k (division size) and T^k (cycle duration)
@@ -241,9 +243,30 @@ def visualize_xd_T_distributions_from_paths(
     T_xlim  = (0.0, T_q99)
     added_xlim = (0.0, added_q99)
 
-    xd_edges = np.histogram_bin_edges(pooled_xd, bins=bins_xd)
-    T_edges  = np.histogram_bin_edges(pooled_T,  bins=bins_T)
-    added_edges = np.histogram_bin_edges(pooled_added_size, bins=bins_xd)  # Use same binning rule as xd
+    # Apply bin scaling for histogram edges
+    # For string-based binning rules, compute edges first then scale
+    if isinstance(bins_xd, str):
+        xd_edges_full = np.histogram_bin_edges(pooled_xd, bins=bins_xd)
+        n_bins_xd_scaled = max(1, int((len(xd_edges_full) - 1) / bin_scale_size))
+        xd_edges = np.linspace(xd_edges_full[0], xd_edges_full[-1], n_bins_xd_scaled + 1)
+        
+        added_edges_full = np.histogram_bin_edges(pooled_added_size, bins=bins_xd)
+        n_bins_added_scaled = max(1, int((len(added_edges_full) - 1) / bin_scale_size))
+        added_edges = np.linspace(added_edges_full[0], added_edges_full[-1], n_bins_added_scaled + 1)
+    else:
+        # bins_xd is an integer
+        bins_xd_scaled = max(1, int(bins_xd / bin_scale_size))
+        xd_edges = np.histogram_bin_edges(pooled_xd, bins=bins_xd_scaled)
+        added_edges = np.histogram_bin_edges(pooled_added_size, bins=bins_xd_scaled)
+    
+    if isinstance(bins_T, str):
+        T_edges_full = np.histogram_bin_edges(pooled_T, bins=bins_T)
+        n_bins_T_scaled = max(1, int((len(T_edges_full) - 1) / bin_scale_time))
+        T_edges = np.linspace(T_edges_full[0], T_edges_full[-1], n_bins_T_scaled + 1)
+    else:
+        # bins_T is an integer
+        bins_T_scaled = max(1, int(bins_T / bin_scale_time))
+        T_edges = np.histogram_bin_edges(pooled_T, bins=bins_T_scaled)
 
     # Store per-dataset densities on common grids for later joint averaging
     xd_densities = []
@@ -750,6 +773,8 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     show: bool = False,
     quantiles: Tuple[float, float] = (0.05, 0.95),
     dpi: int = 160,
+    bin_scale_size: float = 1.0,
+    bin_scale_time: float = 1.0,
 ) -> None:
     """
     Create and save figures of the dimensionless distributions of x_d^k (division size) and T^k (cycle duration)
@@ -896,9 +921,30 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     T_xlim  = (0.0, T_q99)
     added_xlim = (0.0, added_q99)
 
-    xd_edges = np.histogram_bin_edges(pooled_xd, bins=bins_xd)
-    T_edges  = np.histogram_bin_edges(pooled_T,  bins=bins_T)
-    added_edges = np.histogram_bin_edges(pooled_added_size, bins=bins_xd)  # Use same binning rule as xd
+    # Apply bin scaling for histogram edges
+    # For string-based binning rules, compute edges first then scale
+    if isinstance(bins_xd, str):
+        xd_edges_full = np.histogram_bin_edges(pooled_xd, bins=bins_xd)
+        n_bins_xd_scaled = max(1, int((len(xd_edges_full) - 1) / bin_scale_size))
+        xd_edges = np.linspace(xd_edges_full[0], xd_edges_full[-1], n_bins_xd_scaled + 1)
+        
+        added_edges_full = np.histogram_bin_edges(pooled_added_size, bins=bins_xd)
+        n_bins_added_scaled = max(1, int((len(added_edges_full) - 1) / bin_scale_size))
+        added_edges = np.linspace(added_edges_full[0], added_edges_full[-1], n_bins_added_scaled + 1)
+    else:
+        # bins_xd is an integer
+        bins_xd_scaled = max(1, int(bins_xd / bin_scale_size))
+        xd_edges = np.histogram_bin_edges(pooled_xd, bins=bins_xd_scaled)
+        added_edges = np.histogram_bin_edges(pooled_added_size, bins=bins_xd_scaled)
+    
+    if isinstance(bins_T, str):
+        T_edges_full = np.histogram_bin_edges(pooled_T, bins=bins_T)
+        n_bins_T_scaled = max(1, int((len(T_edges_full) - 1) / bin_scale_time))
+        T_edges = np.linspace(T_edges_full[0], T_edges_full[-1], n_bins_T_scaled + 1)
+    else:
+        # bins_T is an integer
+        bins_T_scaled = max(1, int(bins_T / bin_scale_time))
+        T_edges = np.histogram_bin_edges(pooled_T, bins=bins_T_scaled)
 
     # Store per-dataset densities on common grids for later joint averaging
     xd_densities = []
@@ -2205,6 +2251,8 @@ def visualize_results_from_output_csv(
     quantiles: tuple[float, float] = (0.05, 0.95),
     max_lineages_for_scatter: int = 400,
     units_type: str = "physical",
+    bin_scale_size: float = 1.0,
+    bin_scale_time: float = 1.0,
 ) -> None:
     """
     Load the output CSV produced by this script (ap.out) and create graphical summaries per dataset.
@@ -2330,21 +2378,24 @@ def visualize_results_from_output_csv(
         ax_note.axis("off")
 
         # ---------- Hist helpers ----------
-        def plot_two_hists(ax, x1, x2, label1="sizer", label2="adder", title="", log=False):
+        def plot_two_hists(ax, x1, x2, label1="sizer", label2="adder", title="", log=False, bin_scale_factor=1.0):
             x1 = np.asarray(x1, dtype=float)
             x2 = np.asarray(x2, dtype=float)
             x1 = x1[np.isfinite(x1)]
             x2 = x2[np.isfinite(x2)]
 
+            # Scale the number of bins
+            n_bins = max(1, int(30 / bin_scale_factor))
+            
             if log:
                 x1p = np.log10(x1[x1 > 0])
                 x2p = np.log10(x2[x2 > 0])
-                ax.hist(x1p, bins=30, alpha=0.55, label=label1, density=True)
-                ax.hist(x2p, bins=30, alpha=0.55, label=label2, density=True)
+                ax.hist(x1p, bins=n_bins, alpha=0.55, label=label1, density=True)
+                ax.hist(x2p, bins=n_bins, alpha=0.55, label=label2, density=True)
                 ax.set_xlabel("log10(value)")
             else:
-                ax.hist(x1, bins=30, alpha=0.55, label=label1, density=True)
-                ax.hist(x2, bins=30, alpha=0.55, label=label2, density=True)
+                ax.hist(x1, bins=n_bins, alpha=0.55, label=label1, density=True)
+                ax.hist(x2, bins=n_bins, alpha=0.55, label=label2, density=True)
 
             ax.set_title(title)
             ax.legend(frameon=False)
@@ -2356,6 +2407,7 @@ def visualize_results_from_output_csv(
             ds_adder["mu_hat"].to_numpy(),
             title=r"OU $\hat{\mu}_u$ (by hypothesis)",
             log=False,
+            bin_scale_factor=bin_scale_size,
         )
 
         plot_two_hists(
@@ -2364,6 +2416,7 @@ def visualize_results_from_output_csv(
             ds_adder["tau_hat"].to_numpy(),
             title=r"OU $\hat{\tau}_u$ (by hypothesis)",
             log=log_tau,
+            bin_scale_factor=bin_scale_time,
         )
 
         plot_two_hists(
@@ -2372,6 +2425,7 @@ def visualize_results_from_output_csv(
             ds_adder["sigma_hat"].to_numpy(),
             title=r"OU $\hat{\sigma}_u$ (by hypothesis)",
             log=False,
+            bin_scale_factor=bin_scale_size,
         )
 
         # ---------- CI width plots ----------
@@ -2396,6 +2450,7 @@ def visualize_results_from_output_csv(
                 tau_w_adder,
                 title=r"CI width: $\tau_u$ (high-low)",
                 log=False,
+                bin_scale_factor=bin_scale_time,
             )
         else:
             ax_tau_ci.text(0.5, 0.5, "No tau CI columns in CSV", ha="center", va="center")
@@ -2408,6 +2463,7 @@ def visualize_results_from_output_csv(
                 sig_w_adder,
                 title=r"CI width: $\sigma_u$ (high-low)",
                 log=False,
+                bin_scale_factor=bin_scale_size,
             )
         else:
             ax_sig_ci.text(0.5, 0.5, "No sigma CI columns in CSV", ha="center", va="center")
@@ -2455,11 +2511,14 @@ def visualize_results_from_output_csv(
             gshape = gshape[np.isfinite(gshape)]
             gscale = gscale[np.isfinite(gscale)]
 
-            ax_gshape.hist(gshape, bins=30, density=True, alpha=0.75, color="#6A5ACD")
+            # Scale the number of bins for gamma histograms (use bin_scale_size)
+            n_bins_gamma = max(1, int(30 / bin_scale_size))
+            
+            ax_gshape.hist(gshape, bins=n_bins_gamma, density=True, alpha=0.75, color="#6A5ACD")
             ax_gshape.set_title(r"Gamma $\hat{\gamma}_{shape}$ (deduped)")
             ax_gshape.set_xlabel("shape")
 
-            ax_gscale.hist(gscale, bins=30, density=True, alpha=0.75, color="#2E8B57")
+            ax_gscale.hist(gscale, bins=n_bins_gamma, density=True, alpha=0.75, color="#2E8B57")
             ax_gscale.set_title(r"Gamma $\hat{\gamma}_{scale}$ (deduped)")
             ax_gscale.set_xlabel("scale")
         else:
@@ -2560,6 +2619,18 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--tau-max-factor", type=float, default=10.0, help="tau_max = factor * max(dt)")
     ap.add_argument("--bootstrap", type=int, default=0, help="Bootstrap replicates per lineage (0 disables)")
     ap.add_argument("--seed", type=int, default=0, help="Random seed for bootstrap")
+    ap.add_argument(
+        "--bin-scale-size",
+        type=float,
+        default=1.0,
+        help="Scale factor for size dimension bins (0.5=coarser, 2.0=finer). Default: 1.0"
+    )
+    ap.add_argument(
+        "--bin-scale-time",
+        type=float,
+        default=1.0,
+        help="Scale factor for time dimension bins (0.5=coarser, 2.0=finer). Default: 1.0"
+    )
     return ap.parse_args()
 
 
@@ -2583,7 +2654,9 @@ def main() -> None:
         args.out, 
         save_dir=os.path.join(save_dir, 'param_est'), 
         show=False, 
-        units_type="physical"
+        units_type="physical",
+        bin_scale_size=args.bin_scale_size,
+        bin_scale_time=args.bin_scale_time,
     )
     
     visualize_xd_T_distributions_from_paths(
@@ -2594,6 +2667,8 @@ def main() -> None:
         show=False,
         quantiles=(0.05, 0.95),
         dpi=160,
+        bin_scale_size=args.bin_scale_size,
+        bin_scale_time=args.bin_scale_time,
     )
     
     # 2. Dimensionless sizer visualizations
@@ -2603,7 +2678,9 @@ def main() -> None:
         out_path_dimensionless_sizer, 
         save_dir=os.path.join(save_dir, 'param_est_dimensionless_sizer'), 
         show=False, 
-        units_type="dimensionless_sizer"
+        units_type="dimensionless_sizer",
+        bin_scale_size=args.bin_scale_size,
+        bin_scale_time=args.bin_scale_time,
     )
     
     visualize_xd_T_distributions_from_paths_dimensionless(
@@ -2615,6 +2692,8 @@ def main() -> None:
         show=False,
         quantiles=(0.05, 0.95),
         dpi=160,
+        bin_scale_size=args.bin_scale_size,
+        bin_scale_time=args.bin_scale_time,
     )
     
     # 3. Dimensionless adder visualizations
@@ -2623,7 +2702,9 @@ def main() -> None:
         out_path_dimensionless_adder, 
         save_dir=os.path.join(save_dir, 'param_est_dimensionless_adder'), 
         show=False, 
-        units_type="dimensionless_adder"
+        units_type="dimensionless_adder",
+        bin_scale_size=args.bin_scale_size,
+        bin_scale_time=args.bin_scale_time,
     )
     
     visualize_xd_T_distributions_from_paths_dimensionless(
@@ -2635,6 +2716,8 @@ def main() -> None:
         show=False,
         quantiles=(0.05, 0.95),
         dpi=160,
+        bin_scale_size=args.bin_scale_size,
+        bin_scale_time=args.bin_scale_time,
     )
 
 
