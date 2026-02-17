@@ -74,13 +74,17 @@ for nGenerations in nGenerations_all:
                     nGenerations=nGenerations,
                     batch_size=1,
                     mechanismType=mechanismType,
-                    dimensionless=True
-                )
+                    dimensionless=True)
+                
                 if b == 0:
                     observations_all = np.zeros((batch_size, nGenerations, observations.shape[2]))
                     u_all = np.zeros((u.shape[0], batch_size))
+                    gt_theta_u_list = list()
+                
                 observations_all[b] = observations[0]
                 u_all[:,b] = u[:,0]
+                gt_theta_u_list.append({'mu_u': mu_u, 'sigma_u': sigma_u, 'tau_u': tau_u})
+                
                 if False:
                     plot_complete_lineage_from_createLineages(
                         ts=ts,
@@ -92,7 +96,7 @@ for nGenerations in nGenerations_all:
                     )
                 
             filename = 'largeDB_' + mechanismType + '_' + str(nGenerations) + '_generations' + str(batch_size) + '_lineages.pt'
-            pickle.dump({'observations': observations_all, 'u': u_all, 'ts': ts}, open(filename, 'wb'))
+            pickle.dump({'observations': observations_all, 'u': u_all, 'ts': ts, 'gt_theta_u_list': gt_theta_u_list}, open(filename, 'wb'))
                 
         
     else:

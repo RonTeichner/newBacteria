@@ -49,7 +49,7 @@ import os
 import pickle
 from pathlib import Path
 from typing import Dict, Tuple, List, Optional
-
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
@@ -59,21 +59,229 @@ import torch.nn as nn
 # Use float64 for numerical robustness
 torch.set_default_dtype(torch.float64)
 
+def plot_ml_summary_from_csv(
+    csv_path: str,
+    save_dir: str | None = None,
+    show: bool = False,
+    dpi: int = 160,
+    make_pooled: bool = True,
+    make_per_dataset: bool = True,
+) -> str:
+    """
+    Create summary plots from the per-lineage output CSV produced by ml_estimation.py.
+
+    Produces:
+      - Pooled plots across all datasets (if make_pooled=True)
+      - Per-dataset plots in separate subfolders (if make_per_dataset=True)
+
+    Returns
+    -------
+    save_dir : str
+        Root directory where plots were written.
+    """
+    import os
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+
+    df = pd.read_csv(csv_path)
+
+    if save_dir is None:
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(csv_path)), "summary_plots")
+    os.makedirs(save_dir, exist_ok=True)
+
+    # Basic required columns
+    if "truth" not in df.columns or "pred" not in df.columns:
+        raise ValueError("CSV must contain columns 'truth' and 'pred'.")
+
+    # Standardize labels
+    df["truth"] = df["truth"].astype(str).str.lower()
+    df["pred"] = df["pred"].astype(str).str.lower()
+
+    # Helper: safe filename
+    def _safe_name(s: str) -> str:
+        return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+
+    # Helper: finite numeric
+    def _finite(x):
+        x = np.asarray(x, dtype=float)
+        return x[np.isfinite(x)]
+
+    # Determine a stable label ordering
+    labels = sorted(set(df["truth"].unique()) | set(df["pred"].unique()))
+    preferred = ["sizer", "adder", "undetermined", "unknown"]
+    labels = [x for x in preferred if x in labels] + [x for x in labels if x not in preferred]
+
+    # ---------- core plotting routine for one dataframe ----------
+    def _plot_one(sub: "pd.DataFrame", out_dir: str, title_suffix: str = "") -> None:
+        os.makedirs(out_dir, exist_ok=True)
+
+        # 1) Confusion matrix
+        cm = pd.crosstab(sub["truth"], sub["pred"], dropna=False)
+        cm = cm.reindex(index=labels, columns=labels, fill_value=0)
+
+        fig, ax = plt.subplots(figsize=(6.2, 5.2))
+        im = ax.imshow(cm.values, aspect="auto")
+        ax.set_xticks(range(len(labels)))
+        ax.set_yticks(range(len(labels)))
+        ax.set_xticklabels(labels, rotation=45, ha="right")
+        ax.set_yticklabels(labels)
+        ax.set_title(f"Confusion matrix (truth × prediction){title_suffix}")
+        ax.set_xlabel("Prediction")
+        ax.set_ylabel("Truth")
+        for i in range(cm.shape[0]):
+            for j in range(cm.shape[1]):
+                ax.text(j, i, str(cm.values[i, j]), ha="center", va="center", fontsize=9)
+        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+        fig.tight_layout()
+        fig.savefig(os.path.join(out_dir, "confusion_matrix.png"), dpi=dpi)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+        # 2) log_r histogram (if present)
+        if "log_r" in sub.columns:
+            log_r = _finite(sub["log_r"])
+            fig, ax = plt.subplots(figsize=(6.6, 4.2))
+            ax.hist(log_r, bins=40, alpha=0.8)
+            ax.axvline(0.0, color="k", lw=1.2)
+            ax.set_title(f"log_r histogram (ll_sizer - ll_adder){title_suffix}")
+            ax.set_xlabel("log_r")
+            ax.set_ylabel("count")
+            ax.grid(alpha=0.25, linestyle="--")
+            fig.tight_layout()
+            fig.savefig(os.path.join(out_dir, "log_r_hist.png"), dpi=dpi)
+            if show:
+                plt.show()
+            plt.close(fig)
+
+            # 3) log_r: correct vs incorrect
+            mask = sub["truth"].isin(["sizer", "adder"]) & sub["pred"].isin(["sizer", "adder"])
+            sub2 = sub[mask].copy()
+            if len(sub2) > 0:
+                correct = (sub2["truth"] == sub2["pred"]).to_numpy()
+                lr = sub2["log_r"].to_numpy(dtype=float)
+                fig, ax = plt.subplots(figsize=(6.6, 4.2))
+                ax.hist(lr[np.isfinite(lr) & correct], bins=40, alpha=0.6, label="correct")
+                ax.hist(lr[np.isfinite(lr) & (~correct)], bins=40, alpha=0.6, label="incorrect")
+                ax.axvline(0.0, color="k", lw=1.2)
+                ax.set_title(f"log_r distribution: correct vs incorrect{title_suffix}")
+                ax.set_xlabel("log_r")
+                ax.set_ylabel("count")
+                ax.legend(frameon=False)
+                ax.grid(alpha=0.25, linestyle="--")
+                fig.tight_layout()
+                fig.savefig(os.path.join(out_dir, "log_r_correct_incorrect.png"), dpi=dpi)
+                if show:
+                    plt.show()
+                plt.close(fig)
+
+        # 4) GT-vs-hat and error plots (if GT columns exist)
+        gt_cols = {"gt_mu_u_dim", "gt_tau_u_dim", "gt_sigma_u_dim"}
+        mle_cols = {
+            "mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer",
+            "mu_hat_adder", "tau_hat_adder", "sigma_hat_adder",
+        }
+        have_gt = gt_cols.issubset(set(sub.columns))
+        have_mle = mle_cols.issubset(set(sub.columns))
+
+        if have_gt and have_mle:
+            for truth_label in ["sizer", "adder"]:
+                sub_t = sub[sub["truth"] == truth_label].copy()
+                if len(sub_t) == 0:
+                    continue
+
+                # choose estimate under the TRUE hypothesis
+                if truth_label == "sizer":
+                    mu_hat = sub_t["mu_hat_sizer"].to_numpy(dtype=float)
+                    tau_hat = sub_t["tau_hat_sizer"].to_numpy(dtype=float)
+                    sig_hat = sub_t["sigma_hat_sizer"].to_numpy(dtype=float)
+                else:
+                    mu_hat = sub_t["mu_hat_adder"].to_numpy(dtype=float)
+                    tau_hat = sub_t["tau_hat_adder"].to_numpy(dtype=float)
+                    sig_hat = sub_t["sigma_hat_adder"].to_numpy(dtype=float)
+
+                gt_mu = sub_t["gt_mu_u_dim"].to_numpy(dtype=float)
+                gt_tau = sub_t["gt_tau_u_dim"].to_numpy(dtype=float)
+                gt_sig = sub_t["gt_sigma_u_dim"].to_numpy(dtype=float)
+
+                def _scatter(gt, hat, name, fname):
+                    m = np.isfinite(gt) & np.isfinite(hat)
+                    gt2, hat2 = gt[m], hat[m]
+                    fig, ax = plt.subplots(figsize=(5.2, 5.0))
+                    ax.scatter(gt2, hat2, s=18, alpha=0.65, edgecolors="none")
+                    if len(gt2) > 0:
+                        lo = float(min(np.min(gt2), np.min(hat2)))
+                        hi = float(max(np.max(gt2), np.max(hat2)))
+                        ax.plot([lo, hi], [lo, hi], "k--", lw=1.0)
+                        ax.set_xlim(lo, hi)
+                        ax.set_ylim(lo, hi)
+                    ax.set_title(f"GT vs MLE ({truth_label} truth): {name}{title_suffix}")
+                    ax.set_xlabel(f"GT {name} (dimensionless)")
+                    ax.set_ylabel(f"MLE {name} (dimensionless)")
+                    ax.grid(alpha=0.25, linestyle="--")
+                    fig.tight_layout()
+                    fig.savefig(os.path.join(out_dir, fname), dpi=dpi)
+                    if show:
+                        plt.show()
+                    plt.close(fig)
+
+                def _errhist(gt, hat, name, fname):
+                    m = np.isfinite(gt) & np.isfinite(hat)
+                    e = hat[m] - gt[m]
+                    fig, ax = plt.subplots(figsize=(6.6, 4.2))
+                    ax.hist(e, bins=40, alpha=0.8)
+                    ax.axvline(0.0, color="k", lw=1.2)
+                    ax.set_title(f"Error (MLE - GT) ({truth_label} truth): {name}{title_suffix}")
+                    ax.set_xlabel(f"error in {name} (dimensionless)")
+                    ax.set_ylabel("count")
+                    ax.grid(alpha=0.25, linestyle="--")
+                    fig.tight_layout()
+                    fig.savefig(os.path.join(out_dir, fname), dpi=dpi)
+                    if show:
+                        plt.show()
+                    plt.close(fig)
+
+                _scatter(gt_mu,  mu_hat,  "mu_u",    f"gt_vs_hat_mu_{truth_label}.png")
+                _scatter(gt_tau, tau_hat, "tau_u",   f"gt_vs_hat_tau_{truth_label}.png")
+                _scatter(gt_sig, sig_hat, "sigma_u", f"gt_vs_hat_sigma_{truth_label}.png")
+
+                _errhist(gt_mu,  mu_hat,  "mu_u",    f"err_mu_{truth_label}.png")
+                _errhist(gt_tau, tau_hat, "tau_u",   f"err_tau_{truth_label}.png")
+                _errhist(gt_sig, sig_hat, "sigma_u", f"err_sigma_{truth_label}.png")
+
+        # Done
+
+    # ---------- pooled plots ----------
+    if make_pooled:
+        pooled_dir = os.path.join(save_dir, "POOLED")
+        _plot_one(df, pooled_dir, title_suffix=" — pooled")
+
+    # ---------- per-dataset plots ----------
+    if make_per_dataset:
+        if "dataset" not in df.columns:
+            print("[WARN] CSV has no 'dataset' column; cannot make per-dataset plots.")
+        else:
+            for ds_name, sub in df.groupby("dataset", sort=True):
+                ds_dir = os.path.join(save_dir, _safe_name(ds_name))
+                _plot_one(sub, ds_dir, title_suffix=f" — {ds_name}")
+
+    return save_dir
 
 # -----------------------------
 # I/O: load .pt/.pkl datasets
 # -----------------------------
 
-def load_observations(path: str) -> np.ndarray:
-    """Load observations array from .pt/.pkl/.pickle.
-
-    Expected format: dict with key 'observations' shaped (L, G, 4)
-    where obs[..., :] = [f, xb, xd, T].
+def load_observations_and_gt(path: str):
+    """
+    Returns:
+      obs: np.ndarray shape (L, G, 4)
+      gt_theta_u_list: list of dicts length L (or None if missing)
     """
     p = Path(path)
     ext = p.suffix.lower()
     if ext not in {".pt", ".pkl", ".pickle"}:
-        raise ValueError(f"Unsupported file extension: {ext} (expected .pt/.pkl/.pickle)")
+        raise ValueError(f"Unsupported file extension: {ext}")
 
     obj = None
     with open(path, "rb") as f:
@@ -89,9 +297,18 @@ def load_observations(path: str) -> np.ndarray:
 
     obs = np.asarray(obj["observations"], dtype=float)
     if obs.ndim != 3 or obs.shape[2] != 4:
-        raise ValueError(f"'observations' must have shape (L, G, 4), got {obs.shape}.")
-    return obs
+        raise ValueError(f"'observations' must have shape (L, G, 4), got {obs.shape}")
 
+    gt = obj.get("gt_theta_u_list", None)
+
+    # Optional sanity: if present, enforce matching length
+    if gt is not None:
+        if not isinstance(gt, (list, tuple)):
+            raise ValueError("'gt_theta_u_list' exists but is not a list/tuple.")
+        if len(gt) != obs.shape[0]:
+            raise ValueError(f"gt_theta_u_list length {len(gt)} != n_lineages {obs.shape[0]}")
+
+    return obs, gt
 
 # -----------------------------
 # Dimensionless normalization
@@ -609,7 +826,7 @@ def main():
         truth = infer_truth_from_name(ds_path)
         print(f"=== Dataset: {ds_path} (truth={truth}) ===")
 
-        obs = load_observations(ds_path)
+        obs, gt_theta_u_list = load_observations_and_gt(ds_path)
         obs_n, U0, T0 = normalize_dataset(obs)
         L, G, _ = obs_n.shape
         print(f"Loaded obs: lineages={L}, generations={G}. Normalization U0={U0:.4g}, T0={T0:.4g}")
@@ -665,6 +882,23 @@ def main():
                     else:
                         conf["fp_adder"] += 1
 
+            gt_mu = gt_sig = gt_tau = np.nan
+            gt_mu_dim = gt_sig_dim = gt_tau_dim = np.nan
+            
+            if gt_theta_u_list is not None:
+                gt_entry = gt_theta_u_list[lid]  # assumes order matches obs first dimension
+                if isinstance(gt_entry, dict):
+                    gt_mu = float(gt_entry.get("mu_u", np.nan))
+                    gt_sig = float(gt_entry.get("sigma_u", np.nan))
+                    gt_tau = float(gt_entry.get("tau_u", np.nan))
+            
+                    # Convert to dimensionless to match inference scale:
+                    #   mu,sigma scale like size -> divide by U0
+                    #   tau scales like time -> divide by T0
+                    if np.isfinite(gt_mu):  gt_mu_dim = gt_mu / U0
+                    if np.isfinite(gt_sig): gt_sig_dim = gt_sig / U0
+                    if np.isfinite(gt_tau): gt_tau_dim = gt_tau / T0
+
             results.append({
                 "dataset": Path(ds_path).name,
                 "truth": truth,
@@ -682,6 +916,12 @@ def main():
                 "sigma_hat_adder": (np.nan if th_a is None else th_a[2]),
                 "U0": U0,
                 "T0": T0,
+                "gt_mu_u": gt_mu,
+                "gt_sigma_u": gt_sig,
+                "gt_tau_u": gt_tau,
+                "gt_mu_u_dim": gt_mu_dim,
+                "gt_sigma_u_dim": gt_sig_dim,
+                "gt_tau_u_dim": gt_tau_dim,
             })
 
             if args.verbose and (lid % 10 == 0):
@@ -712,6 +952,11 @@ def main():
     import json
     with open(args.summary, "w") as f:
         json.dump(summary, f, indent=2)
+        
+    # --- Optional: summary plots ---
+    plot_dir = plot_ml_summary_from_csv(args.out, save_dir=None, show=False, dpi=160)
+    print(f"Saved summary plots to: {plot_dir}")
+
 
     print(f"Saved per-lineage results to: {args.out}")
     print(f"Saved summary to: {args.summary}")
