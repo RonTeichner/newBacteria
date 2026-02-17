@@ -28,6 +28,357 @@ from main_func import FPTDDataset, get_FTPD_bins
 from distribution_utils import DistributionFitter, compute_summary_statistics
 
 
+
+def plot_parameter_support_vs_samples(
+    mechanism: str,
+    dirs: dict,
+    *,
+    use_bootstrap_if_available: bool = True,
+    alpha_quantiles: tuple = (0.05, 0.95),
+    adder_xb_lim: tuple = (0.2, 2.0),
+    sizer_xb_frac: tuple = (0.3, 0.7),
+    per_dataset_spans: bool = True,
+    analyzed_save_name: str = "parameter_support_vs_analyzed_samples.png",
+    full_save_name: str = "parameter_support_vs_full_dataset.png",
+    conclusions_csv_name: str = "parameter_support_conclusions.csv",
+    conclusions_txt_name: str = "parameter_support_conclusions.txt",
+    warn_threshold: float = 0.95,
+    rng_seed: int = 1234,
+) -> None:
+    """
+    Produce TWO figures and TWO conclusion files (CSV + TXT):
+      (A) Parameter support vs empirical distributions from analyzed subset
+      (B) Parameter support vs empirical distributions from the full cached dataset
+
+    CSV includes, per parameter and per view ('analyzed'/'full'):
+      view, parameter, n, env_low, env_high, sample_min, q01, median, q99, sample_max,
+      frac_in_env, n_below, n_above
+
+    TXT is a human-readable summary with warnings when frac_in_env < warn_threshold.
+    """
+    mechanism = str(mechanism).lower()
+    assert mechanism in ("sizer", "adder"), "mechanism must be 'sizer' or 'adder'"
+
+    # ----------------------------------------------------------------------
+    # Paths (follow your repo structure)  [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/analyze_distributions.py)
+    # ----------------------------------------------------------------------
+    samples_csv = os.path.join(dirs['mechanism'], 'all_samples_all_distributions.csv')
+    ref_csv = os.path.join('distribution_analysis_results', 'datasets_analysis',
+                           f'datasets_theta_u_estimates_dimensionless_{mechanism}.csv')
+    full_pkl = f"{mechanism}_trainData.pkl"  # written by FPTDDataset  [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/analyze_distributions.py)
+
+    # ----------------- Load reference CSV and compute support bands -----------------
+    if not os.path.exists(ref_csv):
+        print(f"[WARN] Reference CSV not found: {ref_csv}")
+        return
+    df_ref = pd.read_csv(ref_csv)
+    if 'hypothesis' in df_ref.columns:
+        df_ref = df_ref[df_ref['hypothesis'].astype(str).str.lower() == mechanism].copy()
+
+    def _pick_bounds(row, base):
+        """(lo, hi, source) for {'mu','tau','sigma'} with boot -> ci -> hat fallback."""
+        if use_bootstrap_if_available:
+            lo_k, hi_k = f"{base}_boot_low", f"{base}_boot_high"
+            if lo_k in row and hi_k in row:
+                lo, hi = row[lo_k], row[hi_k]
+                if np.isfinite(lo) and np.isfinite(hi) and hi > lo:
+                    return float(lo), float(hi), "boot"
+        lo_k, hi_k = f"{base}_ci_low", f"{base}_ci_high"
+        if lo_k in row and hi_k in row:
+            lo, hi = row[lo_k], row[hi_k]
+            if np.isfinite(lo) and np.isfinite(hi) and hi > lo:
+                return float(lo), float(hi), "ci"
+        hat = float(row.get(f"{base}_hat", np.nan))
+        if base in ("tau", "sigma") and not (np.isfinite(hat) and hat > 0):
+            hat = abs(hat) if np.isfinite(hat) else 1.0
+        return hat, hat, "hat"
+
+    mu_spans, tau_spans, sig_spans = [], [], []
+    for _, r in df_ref.iterrows():
+        mu_spans.append(_pick_bounds(r, "mu")[:2])
+        tau_spans.append(_pick_bounds(r, "tau")[:2])
+        sig_spans.append(_pick_bounds(r, "sigma")[:2])
+
+    rng = np.random.default_rng(rng_seed)
+    q_lo, q_hi = alpha_quantiles
+    alpha_spans = []
+    if {"gamma_shape_hat","gamma_scale_hat"} <= set(df_ref.columns):
+        for _, r in df_ref.iterrows():
+            k = float(r["gamma_shape_hat"]) if pd.notnull(r["gamma_shape_hat"]) else np.nan
+            th = float(r["gamma_scale_hat"]) if pd.notnull(r["gamma_scale_hat"]) else np.nan
+            if np.isfinite(k) and np.isfinite(th) and k > 0 and th > 0:
+                samp = rng.gamma(shape=k, scale=th, size=20000)
+                alpha_spans.append((float(np.quantile(samp, q_lo)),
+                                    float(np.quantile(samp, q_hi))))
+            else:
+                alpha_spans.append((np.nan, np.nan))
+    else:
+        alpha_spans = [(np.nan, np.nan) for _ in range(len(df_ref))]
+
+    u0_spans = []
+    if {"mu_hat","sigma_hat"} <= set(df_ref.columns):
+        mu_hat = pd.to_numeric(df_ref["mu_hat"], errors="coerce").to_numpy(float)
+        sig_hat = pd.to_numeric(df_ref["sigma_hat"], errors="coerce").to_numpy(float)
+        lo = np.maximum(mu_hat - 3*sig_hat, 1e-12)
+        hi = np.maximum(mu_hat + 3*sig_hat, lo + 1e-12)
+        u0_spans = list(zip(lo, hi))
+    else:
+        u0_spans = [(np.nan, np.nan) for _ in range(len(df_ref))]
+
+    xb_spans = []
+    if "mu_hat" in df_ref.columns:
+        mu_hat = pd.to_numeric(df_ref["mu_hat"], errors="coerce").to_numpy(float)
+        if mechanism == "sizer":
+            fmin, fmax = min(sizer_xb_frac), max(sizer_xb_frac)
+            lo = np.maximum(fmin * mu_hat, 1e-12)
+            hi = np.maximum(fmax * mu_hat, lo + 1e-12)
+        else:
+            xbmin, xbmax = adder_xb_lim
+            lo = np.maximum(xbmin + mu_hat, 1e-12)
+            hi = np.maximum(xbmax + mu_hat, lo + 1e-12)
+        xb_spans = list(zip(lo, hi))
+    else:
+        xb_spans = [(np.nan, np.nan) for _ in range(len(df_ref))]
+
+    def _envelope(spans):
+        spans = [(l, h) for (l, h) in spans if np.isfinite(l) and np.isfinite(h) and h >= l]
+        if not spans:
+            return (np.nan, np.nan)
+        lows, highs = zip(*spans)
+        return (float(np.min(lows)), float(np.max(highs)))
+
+    env_mu   = _envelope(mu_spans)
+    env_tau  = _envelope(tau_spans)
+    env_sig  = _envelope(sig_spans)
+    env_alpha= _envelope(alpha_spans)
+    env_u0   = _envelope(u0_spans)
+    env_xb   = _envelope(xb_spans)
+
+    param_spans = {
+        "mu_u":    (mu_spans,    env_mu,    "blue"),
+        "tau_u":   (tau_spans,   env_tau,   "green"),
+        "sigma_u": (sig_spans,   env_sig,   "purple"),
+        "alpha":   (alpha_spans, env_alpha, "orange"),
+        "u0":      (u0_spans,    env_u0,    "teal"),
+        "xb":      (xb_spans,    env_xb,    "brown"),
+    }
+
+    # ----------------- helpers for plotting & summarizing -----------------
+    def _render(values_dict, title_suffix, save_name):
+        fig, axes = plt.subplots(2, 3, figsize=(16, 8))
+        axes = axes.ravel()
+        params = [
+            ("mu_u",    r"$\mu_u$"),
+            ("tau_u",   r"$\tau_u$"),
+            ("sigma_u", r"$\sigma_u$"),
+            ("alpha",   r"$\alpha$"),
+            ("u0",      r"$u_0$"),
+            ("xb",      r"$x_b$"),
+        ]
+        bins = 40
+        summaries = []  # rows for CSV
+
+        for ax, (col, label) in zip(axes, params):
+            vals = values_dict.get(col, None)
+            if vals is None or len(vals) == 0:
+                ax.text(0.5, 0.5, f"No data for '{col}'", ha="center", va="center",
+                        transform=ax.transAxes)
+                ax.set_axis_off()
+                summaries.append({
+                    "parameter": col, "n": 0, "env_low": np.nan, "env_high": np.nan,
+                    "sample_min": np.nan, "q01": np.nan, "median": np.nan, "q99": np.nan,
+                    "sample_max": np.nan, "frac_in_env": np.nan, "n_below": 0, "n_above": 0
+                })
+                continue
+
+            vals = np.asarray(vals, dtype=float)
+            vals = vals[np.isfinite(vals)]
+            if len(vals) == 0:
+                ax.text(0.5, 0.5, f"No finite data for '{col}'", ha="center", va="center",
+                        transform=ax.transAxes)
+                ax.set_axis_off()
+                summaries.append({
+                    "parameter": col, "n": 0, "env_low": np.nan, "env_high": np.nan,
+                    "sample_min": np.nan, "q01": np.nan, "median": np.nan, "q99": np.nan,
+                    "sample_max": np.nan, "frac_in_env": np.nan, "n_below": 0, "n_above": 0
+                })
+                continue
+
+            # Histogram
+            v_lo, v_hi = np.quantile(vals, [0.01, 0.99])
+            ax.hist(vals, bins=bins, color="lightgray", edgecolor="black",
+                    alpha=0.7, density=True, label="Empirical")
+
+            # Spans and envelope
+            spans, env, color = param_spans[col]
+            if per_dataset_spans:
+                for (l, h) in spans:
+                    if np.isfinite(l) and np.isfinite(h) and h >= l:
+                        ax.axvspan(l, h, color=color, alpha=0.10, lw=0)
+            l_env, h_env = env
+            if np.isfinite(l_env) and np.isfinite(h_env) and h_env >= l_env:
+                ax.axvspan(l_env, h_env, color=color, alpha=0.25, lw=0,
+                           label="Required support (envelope)")
+
+            # Axes cosmetics
+            ax.set_title(f"{label}", fontsize=12, fontweight="bold")
+            ax.set_xlabel(label)
+            ax.set_ylabel("Density")
+            x_min = min(v_lo, l_env) if np.isfinite(l_env) else v_lo
+            x_max = max(v_hi, h_env) if np.isfinite(h_env) else v_hi
+            ax.set_xlim(x_min, x_max)
+            ax.grid(alpha=0.3)
+            ax.legend(loc="best", fontsize=8)
+
+            # ------- numeric summary for CSV/TXT -------
+            n = len(vals)
+            smin, smax = float(np.min(vals)), float(np.max(vals))
+            q01, med, q99 = np.quantile(vals, [0.01, 0.5, 0.99])
+            if np.isfinite(l_env) and np.isfinite(h_env) and h_env >= l_env:
+                in_env = (vals >= l_env) & (vals <= h_env)
+                frac_in = float(np.mean(in_env)) if n > 0 else np.nan
+                n_below = int((vals < l_env).sum())
+                n_above = int((vals > h_env).sum())
+            else:
+                frac_in, n_below, n_above = np.nan, 0, 0
+
+            summaries.append({
+                "parameter": col,
+                "n": int(n),
+                "env_low": float(l_env) if np.isfinite(l_env) else np.nan,
+                "env_high": float(h_env) if np.isfinite(h_env) else np.nan,
+                "sample_min": smin, "q01": float(q01), "median": float(med),
+                "q99": float(q99), "sample_max": smax,
+                "frac_in_env": frac_in, "n_below": n_below, "n_above": n_above
+            })
+
+        fig.suptitle(f"Parameter Support vs Empirical Distributions — {mechanism.upper()} ({title_suffix})",
+                     fontsize=14, fontweight="bold", y=0.98)
+        plt.tight_layout()
+        out_path = os.path.join(dirs['mechanism'], save_name)
+        plt.savefig(out_path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+        print(f"✓ Saved: {out_path}")
+        return summaries
+
+    # ----------------- (A) Analyzed samples -----------------
+    analyzed_vals = {}
+    analyzed_summ = None
+    if os.path.exists(samples_csv):
+        df_samples = pd.read_csv(samples_csv)  # u0, xb, alpha, mu_u, sigma_u, tau_u  [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/analyze_distributions.py)
+        for k in ["mu_u", "tau_u", "sigma_u", "alpha", "u0", "xb"]:
+            if k in df_samples.columns:
+                analyzed_vals[k] = pd.to_numeric(df_samples[k], errors="coerce").dropna().to_numpy(float)
+            else:
+                analyzed_vals[k] = np.array([])
+        analyzed_summ = _render(analyzed_vals, "analyzed samples", analyzed_save_name)
+    else:
+        print(f"[WARN] Analyzed-samples CSV not found: {samples_csv}")
+
+    # ----------------- (B) Full dataset (pkl) -----------------
+    full_vals, full_summ = {}, None
+    if os.path.exists(full_pkl):
+        try:
+            with open(full_pkl, "rb") as f:
+                data = pickle.load(f)  # {'params_list', 'hist_list', 'FTPs_list'}  [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/analyze_distributions.py)
+            params_list = data.get("params_list", [])
+            # Reuse the structure documented in extract_theta_from_params_list  [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/analyze_distributions.py)
+            def _to_scalar(x):
+                try:
+                    if hasattr(x, "detach"): x = x.detach()
+                    if hasattr(x, "cpu"): x = x.cpu()
+                    if hasattr(x, "numpy"): x = x.numpy()
+                    if isinstance(x, (list, tuple, np.ndarray)):
+                        x = np.asarray(x).reshape(-1)
+                        if x.size == 0: return np.nan
+                        x = x[0]
+                    return float(x)
+                except Exception:
+                    return np.nan
+
+            full_mu, full_tau, full_sig = [], [], []
+            full_alp, full_u0, full_xb = [], [], []
+            for p in params_list:
+                # expected:
+                # {'u0': tensor, 'barrier': {'xb': tensor, 'alpha': tensor, 'mechanismType': ...},
+                #  'theta_u': {'mu_u': tensor, 'sigma_u': tensor, 'tau_u': tensor}}  [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/analyze_distributions.py)
+                u0 = _to_scalar(p.get("u0", np.nan))
+                bar = p.get("barrier", {}) if isinstance(p, dict) else {}
+                th  = p.get("theta_u", {}) if isinstance(p, dict) else {}
+                xb  = _to_scalar(bar.get("xb", np.nan))
+                alp = _to_scalar(bar.get("alpha", np.nan))
+                mu  = _to_scalar(th.get("mu_u", np.nan))
+                sig = _to_scalar(th.get("sigma_u", np.nan))
+                tau = _to_scalar(th.get("tau_u", np.nan))
+                if np.isfinite(mu):    full_mu.append(mu)
+                if np.isfinite(tau):   full_tau.append(tau)
+                if np.isfinite(sig):   full_sig.append(sig)
+                if np.isfinite(alp):   full_alp.append(alp)
+                if np.isfinite(u0) and u0 > 0: full_u0.append(u0)
+                if np.isfinite(xb) and xb > 0: full_xb.append(xb)
+
+            full_vals = {
+                "mu_u":    np.asarray(full_mu, dtype=float),
+                "tau_u":   np.asarray(full_tau, dtype=float),
+                "sigma_u": np.asarray(full_sig, dtype=float),
+                "alpha":   np.asarray(full_alp, dtype=float),
+                "u0":      np.asarray(full_u0, dtype=float),
+                "xb":      np.asarray(full_xb, dtype=float),
+            }
+            full_summ = _render(full_vals, "complete dataset", full_save_name)
+        except Exception as e:
+            print(f"[WARN] Failed to load '{full_pkl}': {e}")
+    else:
+        print(f"[WARN] Full dataset pickle not found: {full_pkl}")
+
+    # ----------------- (C) Write conclusions to CSV + TXT -----------------
+    conclusions = []
+    def _append_rows(view_label, rows):
+        if rows is None: return
+        for r in rows:
+            row = {"view": view_label}
+            row.update(r)
+            conclusions.append(row)
+
+    _append_rows("analyzed", analyzed_summ)
+    _append_rows("full", full_summ)
+
+    if conclusions:
+        concl_df = pd.DataFrame(conclusions, columns=[
+            "view", "parameter", "n", "env_low", "env_high",
+            "sample_min", "q01", "median", "q99", "sample_max",
+            "frac_in_env", "n_below", "n_above"
+        ])
+        out_csv = os.path.join(dirs['mechanism'], conclusions_csv_name)
+        concl_df.to_csv(out_csv, index=False)
+        print(f"✓ Saved conclusions CSV: {out_csv}")
+
+        # TXT summary with warnings
+        out_txt = os.path.join(dirs['mechanism'], conclusions_txt_name)
+        with open(out_txt, "w") as f:
+            f.write(f"Parameter Support vs Samples — {mechanism.upper()}\n")
+            f.write("="*72 + "\n\n")
+            for view in ["analyzed", "full"]:
+                sub = concl_df[concl_df["view"] == view]
+                if len(sub) == 0: continue
+                f.write(f"[{view.upper()} VIEW]\n")
+                for _, r in sub.iterrows():
+                    warn = ""
+                    if np.isfinite(r["frac_in_env"]) and r["frac_in_env"] < warn_threshold:
+                        warn = f"  <-- WARNING: coverage {r['frac_in_env']:.3f} < {warn_threshold}"
+                    f.write(
+                        f" - {r['parameter']}: n={int(r['n'])}, "
+                        f"env=[{r['env_low']:.5g}, {r['env_high']:.5g}], "
+                        f"min/01%/med/99%/max="
+                        f"[{r['sample_min']:.5g}, {r['q01']:.5g}, {r['median']:.5g}, {r['q99']:.5g}, {r['sample_max']:.5g}], "
+                        f"frac_in_env={r['frac_in_env']:.3f}, "
+                        f"n_below={int(r['n_below'])}, n_above={int(r['n_above'])}{warn}\n"
+                    )
+                f.write("\n")
+        print(f"✓ Saved conclusions TXT:  {out_txt}")
+    else:
+        print("[INFO] No conclusions written (no data available).")
+
 def create_output_directories(mechanism):
     """Create directory structure for results"""
     base_dir = 'distribution_analysis_results'
@@ -291,7 +642,7 @@ def analyze_mechanism(mechanism, n_samples=100, max_plots=10):
     print(f"RECOMMENDATION: {best_dist}")
     print(f"- Ranked #1 in {times_first}/{n_samples} samples ({100*times_first/n_samples:.1f}%)")
     print(f"- Mean AIC: {best_aic:.0f}")
-    print(f"- Mean W1 distance: {best_w1:.2f} min")
+    print(f"- Mean W1 distance: {best_w1:.2f}")
     
     if best_dist == 'invgauss':
         print("- Theoretically motivated for first passage times")
@@ -462,7 +813,7 @@ def generate_summary_report(mechanism, ranking_df, all_results, aggregate_stats,
             f.write(f"  Parameters: {row['n_params']}\n")
             f.write(f"  Mean AIC: {row['mean_aic']:.2f} ± {row['std_aic']:.2f}\n")
             f.write(f"  Mean BIC: {row['mean_bic']:.2f} ± {row['std_bic']:.2f}\n")
-            f.write(f"  Mean W1 distance: {row['mean_w1']:.3f} ± {row['std_w1']:.3f} min\n")
+            f.write(f"  Mean W1 distance: {row['mean_w1']:.3f} ± {row['std_w1']:.3f} \n")
             f.write(f"  Mean KS statistic: {row['mean_ks']:.5f} ± {row['std_ks']:.5f}\n")
             f.write(f"  Times ranked #1 (by AIC): {row['times_ranked_1st']}/{len(all_results)}\n")
             f.write(f"  Overall rank: {row['overall_rank']:.2f}\n")
@@ -498,9 +849,9 @@ def generate_summary_report(mechanism, ranking_df, all_results, aggregate_stats,
         avg_stats = {key: np.mean([r['summary_stats'][key] for r in all_results])
                     for key in all_results[0]['summary_stats'].keys() if key != 'n_samples'}
         
-        f.write(f"Mean of means: {avg_stats['mean']:.2f} min\n")
-        f.write(f"Mean of std devs: {avg_stats['std']:.2f} min\n")
-        f.write(f"Mean of medians: {avg_stats['median']:.2f} min\n")
+        f.write(f"Mean of means: {avg_stats['mean']:.2f} \n")
+        f.write(f"Mean of std devs: {avg_stats['std']:.2f} \n")
+        f.write(f"Mean of medians: {avg_stats['median']:.2f} \n")
         f.write(f"Mean skewness: {avg_stats['skewness']:.3f}\n")
         f.write(f"Mean kurtosis: {avg_stats['kurtosis']:.3f}\n")
         f.write(f"Mean CV: {avg_stats['cv']:.3f}\n")
@@ -610,8 +961,8 @@ def plot_w1_distance_comparison(mechanism, dirs):
         ax1.hist(values, bins='auto', alpha=0.5, label=label, 
                 density=True, color=color, edgecolor='black', linewidth=0.5)
     
-    ax1.set_xlabel('Wasserstein-1 Distance (minutes)', fontsize=12)
-    ax1.set_xlim([0, 1])
+    ax1.set_xlabel('Wasserstein-1 Distance', fontsize=12)
+    ax1.set_xlim([0, 0.05])
     ax1.set_ylabel('Density', fontsize=12)
     ax1.set_title('Probability Density of W1 Distances', fontsize=13, fontweight='bold')
     ax1.legend(loc='best', fontsize=9)
@@ -633,8 +984,8 @@ def plot_w1_distance_comparison(mechanism, dirs):
         ax2.plot(sorted_values, cumulative_prob, label=label, 
                 color=color, linewidth=2, alpha=0.8)
     
-    ax2.set_xlabel('Wasserstein-1 Distance (minutes)', fontsize=12)
-    ax2.set_xlim([0, 1])
+    ax2.set_xlabel('Wasserstein-1 Distance', fontsize=12)
+    ax2.set_xlim([0, 0.05])
     ax2.set_ylabel('Cumulative Probability', fontsize=12)
     ax2.set_title('Empirical CDF of W1 Distances', fontsize=13, fontweight='bold')
     ax2.legend(loc='best', fontsize=9)
@@ -655,168 +1006,2316 @@ def plot_w1_distance_comparison(mechanism, dirs):
     print(f"✓ Saved W1 distance comparison plot to: {output_path}")
 
 
-def plot_fpt_distribution_comparison():
+def plot_fpt_distribution_comparison_from_FPTs(
+    *,
+    k_per_entry: int = 100,
+    max_entries: int | None = None,
+    seed: int = 0,
+    base_dir: str = "distribution_analysis_results",
+    out_name: str = "fpt_distribution_comparison.png",
+    # xd controls
+    xd_bins: int | str = "auto",
+    xd_clip_quantiles: tuple = (0.01, 0.99),
+    xd_log_x: bool = False,
+    exp_clip: float = 700.0,  # prevents overflow in exp(alpha*T)
+    # parameter histogram controls
+    param_bins: int | str = 40,
+    param_clip_quantiles: tuple = (0.01, 0.99),
+    param_log_x: dict | None = None,  # e.g. {"u0": True, "tau_u": True}
+) -> None:
     """
-    Create a memory-efficient visualization comparing the overall distribution of 
-    First Passage Time (FPT) values between sizer and adder mechanisms using 
-    pre-computed histograms.
-    
-    This function uses a histogram-based aggregation approach:
-    - Loads training data for both sizer and adder mechanisms
-    - Accesses pre-computed histograms from training_data.hist_list
-    - Computes average histogram across all samples for each mechanism
-    - Creates a figure with 2 side-by-side subplots:
-        * Left: PDF showing averaged probability density
-        * Right: CDF computed from averaged histogram
-    - Computes and displays summary statistics (mean, median, std, CV)
-    - Saves the figure to distribution_analysis_results/fpt_distribution_comparison.png
-    
-    This approach is memory-efficient because we only aggregate 720-dimensional 
-    histograms, not millions of individual FPT values.
-    
-    Returns:
-        None (saves figure to disk)
+    Compare overall distributions between sizer and adder using *raw FPT samples* and
+    per-entry parameters, producing a 3x3 panel figure:
+
+      (1) FPT PDF (sampled raw FPTs)
+      (2) FPT CDF (sampled raw FPTs)
+      (3) xd distribution, computed per sampled FPT as:
+            xd = xb * exp(alpha * T)
+          where xb, alpha are per-entry parameters and T is the sampled FPT.
+
+      (4) xb distribution (per-entry)
+      (5) alpha distribution (per-entry)
+      (6) u0 distribution (per-entry)   [MOD: adder shows 2*u0]
+      (7) mu_u distribution (per-entry)
+      (8) sigma_u distribution (per-entry) [MOD: adder shows 2*sigma_u]
+      (9) tau_u distribution (per-entry)
+
+    Notes:
+      - We sample k_per_entry FPT values from each entry in FTPs_list[i]. [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/sparse_affine_lasso_exclusive_equations.txt)
+      - We read per-entry parameters from params_list[i] with expected structure:
+          p['u0'], p['barrier']['xb'], p['barrier']['alpha'], p['theta_u']['mu_u'],
+          p['theta_u']['sigma_u'], p['theta_u']['tau_u'] [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/sparse_affine_lasso_exclusive_equations.txt)
+      - For adder only, histogram plots use 2*u0 and 2*sigma_u (labels indicate this).
     """
-    print("\n" + "="*70)
-    print("GENERATING FPT DISTRIBUTION COMPARISON: SIZER VS ADDER")
-    print("="*70 + "\n")
-    
-    # Create base directory if it doesn't exist
-    base_dir = 'distribution_analysis_results'
+    import os
+    import numpy as np
+    import matplotlib.pyplot as plt
+
+    print("\n" + "=" * 70)
+    print("GENERATING FPT + xd + PARAM DISTRIBUTION COMPARISON (RAW SAMPLING): SIZER VS ADDER")
+    print("=" * 70 + "\n")
+
     os.makedirs(base_dir, exist_ok=True)
-    
-    # Get bin information
-    bin_edges = get_FTPD_bins()  # Returns np.arange(0, 360 + 0.5, 0.5)
-    bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2  # Shape: (720,)
-    bin_width = 0.5  # minutes
-    
-    # Storage for histogram data
-    hist_data = {}
-    
-    # Load data for both mechanisms
-    for mechanism in ['sizer', 'adder']:
+
+    # Bin edges identical to your previous approach (for FPT PDF/CDF)
+    bin_edges = get_FTPD_bins()  # e.g., np.arange(0, 360 + 0.5, 0.5) [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/sparse_affine_lasso_exclusive_equations.txt)
+    bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
+    bin_width = float(bin_edges[1] - bin_edges[0])
+
+    rng = np.random.default_rng(seed)
+
+    def _to_scalar(x):
+        try:
+            if hasattr(x, "detach"): x = x.detach()
+            if hasattr(x, "cpu"): x = x.cpu()
+            if hasattr(x, "numpy"): x = x.numpy()
+            if isinstance(x, (list, tuple, np.ndarray)):
+                x = np.asarray(x).reshape(-1)
+                if x.size == 0:
+                    return np.nan
+                x = x[0]
+            return float(x)
+        except Exception:
+            return np.nan
+
+    def _clip_for_display(x, q=(0.01, 0.99)):
+        x = np.asarray(x, float)
+        x = x[np.isfinite(x)]
+        if x.size == 0:
+            return x
+        qlo, qhi = q
+        if qlo is None or qhi is None:
+            return x
+        if not (0.0 <= qlo < qhi <= 1.0):
+            return x
+        lo = np.quantile(x, qlo)
+        hi = np.quantile(x, qhi)
+        if np.isfinite(lo) and np.isfinite(hi) and hi > lo:
+            return x[(x >= lo) & (x <= hi)]
+        return x
+
+    if param_log_x is None:
+        param_log_x = {}
+
+    # Storage
+    fpt_samples = {}
+    xd_samples = {}
+    param_samples = {}  # per mechanism dict of lists for each param
+
+    wanted_params = ["xb", "alpha", "u0", "mu_u", "sigma_u", "tau_u"]
+    for mech in ["sizer", "adder"]:
+        param_samples[mech] = {k: [] for k in wanted_params}
+
+    # -------- Load and aggregate per mechanism --------
+    for mechanism in ["sizer", "adder"]:
         print(f"Loading {mechanism} training data...")
         try:
-            training_data = FPTDDataset(mechanism, 'train')
-            n_samples = len(training_data)
-            print(f"✓ Loaded {n_samples} samples for {mechanism}")
-            
-            # Validate hist_list exists and is non-empty
-            if not hasattr(training_data, 'hist_list') or len(training_data.hist_list) == 0:
-                print(f"✗ No histogram data found for {mechanism}")
-                print(f"  Skipping {mechanism} mechanism")
+            training_data = FPTDDataset(mechanism, "train")
+            n_entries = len(training_data)
+            print(f"✓ Loaded {n_entries} entries for {mechanism}")
+
+            n_use = n_entries if max_entries is None else min(max_entries, n_entries)
+            if n_use < n_entries:
+                print(f"  Using only first {n_use} entries (max_entries={max_entries})")
+
+            # Require FTPs_list and params_list
+            if not hasattr(training_data, "FTPs_list") or len(training_data.FTPs_list) == 0:
+                print(f"✗ No FTPs_list found for {mechanism}; skipping.")
                 continue
-            
-            # Convert all histograms to numpy arrays and compute average
-            print(f"Computing aggregated histograms...")
-            all_hists = []
-            for hist in training_data.hist_list:
-                # Convert to numpy if needed
-                if hasattr(hist, 'numpy'):
-                    hist_np = hist.numpy()
+            if not hasattr(training_data, "params_list") or len(training_data.params_list) == 0:
+                print(f"✗ No params_list found for {mechanism}; skipping.")
+                continue
+
+            fpt_collected = []
+            xd_collected = []
+
+            for i in range(n_use):
+                p = training_data.params_list[i]
+                if not isinstance(p, dict):
+                    continue
+
+                # expected structure: barrier + theta_u [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/sparse_affine_lasso_exclusive_equations.txt)
+                barrier = p.get("barrier", {}) if isinstance(p.get("barrier", {}), dict) else {}
+                theta_u = p.get("theta_u", {}) if isinstance(p.get("theta_u", {}), dict) else {}
+
+                u0 = _to_scalar(p.get("u0", np.nan))
+                xb = _to_scalar(barrier.get("xb", np.nan))
+                alpha = _to_scalar(barrier.get("alpha", np.nan))
+                mu_u = _to_scalar(theta_u.get("mu_u", np.nan))
+                sigma_u = _to_scalar(theta_u.get("sigma_u", np.nan))
+                tau_u = _to_scalar(theta_u.get("tau_u", np.nan))
+
+                # store per-entry params (raw values)
+                if np.isfinite(xb): param_samples[mechanism]["xb"].append(xb)
+                if np.isfinite(alpha): param_samples[mechanism]["alpha"].append(alpha)
+                if np.isfinite(u0) and u0 > 0: param_samples[mechanism]["u0"].append(u0)
+                if np.isfinite(mu_u): param_samples[mechanism]["mu_u"].append(mu_u)
+                if np.isfinite(sigma_u): param_samples[mechanism]["sigma_u"].append(sigma_u)
+                if np.isfinite(tau_u): param_samples[mechanism]["tau_u"].append(tau_u)
+
+                # Need xb and alpha to compute xd
+                if not (np.isfinite(xb) and xb > 0 and np.isfinite(alpha)):
+                    continue
+
+                # FPT array
+                arr = training_data.FTPs_list[i]  # raw FPTs for entry i [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/sparse_affine_lasso_exclusive_equations.txt)
+                if hasattr(arr, "detach"): arr = arr.detach()
+                if hasattr(arr, "cpu"): arr = arr.cpu()
+                if hasattr(arr, "numpy"): arr = arr.numpy()
+
+                arr = np.asarray(arr, dtype=float).reshape(-1)
+                arr = arr[np.isfinite(arr) & (arr > 0)]
+                if arr.size == 0:
+                    continue
+
+                # Sample k_per_entry FPTs
+                if arr.size >= k_per_entry:
+                    T_pick = rng.choice(arr, size=k_per_entry, replace=False)
                 else:
-                    hist_np = np.asarray(hist)
-                all_hists.append(hist_np)
-            
-            # Compute average histogram
-            all_hists = np.array(all_hists)
-            avg_hist = np.mean(all_hists, axis=0)  # Shape: (720,)
-            
-            # Normalize to ensure valid probability density (integral = 1)
-            integral = np.sum(avg_hist * bin_width)
-            if integral > 0:
-                avg_hist = avg_hist / integral
-            
-            # Store averaged histogram
-            hist_data[mechanism] = avg_hist
-            
+                    T_pick = rng.choice(arr, size=k_per_entry, replace=True)
+
+                fpt_collected.append(T_pick)
+
+                # Compute xd = xb * exp(alpha * T)
+                expo = np.clip(alpha * T_pick, -exp_clip, exp_clip)
+                xd = xb * np.exp(expo)
+                xd = xd[np.isfinite(xd) & (xd > 0)]
+                if xd.size > 0:
+                    xd_collected.append(xd)
+
+            if len(fpt_collected) == 0:
+                print(f"✗ No valid FPT samples collected for {mechanism}; skipping.")
+                continue
+
+            fpt_all = np.concatenate(fpt_collected, axis=0)
+            fpt_samples[mechanism] = fpt_all
+            print(f"✓ Collected {fpt_all.size} sampled FPTs for {mechanism} "
+                  f"({k_per_entry} per entry × ~{len(fpt_all)//k_per_entry} entries)")
+
+            if len(xd_collected) == 0:
+                print(f"✗ No valid xd samples computed for {mechanism}; xd panel may be empty.")
+            else:
+                xd_all = np.concatenate(xd_collected, axis=0)
+                xd_samples[mechanism] = xd_all
+                print(f"✓ Collected {xd_all.size} sampled xd values for {mechanism}")
+
         except Exception as e:
             print(f"✗ Error loading {mechanism} data: {e}")
             print(f"  Skipping {mechanism} mechanism")
             continue
-    
-    # Check if we have data for both mechanisms
-    if len(hist_data) < 2:
-        print("\n✗ Could not load data for both mechanisms. Skipping comparison plot.")
-        return None
-    
-    # Create figure with 2 subplots
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
-    
-    # Define colors for sizer and adder (accessible colors)
-    colors = {'sizer': 'steelblue', 'adder': 'darkorange'}
-    
-    # Process each mechanism
-    stats_text = {}
-    for mechanism in ['sizer', 'adder']:
-        avg_hist = hist_data[mechanism]
-        color = colors[mechanism]
-        
-        # Compute summary statistics from averaged histogram
-        mean_val = np.sum(bin_centers * avg_hist * bin_width)
-        
-        # Compute CDF for median calculation
-        cdf = np.cumsum(avg_hist * bin_width)
-        
-        # Find median (bin center where CDF ≈ 0.5)
-        median_idx = np.argmin(np.abs(cdf - 0.5))
-        median_val = bin_centers[median_idx]
-        
-        # Compute standard deviation
-        std_val = np.sqrt(np.sum((bin_centers**2) * avg_hist * bin_width) - mean_val**2)
-        
-        # Compute coefficient of variation
-        cv_val = std_val / mean_val if mean_val != 0 else 0
-        
-        # Store stats for annotation
-        stats_text[mechanism] = f"{mechanism.capitalize()}: μ={mean_val:.1f}, med={median_val:.1f}, σ={std_val:.1f}, CV={cv_val:.2f}"
-        
-        # Left subplot: PDF
-        ax1.plot(bin_centers, avg_hist, label=mechanism.capitalize(), 
-                color=color, linewidth=2)
-        
-        # Right subplot: CDF
-        ax2.plot(bin_centers, cdf, label=mechanism.capitalize(), 
-                color=color, linewidth=2)
-    
-    # Configure left subplot (PDF)
-    ax1.set_xlabel('First Passage Time (minutes)', fontsize=12)
-    ax1.set_ylabel('Probability Density (1/min)', fontsize=12)
-    ax1.set_title('PDF', fontsize=13, fontweight='bold')
-    ax1.legend(loc='best', fontsize=11)
-    ax1.grid(True, alpha=0.3)
-    
-    # Add summary statistics as text on left subplot (lower left to avoid legend)
-    text_y_pos = 0.35
-    for mechanism in ['sizer', 'adder']:
-        ax1.text(0.02, text_y_pos, stats_text[mechanism], 
-                transform=ax1.transAxes, fontsize=9,
-                verticalalignment='top', horizontalalignment='left',
-                bbox=dict(boxstyle='round', facecolor=colors[mechanism], alpha=0.2))
-        text_y_pos -= 0.12
-    
-    # Configure right subplot (CDF)
-    ax2.set_xlabel('First Passage Time (minutes)', fontsize=12)
-    ax2.set_ylabel('Cumulative Probability', fontsize=12)
-    ax2.set_title('CDF', fontsize=13, fontweight='bold')
-    ax2.legend(loc='lower right', fontsize=11)
-    ax2.grid(True, alpha=0.3)
-    ax2.set_ylim([0, 1.02])
-    
-    # Overall title
-    fig.suptitle('FPT Distribution Comparison: Sizer vs Adder', 
-                fontsize=15, fontweight='bold', y=0.98)
-    
-    plt.tight_layout()
-    
-    # Save figure
-    output_path = os.path.join(base_dir, 'fpt_distribution_comparison.png')
-    plt.savefig(output_path, dpi=150, bbox_inches='tight')
-    plt.close()
-    
-    print(f"\n✓ Saved figure to: {output_path}")
-    print("="*70 + "\n")
 
+    if len(fpt_samples) < 2:
+        print("\n✗ Could not load FPT samples for both mechanisms. Skipping plot.")
+        return
+
+    # -------- FPT PDF/CDF --------
+    hist_data = {}
+    stats_text_fpt = {}
+    for mechanism in ["sizer", "adder"]:
+        x = fpt_samples[mechanism]
+        counts, _ = np.histogram(x, bins=bin_edges)
+        pdf = counts.astype(float) / (np.sum(counts) * bin_width)
+        cdf = np.cumsum(pdf * bin_width)
+        hist_data[mechanism] = (pdf, cdf)
+
+        mean_val = float(np.mean(x))
+        median_val = float(np.median(x))
+        std_val = float(np.std(x, ddof=1))
+        cv_val = std_val / mean_val if mean_val != 0 else 0.0
+        stats_text_fpt[mechanism] = (
+            f"{mechanism.capitalize()}: μ={mean_val:.1f}, med={median_val:.1f}, "
+            f"σ={std_val:.1f}, CV={cv_val:.2f}, N={x.size}"
+        )
+
+    # -------- xd stats --------
+    stats_text_xd = {}
+    for mechanism in ["sizer", "adder"]:
+        if mechanism not in xd_samples:
+            stats_text_xd[mechanism] = f"{mechanism.capitalize()}: (no xd data)"
+            continue
+        x = xd_samples[mechanism]
+        mean_val = float(np.mean(x))
+        median_val = float(np.median(x))
+        std_val = float(np.std(x, ddof=1))
+        cv_val = std_val / mean_val if mean_val != 0 else 0.0
+        stats_text_xd[mechanism] = (
+            f"{mechanism.capitalize()}: μ={mean_val:.3g}, med={median_val:.3g}, "
+            f"σ={std_val:.3g}, CV={cv_val:.2f}, N={x.size}"
+        )
+
+    # -------- param stats (note: adder plotted as 2*u0 and 2*sigma_u, but stats box matches plotted values) --------
+    stats_text_param = {mech: {} for mech in ["sizer", "adder"]}
+
+    def _get_plotted_param(mech: str, key: str):
+        """Return array for plotting, applying adder-specific scaling for u0 and sigma_u."""
+        vals = np.asarray(param_samples[mech][key], float)
+        vals = vals[np.isfinite(vals)]
+        if vals.size == 0:
+            return vals
+        if mech == "adder" and key in ("u0", "sigma_u"):
+            return 2.0 * vals
+        return vals
+
+    def _legend_name(mech: str, key: str):
+        """Legend label: mention scaling for adder on u0 and sigma_u."""
+        if mech == "adder" and key == "u0":
+            return "Adder (2·u0)"
+        if mech == "adder" and key == "sigma_u":
+            return "Adder (2·σu)"
+        return mech.capitalize()
+
+    def _axis_label(key: str):
+        """Axis label: reflect scaling in label for u0 and sigma_u panels."""
+        if key == "u0":
+            return "u0 (sizer) / 2·u0 (adder)"
+        if key == "sigma_u":
+            return "sigma_u (sizer) / 2·sigma_u (adder)"
+        return key
+
+    for mech in ["sizer", "adder"]:
+        for k in ["xb", "alpha", "u0", "mu_u", "sigma_u", "tau_u"]:
+            vals_plot = _get_plotted_param(mech, k)
+            if vals_plot.size == 0:
+                stats_text_param[mech][k] = f"{mech.capitalize()}: (no {k})"
+            else:
+                stats_text_param[mech][k] = (
+                    f"{_legend_name(mech, k)}: μ={np.mean(vals_plot):.3g}, med={np.median(vals_plot):.3g}, N={vals_plot.size}"
+                )
+
+    # -------- Plot 3x3 --------
+    fig, axes = plt.subplots(3, 3, figsize=(21, 15))
+    colors = {"sizer": "steelblue", "adder": "darkorange"}
+
+    ax_fpt_pdf = axes[0, 0]
+    ax_fpt_cdf = axes[0, 1]
+    ax_xd = axes[0, 2]
+    ax_xb = axes[1, 0]
+    ax_alpha = axes[1, 1]
+    ax_u0 = axes[1, 2]
+    ax_mu = axes[2, 0]
+    ax_sig = axes[2, 1]
+    ax_tau = axes[2, 2]
+
+    # ---- FPT PDF/CDF ----
+    for mechanism in ["sizer", "adder"]:
+        pdf, cdf = hist_data[mechanism]
+        color = colors[mechanism]
+        ax_fpt_pdf.plot(bin_centers, pdf, label=mechanism.capitalize(), color=color, linewidth=2)
+        ax_fpt_cdf.plot(bin_centers, cdf, label=mechanism.capitalize(), color=color, linewidth=2)
+
+    ax_fpt_pdf.set_xlabel("First Passage Time", fontsize=11)
+    ax_fpt_pdf.set_ylabel("Probability Density", fontsize=11)
+    ax_fpt_pdf.set_title("FPT PDF (sampled raw FPTs)", fontsize=12, fontweight="bold")
+    ax_fpt_pdf.grid(True, alpha=0.3)
+    ax_fpt_pdf.legend(loc="best", fontsize=9)
+
+    text_y_pos = 0.35
+    for mechanism in ["sizer", "adder"]:
+        ax_fpt_pdf.text(
+            0.02, text_y_pos, stats_text_fpt[mechanism],
+            transform=ax_fpt_pdf.transAxes, fontsize=8,
+            verticalalignment="top", horizontalalignment="left",
+            bbox=dict(boxstyle="round", facecolor=colors[mechanism], alpha=0.2)
+        )
+        text_y_pos -= 0.12
+
+    ax_fpt_cdf.set_xlabel("First Passage Time", fontsize=11)
+    ax_fpt_cdf.set_ylabel("Cumulative Probability", fontsize=11)
+    ax_fpt_cdf.set_title("FPT CDF (sampled raw FPTs)", fontsize=12, fontweight="bold")
+    ax_fpt_cdf.grid(True, alpha=0.3)
+    ax_fpt_cdf.set_ylim([0, 1.02])
+    ax_fpt_cdf.legend(loc="lower right", fontsize=9)
+
+    # ---- xd ----
+    for mechanism in ["sizer", "adder"]:
+        if mechanism not in xd_samples:
+            continue
+        x = _clip_for_display(xd_samples[mechanism], xd_clip_quantiles)
+        ax_xd.hist(
+            x, bins=xd_bins, density=True, alpha=0.45, color=colors[mechanism],
+            edgecolor="black", linewidth=0.5, label=mechanism.capitalize()
+        )
+
+    ax_xd.set_xlabel(r"$x_d = x_b \exp(\alpha T)$", fontsize=11)
+    ax_xd.set_ylabel("Density", fontsize=11)
+    ax_xd.set_title("xd distribution (from sampled T)", fontsize=12, fontweight="bold")
+    ax_xd.grid(True, alpha=0.3)
+    ax_xd.legend(loc="best", fontsize=9)
+    if xd_log_x:
+        ax_xd.set_xscale("log")
+
+    text_y_pos = 0.35
+    for mechanism in ["sizer", "adder"]:
+        ax_xd.text(
+            0.02, text_y_pos, stats_text_xd.get(mechanism, ""),
+            transform=ax_xd.transAxes, fontsize=8,
+            verticalalignment="top", horizontalalignment="left",
+            bbox=dict(boxstyle="round", facecolor=colors[mechanism], alpha=0.2)
+        )
+        text_y_pos -= 0.12
+
+    # ---- Parameter histogram helper (adder scaling applied for u0, sigma_u) ----
+    def _param_panel(ax, key, title, *, logx=False):
+        for mechanism in ["sizer", "adder"]:
+            vals = _get_plotted_param(mechanism, key)
+            if vals.size == 0:
+                continue
+            vals_plot = _clip_for_display(vals, param_clip_quantiles)
+            ax.hist(
+                vals_plot, bins=param_bins, density=True, alpha=0.45,
+                color=colors[mechanism], edgecolor="black", linewidth=0.5,
+                label=_legend_name(mechanism, key)
+            )
+        ax.set_title(title, fontsize=12, fontweight="bold")
+        ax.set_xlabel(_axis_label(key), fontsize=11)
+        ax.set_ylabel("Density", fontsize=11)
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc="best", fontsize=9)
+        if logx:
+            ax.set_xscale("log")
+
+        # annotate
+        text_y_pos = 0.35
+        for mechanism in ["sizer", "adder"]:
+            ax.text(
+                0.02, text_y_pos, stats_text_param[mechanism][key],
+                transform=ax.transAxes, fontsize=8,
+                verticalalignment="top", horizontalalignment="left",
+                bbox=dict(boxstyle="round", facecolor=colors[mechanism], alpha=0.2)
+            )
+            text_y_pos -= 0.12
+
+    _param_panel(ax_xb, "xb", r"$x_b$ distribution", logx=bool(param_log_x.get("xb", False)))
+    _param_panel(ax_alpha, "alpha", r"$\alpha$ distribution", logx=bool(param_log_x.get("alpha", False)))
+    _param_panel(ax_u0, "u0", r"$u_0$ distribution (Adder shown as $2u_0$)", logx=bool(param_log_x.get("u0", False)))
+    _param_panel(ax_mu, "mu_u", r"$\mu_u$ distribution", logx=bool(param_log_x.get("mu_u", False)))
+    _param_panel(ax_sig, "sigma_u", r"$\sigma_u$ distribution (Adder shown as $2\sigma_u$)", logx=bool(param_log_x.get("sigma_u", False)))
+    _param_panel(ax_tau, "tau_u", r"$\tau_u$ distribution", logx=bool(param_log_x.get("tau_u", False)))
+
+    fig.suptitle(
+        "Sizer vs Adder: FPT PDF/CDF + xd + parameter distributions (raw sampling)\n"
+        "Note: Adder plotted with 2·u0 and 2·σu",
+        fontsize=16, fontweight="bold", y=0.995
+    )
+    plt.tight_layout()
+
+    output_path = os.path.join(base_dir, out_name)
+    plt.savefig(output_path, dpi=150, bbox_inches="tight")
+    plt.close()
+
+    print(f"\n✓ Saved figure to: {output_path}")
+    print("=" * 70 + "\n")
+def export_gengamma_with_log_params(
+    mechanism: str,
+    dirs: dict,
+    *,
+    in_name: str = "all_samples_all_distributions.csv",
+    out_name: str = "gengamma_with_logparams.csv",
+) -> str:
+    """
+    Load the per-sample results CSV and export a new CSV with:
+      - core sample metadata columns
+      - *all* gengamma-related columns already present
+      - computed interpretable parameters (mu_log, sigma2_log, p)
+
+    Columns copied verbatim if present:
+      ['sample_idx','u0','xb','alpha','mu_u','sigma_u','tau_u','mechanismType']
+
+    Gengamma parameters are expected as:
+      gengamma_param_a, gengamma_param_c, gengamma_param_scale
+    (loc is optional; if present and != 0 a warning row entry is kept.)
+
+    Returns: path to written CSV.
+    """
+    # --- robust digamma/trigamma support (SciPy preferred; mpmath fallback)
+    try:
+        from scipy.special import digamma as _digamma, polygamma as _polygamma
+        def _psi(a):    return _digamma(a)
+        def _psi1(a):   return _polygamma(1, a)
+    except Exception:
+        try:
+            import mpmath as mp
+            def _psi(a):    return float(mp.digamma(a))
+            def _psi1(a):   return float(mp.dpsi(1, a))
+        except Exception as e:
+            raise RuntimeError("Need scipy.special or mpmath for digamma/trigamma") from e
+
+    # --- load the per-sample CSV
+    in_csv = os.path.join(dirs['mechanism'], in_name)
+    if not os.path.exists(in_csv):
+        raise FileNotFoundError(f"Missing input CSV: {in_csv}")
+    df = pd.read_csv(in_csv)
+
+    # --- core columns to preserve (if present)
+    core_cols = ["sample_idx", "u0", "xb", "alpha", "mu_u", "sigma_u", "tau_u", "mechanismType"]
+    present_core = [c for c in core_cols if c in df.columns]
+
+    # --- collect gengamma-related columns
+    gg_cols = [c for c in df.columns if c.startswith("gengamma_")]
+    # prefer standard SciPy parameter names; keep all others as pass-through
+    cand_a     = [c for c in gg_cols if c.lower() == "gengamma_param_a"]
+    cand_c     = [c for c in gg_cols if c.lower() == "gengamma_param_c"]
+    cand_scale = [c for c in gg_cols if c.lower() == "gengamma_param_scale"]
+    cand_loc   = [c for c in gg_cols if c.lower() == "gengamma_param_loc"]
+
+    if not (cand_a and cand_c and cand_scale):
+        # try to guess from any gengamma_param_* naming
+        # (fallback to first 3 param columns if exact names missing)
+        guess_params = [c for c in gg_cols if c.startswith("gengamma_param_")]
+        # keep stable order
+        guess_params = sorted(guess_params)
+        # try to map synonyms
+        amap = { "a": None, "c": None, "scale": None, "loc": None }
+        for g in guess_params:
+            low = g.lower()
+            if amap["a"] is None and ("_a" in low or "_shape" in low or low.endswith("_k")):
+                amap["a"] = g
+            elif amap["c"] is None and ("_c" in low or "_shape2" in low):
+                amap["c"] = g
+            elif amap["scale"] is None and ("_scale" in low):
+                amap["scale"] = g
+            elif amap["loc"] is None and ("_loc" in low):
+                amap["loc"] = g
+        # finalize
+        a_col = amap["a"]
+        c_col = amap["c"]
+        s_col = amap["scale"]
+        l_col = amap["loc"]
+    else:
+        a_col = cand_a[0]; c_col = cand_c[0]; s_col = cand_scale[0]
+        l_col = cand_loc[0] if cand_loc else None
+
+    missing = [name for name, col in [("a",a_col),("c",c_col),("scale",s_col)] if col is None or col not in df.columns]
+    if missing:
+        raise ValueError(f"Could not find gengamma parameter columns for {missing} in {in_csv}")
+
+    # --- compute (mu, sigma^2, p) for each row
+    a = pd.to_numeric(df[a_col], errors="coerce").to_numpy(float)
+    c = pd.to_numeric(df[c_col], errors="coerce").to_numpy(float)
+    s = pd.to_numeric(df[s_col], errors="coerce").to_numpy(float)
+    if l_col and l_col in df.columns:
+        loc = pd.to_numeric(df[l_col], errors="coerce").to_numpy(float)
+    else:
+        loc = np.zeros_like(a)
+
+    # we assume loc == 0; if not, we still compute using y=(x-loc)/s
+    # interpretable parameters on log scale:
+    # mu = log s + psi(a)/c ; sigma^2 = psi1(a)/c^2 ; p = 1/sqrt(c)   (loc=0)  [1](https://brilliant.org/wiki/digamma-function/)[2](https://coderspacket.com/posts/generalized-gamma-distribution-in-python/)
+    mu_log    = np.log(np.maximum(s, 1e-300)) + np.array([_psi(ai) for ai in a]) / c
+    sigma2_log= np.array([_psi1(ai) for ai in a]) / (c**2)
+    p_shape   = 1.0/np.sqrt(np.maximum(c, 1e-300))
+
+    # --- assemble export dataframe
+    keep_cols = list(dict.fromkeys(present_core + gg_cols))  # de-dup, keep order
+    out = df[keep_cols].copy()
+    out["gengamma_mu_log"]     = mu_log
+    out["gengamma_sigma2_log"] = sigma2_log
+    out["gengamma_p"]          = p_shape
+    if l_col and (out[l_col].abs() > 1e-12).any():
+        # keep an explicit note in case some fits had nonzero loc
+        out["gengamma_loc_warning_nonzero"] = (out[l_col].abs() > 1e-12).astype(int)
+
+    out_csv = os.path.join(dirs['mechanism'], out_name)
+    out.to_csv(out_csv, index=False)
+    print(f"✓ Saved gengamma + (mu,sigma^2,p) export to: {out_csv}")
+    return out_csv
+
+
+def validate_gengamma_transform(
+    mechanism: str,
+    dirs: dict,
+    *,
+    in_name: str = "gengamma_with_logparams.csv",
+    n_samples: int = 20000,
+    seed: int = 0,
+    # W1 acceptance (absolute and normalized by median):
+    w1_abs_tol: float = 5e-4,
+    w1_rel_tol: float = 5e-4,
+    out_report_name: str = "gengamma_transform_validation.txt",
+) -> str:
+    """
+    Validate the equivalence between SciPy's gengamma(a, c, loc=0, scale=s) parameterization
+    and the interpretable (mu, sigma^2, p) parameterization by Monte-Carlo Wasserstein-1 (W1)
+    distances per row of the input CSV produced by export_gengamma_with_log_params().
+
+    Procedure per row:
+      (1) Draw xA ~ gengamma(a, c, scale=s, loc=0) with n_samples iid variates.
+      (2) Convert (mu, sigma^2, p) -> (aB, cB, sB):
+            cB = 1/p^2
+            solve aB > 0 from psi1(aB) = sigma^2 * cB^2   (trigamma inversion; monotone 1D)
+            sB = exp( mu - psi(aB) / cB )
+          Then draw xB ~ gengamma(aB, cB, scale=sB, loc=0).
+      (3) Compute empirical 1D W1 distance between xA and xB.
+    Summarize W1 statistics across rows and report PASS rate under given tolerances.
+
+    Notes
+    -----
+    * SciPy's generalized gamma takes shape parameters in order (a, c) for all methods
+      including rvs/pdf (this function asserts that at runtime).  (SciPy docs)   [1]
+    * psi  := digamma  = d/dx logGamma(x)
+      psi1 := trigamma = d^2/dx^2 logGamma(x) = d(psi)/dx (NIST DLMF §5.15)   [2]
+
+    [1] https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.gengamma.html
+    [2] https://dlmf.nist.gov/5.15
+    """
+    # --- SciPy RNG + special
+    try:
+        from scipy.stats import gengamma as _gengamma
+        from scipy.special import digamma as _digamma, polygamma as _polygamma
+    except Exception as e:
+        raise RuntimeError(
+            "SciPy is required (scipy.stats.gengamma and scipy.special)."
+        ) from e
+
+    # shapes sanity check: SciPy gengamma must expose "a, c"
+    assert getattr(_gengamma, "shapes", "") == "a, c", \
+        f"Unexpected gengamma.shapes={_gengamma.shapes}; expected 'a, c' (SciPy)."
+
+    # aliases
+    def _psi(a):  # digamma
+        return _digamma(a)
+
+    def _psi1(a):  # trigamma
+        return _polygamma(1, a)
+
+    # simple 1D Wasserstein-1: mean absolute diff of sorted samples
+    def _w1(x, y):
+        x = np.sort(np.asarray(x, float))
+        y = np.sort(np.asarray(y, float))
+        n = min(len(x), len(y))
+        return float(np.mean(np.abs(x[:n] - y[:n])))
+
+    # invert trigamma: solve psi1(a) = target for a>0 using bisection (psi1 strictly decreasing)
+    def _solve_for_a(target, a_lo=1e-8, a_hi=1e8, tol=1e-12, max_iter=120):
+        if not (np.isfinite(target) and target > 0):
+            raise ValueError(f"Target for trigamma inversion must be positive; got {target}")
+        f_lo = _psi1(a_lo) - target  # -> +inf as a_lo->0+
+        f_hi = _psi1(a_hi) - target  # ~ 1/a_hi - target < 0 for large a_hi
+        # widen hi if needed until sign change
+        iters_guard = 0
+        while f_lo * f_hi > 0 and iters_guard < 60:
+            a_hi *= 2.0
+            f_hi = _psi1(a_hi) - target
+            iters_guard += 1
+        lo, hi, flo, fhi = a_lo, a_hi, f_lo, f_hi
+        for _ in range(max_iter):
+            mid = 0.5 * (lo + hi)
+            fm = _psi1(mid) - target
+            if abs(fm) < tol:
+                return float(mid)
+            if flo * fm > 0:
+                lo, flo = mid, fm
+            else:
+                hi, fhi = mid, fm
+        return float(0.5 * (lo + hi))
+
+    # --- load the export CSV
+    in_csv = os.path.join(dirs['mechanism'], in_name)
+    if not os.path.exists(in_csv):
+        raise FileNotFoundError(f"Missing input CSV: {in_csv}")
+    df = pd.read_csv(in_csv)
+
+    # tolerant accessor (case-insensitive)
+    def _get(col_name):
+        if col_name in df.columns:
+            return df[col_name]
+        low = col_name.lower()
+        for c in df.columns:
+            if c.lower() == low:
+                return df[c]
+        raise KeyError(col_name)
+
+    # required columns from exporter
+    a = pd.to_numeric(_get("gengamma_param_a"), errors="coerce").to_numpy(float)
+    c = pd.to_numeric(_get("gengamma_param_c"), errors="coerce").to_numpy(float)
+    s = pd.to_numeric(_get("gengamma_param_scale"), errors="coerce").to_numpy(float)
+    mu_log     = pd.to_numeric(_get("gengamma_mu_log"), errors="coerce").to_numpy(float)
+    sigma2_log = pd.to_numeric(_get("gengamma_sigma2_log"), errors="coerce").to_numpy(float)
+    p_shape    = pd.to_numeric(_get("gengamma_p"), errors="coerce").to_numpy(float)
+
+    # RNG
+    rng = np.random.default_rng(seed)
+
+    w1_list, w1_rel_list = [], []
+    n_rows = len(df)
+
+    for i in range(n_rows):
+        ai, ci, si = a[i], c[i], s[i]
+        mu_i, sig2_i, p_i = mu_log[i], sigma2_log[i], p_shape[i]
+
+        # basic validity
+        if not (np.isfinite(ai) and ai > 0 and np.isfinite(ci) and ci > 0 and np.isfinite(si) and si > 0):
+            continue
+        if not (np.isfinite(mu_i) and np.isfinite(sig2_i) and sig2_i > 0 and np.isfinite(p_i) and p_i > 0):
+            continue
+
+        # (A) direct from (a, c, s) -- CORRECT SHAPE ORDER: rvs(a, c, ...)
+        xA = _gengamma.rvs(ai, ci, scale=si, loc=0.0, size=n_samples, random_state=rng)
+
+        # (B) from (mu, sigma^2, p) => (aB, cB, sB)
+        cB = 1.0 / (p_i**2)
+        aB = _solve_for_a(sig2_i * (cB**2))
+        sB = np.exp(mu_i - _psi(aB) / cB)
+        xB = _gengamma.rvs(aB, cB, scale=sB, loc=0.0, size=n_samples, random_state=rng)
+
+        # empirical W1
+        w1 = _w1(xA, xB)
+        med = float(np.median(xA))
+        denom = med if med > 0 else (float(np.mean(xA)) + 1e-12)
+        w1_rel = w1 / denom
+
+        w1_list.append(w1)
+        w1_rel_list.append(w1_rel)
+
+    w1_arr = np.array(w1_list, float)
+    w1r_arr = np.array(w1_rel_list, float)
+    n_ok = int(np.sum((w1_arr <= w1_abs_tol) | (w1r_arr <= w1_rel_tol)))
+    frac_ok = n_ok / max(1, len(w1_arr))
+
+    # report
+    lines = []
+    lines.append(f"Validation of gengamma <-> (mu,sigma^2,p) ({mechanism})")
+    lines.append(f"Rows validated: {len(w1_arr)} / {n_rows}")
+    if len(w1_arr) > 0:
+        q = np.quantile
+        lines.append(f"W1 abs:   mean={w1_arr.mean():.3e}, median={np.median(w1_arr):.3e}, "
+                     f"q95={q(w1_arr,0.95):.3e}, max={w1_arr.max():.3e}")
+        lines.append(f"W1 rel:   mean={w1r_arr.mean():.3e}, median={np.median(w1r_arr):.3e}, "
+                     f"q95={q(w1r_arr,0.95):.3e}, max={w1r_arr.max():.3e}")
+        lines.append(f"PASS rows (W1 <= {w1_abs_tol:g} or W1_rel <= {w1_rel_tol:g}): "
+                     f"{n_ok}/{len(w1_arr)} ({100*frac_ok:.1f}%)")
+        if frac_ok >= 0.99:
+            lines.append("Conclusion: ✅ Transformation is consistent (empirical W1 near Monte‑Carlo error).")
+        elif frac_ok >= 0.95:
+            lines.append("Conclusion: ⚠️ Mostly consistent; a few rows exceed tolerance (increase n_samples or relax tolerances).")
+        else:
+            lines.append("Conclusion: ❌ Many rows exceed tolerance — re-check input columns or investigate outliers.")
+    else:
+        lines.append("No valid rows to validate.")
+
+    out_path = os.path.join(dirs['mechanism'], out_report_name)
+    with open(out_path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    # console summary
+    print("—"*72)
+    print("\n".join(lines))
+    print("—"*72)
+    print(f"✓ Saved validation report to: {out_path}")
+
+    return out_path
+
+def plot_gengamma_logparams_histograms(
+    mechanism: str,
+    dirs: dict,
+    *,
+    in_name: str = "gengamma_with_logparams.csv",
+    out_name: str = "gengamma_logparams_histograms.png",
+    bins: int = 40,
+    clip_quantiles: tuple = (0.01, 0.99),
+    density: bool = True,
+    ncols: int = 3,
+    figsize_per_row: tuple = (16, 3.6),
+    prefer_alt_names: bool = True,
+) -> str:
+    """
+    Load gengamma_with_logparams.csv and save a figure with histograms for:
+      u0, xb, alpha, mu_u, sigma_u, tau_u,
+      T, xd,
+      gengamma_mu_log, gengamma_sigma2_log, gengamma_p
+
+    Notes:
+      - If T/xd are missing (or named differently), we skip them with a warning.
+      - If prefer_alt_names=True, we also try a few common alternatives for T/xd:
+          T alternatives: ["T", "t", "time", "division_time"]
+          xd alternatives: ["xd", "x_d", "xdiv", "x_div", "xdivision"]
+
+    Returns:
+      Path to the saved figure.
+    """
+    import os
+    import math
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+
+    in_csv = os.path.join(dirs["mechanism"], in_name)
+    if not os.path.exists(in_csv):
+        raise FileNotFoundError(f"Missing input CSV: {in_csv}")
+
+    df = pd.read_csv(in_csv)
+
+    # Base columns you requested
+    requested = [
+        "u0", "xb", "alpha", "mu_u", "sigma_u", "tau_u",
+        "T", "xd",
+        "gengamma_mu_log", "gengamma_sigma2_log", "gengamma_p",
+    ]
+
+    # Optionally try alternative names for T and xd
+    if prefer_alt_names:
+        alt_T = ["T", "t", "time", "division_time"]
+        alt_xd = ["xd", "x_d", "xdiv", "x_div", "xdivision", "x_division"]
+
+        def pick_existing(candidates):
+            for c in candidates:
+                if c in df.columns:
+                    return c
+            # case-insensitive match
+            low_map = {c.lower(): c for c in df.columns}
+            for c in candidates:
+                if c.lower() in low_map:
+                    return low_map[c.lower()]
+            return None
+
+        T_col = pick_existing(alt_T)
+        xd_col = pick_existing(alt_xd)
+
+        # Replace "T"/"xd" placeholders with the actually-found column names (if any)
+        final_cols = []
+        for c in requested:
+            if c == "T":
+                if T_col is not None:
+                    final_cols.append(T_col)
+                else:
+                    final_cols.append("T")  # will be filtered out below
+            elif c == "xd":
+                if xd_col is not None:
+                    final_cols.append(xd_col)
+                else:
+                    final_cols.append("xd")  # will be filtered out below
+            else:
+                final_cols.append(c)
+        requested = final_cols
+
+    # Keep only columns that exist
+    missing = [c for c in requested if c not in df.columns]
+    if missing:
+        print(f"[WARN] Missing columns in {in_csv}: {missing}")
+
+    cols = [c for c in requested if c in df.columns]
+    if len(cols) == 0:
+        raise ValueError(f"No requested columns found in: {in_csv}")
+
+    # Figure grid sizing
+    n = len(cols)
+    nrows = int(math.ceil(n / ncols))
+    figsize = (figsize_per_row[0], figsize_per_row[1] * nrows)
+
+    fig, axes = plt.subplots(nrows, ncols, figsize=figsize)
+    # axes could be 1D if nrows==1
+    axes = np.array(axes).reshape(-1)
+
+    qlo, qhi = clip_quantiles if clip_quantiles is not None else (None, None)
+
+    for ax, col in zip(axes, cols):
+        vals = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
+        vals = vals[np.isfinite(vals)]
+
+        if vals.size == 0:
+            ax.text(0.5, 0.5, f"No finite data\n{col}", ha="center", va="center")
+            ax.set_axis_off()
+            continue
+
+        # Optional clipping (for visualization only)
+        vals_plot = vals
+        if qlo is not None and qhi is not None and 0.0 <= qlo < qhi <= 1.0:
+            lo = np.quantile(vals, qlo)
+            hi = np.quantile(vals, qhi)
+            if np.isfinite(lo) and np.isfinite(hi) and hi > lo:
+                vals_plot = vals[(vals >= lo) & (vals <= hi)]
+
+        ax.hist(
+            vals_plot,
+            bins=bins,
+            density=density,
+            color="lightgray",
+            edgecolor="black",
+            linewidth=0.8,
+        )
+
+        # Summary stats
+        med = float(np.median(vals))
+        mean = float(np.mean(vals))
+        ax.set_title(col, fontweight="bold")
+        ax.grid(alpha=0.25)
+        ax.text(
+            0.98, 0.98,
+            f"n={vals.size}\nmean={mean:.4g}\nmed={med:.4g}",
+            transform=ax.transAxes,
+            ha="right", va="top",
+            fontsize=9,
+            bbox=dict(boxstyle="round", facecolor="white", alpha=0.85, edgecolor="none"),
+        )
+        ax.set_xlabel(col)
+        ax.set_ylabel("Density" if density else "Count")
+
+    # Turn off unused axes
+    for ax in axes[len(cols):]:
+        ax.set_axis_off()
+
+    fig.suptitle(
+        f"{mechanism.upper()} — Histograms of θ, (T, xd) and gengamma log-params",
+        fontsize=14, fontweight="bold", y=0.995
+    )
+    plt.tight_layout()
+
+    out_path = os.path.join(dirs["mechanism"], out_name)
+    plt.savefig(out_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    print(f"✓ Saved histogram figure to: {out_path}")
+    return out_path
+
+def fit_sparse_affine_relations_lasso_1se(
+    mechanism: str,
+    dirs: dict,
+    *,
+    in_name: str = "gengamma_with_logparams.csv",
+    out_prefix: str = "sparse_affine_lasso_exclusive",
+    base_features: tuple = ("u0", "xb", "alpha", "mu_u", "sigma_u", "tau_u"),
+    targets: tuple = ("gengamma_mu_log", "gengamma_sigma2_log", "gengamma_p"),
+    k_folds: int = 5,
+    seed: int = 0,
+    eps: float = 1e-12,
+    n_alphas: int = 80,
+    alpha_ratio: float = 1e-4,
+    max_iter: int = 20000,
+    coef_tol: float = 1e-12,
+    plot_xlim: tuple = None,    # e.g. (1e-5, 1e0)
+    save_per_alpha_details: bool = True,
+) -> dict:
+    """
+    Pure Lasso + 1SE rule with an enforced exclusivity constraint:
+      For each base parameter in {u0, xb, alpha, mu_u, sigma_u, tau_u},
+      use either its raw version OR its log version, but not both.
+
+    For each target and each alpha:
+      - enumerate all 2^6 = 64 feature-sets (choose raw or log per base feature)
+      - run K-fold CV for each feature-set
+      - select the feature-set with minimal mean CV-MSE for this alpha
+      - record (best mean CV-MSE, SE, best feature-set)
+
+    Additionally, plots include BOTH:
+      - CV-MSE(alpha)  (left y-axis)
+      - CV-NRMSE(alpha)= mean(RMSE_fold)/std(y)  (right y-axis)
+
+    Then apply the 1SE rule over alpha using the *best-per-alpha* CV curve.
+    """
+    import os
+    import itertools
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+
+    try:
+        from sklearn.model_selection import KFold
+        from sklearn.preprocessing import StandardScaler
+        from sklearn.linear_model import Lasso
+        from sklearn.metrics import mean_squared_error, r2_score
+    except Exception as e:
+        raise RuntimeError(
+            "scikit-learn is required for this function. "
+            "Install it (e.g., pip install scikit-learn) and retry."
+        ) from e
+
+    in_csv = os.path.join(dirs["mechanism"], in_name)
+    if not os.path.exists(in_csv):
+        raise FileNotFoundError(f"Missing input CSV: {in_csv}")
+
+    df = pd.read_csv(in_csv)
+
+    # Validate required columns
+    req_cols = list(base_features) + list(targets)
+    missing = [c for c in req_cols if c not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required columns in {in_csv}: {missing}")
+
+    # Build raw matrix
+    X_raw = df.loc[:, base_features].apply(pd.to_numeric, errors="coerce")
+    X_raw_np = X_raw.to_numpy(dtype=float)
+
+    # Build log matrix safely
+    X_log_np = np.log(np.maximum(X_raw_np, eps))
+
+    raw_names = list(base_features)
+    log_names = [f"log_{c}" for c in base_features]
+
+    # Full 12-feature matrix (for convenience / coefficient expansion)
+    X_all_12 = np.concatenate([X_raw_np, X_log_np], axis=1)
+    feature_names_12 = raw_names + log_names  # length 12
+
+    def finite_rows(X):
+        return np.all(np.isfinite(X), axis=1)
+
+    out_dir = dirs["mechanism"]
+    os.makedirs(out_dir, exist_ok=True)
+
+    # Create 2^6 combinations: for each base feature pick raw (0) or log (1)
+    combos = list(itertools.product([0, 1], repeat=len(base_features)))  # 64 combos
+    combo_masks = []          # indices into 12-feature vector
+    combo_feature_names = []  # names of chosen 6 features
+    combo_desc = []           # human-readable description
+
+    for bits in combos:
+        idxs = []
+        names = []
+        for j, b in enumerate(bits):
+            if b == 0:
+                idxs.append(j)  # raw index
+                names.append(raw_names[j])
+            else:
+                idxs.append(j + len(base_features))  # log index
+                names.append(log_names[j])
+        combo_masks.append(np.array(idxs, dtype=int))
+        combo_feature_names.append(names)
+        combo_desc.append(", ".join(names))
+
+    # Storage for outputs (final models only)
+    coef_rows = []
+    summary_rows = []
+    equations_lines = []
+
+    results = {"mechanism": mechanism, "per_target": {}, "paths": {}}
+
+    # CV splitter
+    kf = KFold(n_splits=k_folds, shuffle=True, random_state=seed)
+
+    for tgt in targets:
+        y = pd.to_numeric(df[tgt], errors="coerce").to_numpy(dtype=float)
+
+        # mask invalid rows
+        mask = finite_rows(X_all_12) & np.isfinite(y)
+        X12 = X_all_12[mask]
+        yv = y[mask]
+
+        if X12.shape[0] < max(30, k_folds * 5):
+            print(f"[WARN] Too few valid rows for target={tgt}: n={X12.shape[0]}. Skipping.")
+            continue
+
+        n = X12.shape[0]
+
+        # std(y) for NRMSE normalization (use ddof=1)
+        y_std = float(np.std(yv, ddof=1))
+        if not np.isfinite(y_std) or y_std <= 0:
+            y_std = 1.0  # fallback to avoid division by zero
+
+        # Alpha grid: estimate alpha_max on standardized 12 features (grid selection only)
+        scaler0 = StandardScaler()
+        Xs0 = scaler0.fit_transform(X12)
+        yc = yv - np.mean(yv)
+        alpha_max = float(np.max(np.abs(Xs0.T @ yc)) / max(1, n))
+        if not np.isfinite(alpha_max) or alpha_max <= 0:
+            alpha_max = 1.0
+
+        alphas = alpha_max * np.logspace(0, np.log10(alpha_ratio), n_alphas)
+        alphas = np.sort(alphas)[::-1]  # descending: large -> small
+
+        # For each alpha: find best combo among 64 by CV MSE
+        best_mse_mean = np.full(len(alphas), np.nan, dtype=float)
+        best_mse_se   = np.full(len(alphas), np.nan, dtype=float)
+        best_combo_idx = np.full(len(alphas), -1, dtype=int)
+        best_fold_mse = [None] * len(alphas)
+
+        # Also track sparsity (#nonzero) for best combo at each alpha (fit on full data)
+        best_nnz = np.full(len(alphas), np.nan, dtype=float)
+
+        for ai, alpha in enumerate(alphas):
+            best_mean = np.inf
+            best_se = np.inf
+            best_ci = -1
+            best_fmse = None
+
+            # Enumerate all 64 combos
+            for ci, idxs6 in enumerate(combo_masks):
+                X6 = X12[:, idxs6]  # shape (n, 6)
+
+                fold_mse = np.zeros(k_folds, dtype=float)
+
+                # K-fold CV
+                for fi, (tr, va) in enumerate(kf.split(X6)):
+                    Xtr, Xva = X6[tr], X6[va]
+                    ytr, yva2 = yv[tr], yv[va]
+
+                    scaler = StandardScaler()
+                    Xtr_s = scaler.fit_transform(Xtr)
+                    Xva_s = scaler.transform(Xva)
+
+                    model = Lasso(alpha=float(alpha), fit_intercept=True, max_iter=max_iter)
+                    model.fit(Xtr_s, ytr)
+                    pred = model.predict(Xva_s)
+                    fold_mse[fi] = mean_squared_error(yva2, pred)
+
+                mean_mse = float(np.mean(fold_mse))
+                se_mse = float(np.std(fold_mse, ddof=1) / np.sqrt(k_folds)) if k_folds > 1 else 0.0
+
+                if mean_mse < best_mean:
+                    best_mean = mean_mse
+                    best_se = se_mse
+                    best_ci = ci
+                    best_fmse = fold_mse.copy()
+
+            best_mse_mean[ai] = best_mean
+            best_mse_se[ai] = best_se
+            best_combo_idx[ai] = best_ci
+            best_fold_mse[ai] = best_fmse
+
+            # compute nnz on full data using best combo (for sparsity curve)
+            idxs6 = combo_masks[best_ci]
+            X6 = X12[:, idxs6]
+            scaler_full = StandardScaler()
+            X6s = scaler_full.fit_transform(X6)
+
+            m = Lasso(alpha=float(alpha), fit_intercept=True, max_iter=max_iter)
+            m.fit(X6s, yv)
+
+            # unscale for nnz counting
+            scale = scaler_full.scale_.astype(float)
+            coef_unscaled_6 = m.coef_.astype(float) / scale
+            best_nnz[ai] = int(np.sum(np.abs(coef_unscaled_6) > coef_tol))
+
+        # ---- NEW: compute CV-NRMSE curve (+ SE) from fold-wise RMSE ----
+        best_nrmse_mean = np.full(len(alphas), np.nan, dtype=float)
+        best_nrmse_se   = np.full(len(alphas), np.nan, dtype=float)
+        for ai in range(len(alphas)):
+            fmse = best_fold_mse[ai]
+            if fmse is None:
+                continue
+            frmse = np.sqrt(np.maximum(fmse, 0.0))
+            best_nrmse_mean[ai] = float(np.mean(frmse) / y_std)
+            best_nrmse_se[ai] = float((np.std(frmse, ddof=1) / np.sqrt(k_folds)) / y_std) if k_folds > 1 else 0.0
+
+        # alpha_min (best predictive by CV-MSE)
+        idx_min = int(np.nanargmin(best_mse_mean))
+        mse_min = float(best_mse_mean[idx_min])
+        se_at_min = float(best_mse_se[idx_min]) if np.isfinite(best_mse_se[idx_min]) else 0.0
+
+        # 1SE rule threshold
+        thresh = mse_min + se_at_min
+
+        # Choose largest alpha with mean <= thresh (alphas descending => smallest index among ok)
+        ok = np.where(best_mse_mean <= thresh)[0]
+        idx_1se = int(np.min(ok)) if len(ok) else idx_min
+
+        alpha_min = float(alphas[idx_min])
+        alpha_1se = float(alphas[idx_1se])
+
+        # Final choice at alpha_1se
+        ci_1se = int(best_combo_idx[idx_1se])
+        idxs6_1se = combo_masks[ci_1se]
+        chosen_desc_1se = combo_desc[ci_1se]
+
+        # Fit final model on full data with the chosen 6 features
+        X6 = X12[:, idxs6_1se]
+        scaler_full = StandardScaler()
+        X6s = scaler_full.fit_transform(X6)
+
+        final = Lasso(alpha=alpha_1se, fit_intercept=True, max_iter=max_iter)
+        final.fit(X6s, yv)
+
+        coef_scaled_6 = final.coef_.astype(float)
+        intercept_scaled = float(final.intercept_)
+
+        scale = scaler_full.scale_.astype(float)
+        mean = scaler_full.mean_.astype(float)
+
+        # Unscale coefficients to original units of the chosen 6 features
+        coef_unscaled_6 = coef_scaled_6 / scale
+        intercept_unscaled = intercept_scaled - float(np.sum(coef_scaled_6 * mean / scale))
+
+        # Expand to 12-length coefficient vector with zeros for unused features
+        coef_unscaled_12 = np.zeros(12, dtype=float)
+        for j, idx12 in enumerate(idxs6_1se):
+            coef_unscaled_12[idx12] = coef_unscaled_6[j]
+
+        # Train metrics using the chosen 6 features (original units)
+        yhat = intercept_unscaled + X6 @ coef_unscaled_6
+        mse_train = float(mean_squared_error(yv, yhat))
+        r2_train = float(r2_score(yv, yhat))
+
+        # Sparsity at 1SE
+        nonzero_mask_12 = np.abs(coef_unscaled_12) > coef_tol
+        n_nonzero_1se = int(np.sum(nonzero_mask_12))
+
+        # Save coefficients (intercept + all 12 features)
+        coef_rows.append({"mechanism": mechanism, "target": tgt, "feature": "(intercept)", "coef": intercept_unscaled})
+        for name, c in zip(feature_names_12, coef_unscaled_12):
+            coef_rows.append({"mechanism": mechanism, "target": tgt, "feature": name, "coef": float(c)})
+
+        # Summary row (include choice description)
+        summary_rows.append({
+            "mechanism": mechanism,
+            "target": tgt,
+            "n_rows": int(n),
+            "y_std": y_std,
+            "n_features_total": 12,
+            "n_features_used": 6,
+            "alpha_min": alpha_min,
+            "alpha_1se": alpha_1se,
+            "cv_mse_min": mse_min,
+            "cv_mse_1se": float(best_mse_mean[idx_1se]),
+            "cv_se_at_min": se_at_min,
+            "cv_nrmse_min": float(best_nrmse_mean[idx_min]),
+            "cv_nrmse_1se": float(best_nrmse_mean[idx_1se]),
+            "n_nonzero_1se": n_nonzero_1se,
+            "train_mse_1se": mse_train,
+            "train_r2_1se": r2_train,
+            "choice_mask_1se": int(ci_1se),
+            "choice_features_1se": chosen_desc_1se,
+        })
+
+        # Equation (only nonzero terms, sorted by |coef|)
+        terms = [(feature_names_12[j], float(coef_unscaled_12[j])) for j in range(12) if nonzero_mask_12[j]]
+        terms = sorted(terms, key=lambda t: abs(t[1]), reverse=True)
+
+        eq = [f"{tgt} = {intercept_unscaled:.6g}"]
+        for name, c in terms:
+            sign = "+" if c >= 0 else "-"
+            eq.append(f"  {sign} {abs(c):.6g} * {name}")
+        if len(terms) == 0:
+            eq.append("  (all coefficients zero at this alpha_1se)")
+
+        equations_lines.append(f"[{mechanism.upper()}] target={tgt}")
+        equations_lines.append(f"Chosen feature-set (one of each raw/log): {chosen_desc_1se}")
+        equations_lines.extend(eq)
+        equations_lines.append("")
+
+        # --- Plot: CV MSE vs alpha (left axis) AND CV-NRMSE vs alpha (right axis) + NNZ vs alpha ---
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+
+        # MSE (left y-axis)
+        ax1.errorbar(alphas, best_mse_mean, yerr=best_mse_se, fmt="-o", ms=3, lw=1.5, capsize=2,
+                     label="CV-MSE (best over 2^6)")
+        ax1.axvline(alpha_min, color="tab:green", ls="--", lw=2, label=f"alpha_min={alpha_min:.2g}")
+        ax1.axvline(alpha_1se, color="tab:red", ls="--", lw=2, label=f"alpha_1se={alpha_1se:.2g}")
+        ax1.set_xscale("log")
+        ax1.set_xlabel("Lasso alpha (log scale)")
+        ax1.set_ylabel("CV-MSE")
+        ax1.set_title(f"{tgt}: CV-MSE and CV-NRMSE vs alpha (exclusive raw/log, 1SE)")
+        ax1.grid(alpha=0.3)
+        if plot_xlim is not None:
+            ax1.set_xlim(plot_xlim)
+
+        # NRMSE (right y-axis)
+        ax1b = ax1.twinx()
+        ax1b.errorbar(alphas, best_nrmse_mean, yerr=best_nrmse_se, fmt="--s", ms=3, lw=1.2, capsize=2,
+                      color="tab:purple", label="CV-NRMSE (RMSE/std(y))")
+        ax1b.set_ylabel("CV-NRMSE (unitless)")
+
+        # Combine legends from both axes
+        h1, l1 = ax1.get_legend_handles_labels()
+        h2, l2 = ax1b.get_legend_handles_labels()
+        ax1.legend(h1 + h2, l1 + l2, loc="best", fontsize=8)
+
+        # sparsity curve (best combo per alpha)
+        ax2.plot(alphas, best_nnz, "-o", ms=3, lw=1.5)
+        ax2.axvline(alpha_1se, color="tab:red", ls="--", lw=2)
+        ax2.set_xscale("log")
+        ax2.set_xlabel("Lasso alpha (log scale)")
+        ax2.set_ylabel("# nonzero coefficients")
+        ax2.set_title(f"{tgt}: sparsity vs alpha (best combo per alpha)")
+        ax2.grid(alpha=0.3)
+        if plot_xlim is not None:
+            ax2.set_xlim(plot_xlim)
+
+        fig.suptitle(
+            f"{mechanism.upper()} — Lasso + 1SE with raw/log exclusivity for {tgt}",
+            fontweight="bold", y=1.02
+        )
+        plt.tight_layout()
+
+        plot_path = os.path.join(out_dir, f"{out_prefix}_{tgt}_cv.png")
+        plt.savefig(plot_path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+
+        # Optional: per-alpha details CSV for this target
+        if save_per_alpha_details:
+            per_alpha_path = os.path.join(out_dir, f"{out_prefix}_{tgt}_per_alpha.csv")
+            det = pd.DataFrame({
+                "alpha": alphas,
+                "cv_mse_best": best_mse_mean,
+                "cv_se_best": best_mse_se,
+                "cv_nrmse_best": best_nrmse_mean,
+                "cv_nrmse_se_best": best_nrmse_se,
+                "nnz_best": best_nnz.astype(int),
+                "choice_mask": best_combo_idx.astype(int),
+                "choice_features": [combo_desc[int(ci)] for ci in best_combo_idx],
+            })
+            det.to_csv(per_alpha_path, index=False)
+
+        results["per_target"][tgt] = {
+            "alpha_min": alpha_min,
+            "alpha_1se": alpha_1se,
+            "cv_mse_min": mse_min,
+            "cv_mse_1se": float(best_mse_mean[idx_1se]),
+            "cv_nrmse_min": float(best_nrmse_mean[idx_min]),
+            "cv_nrmse_1se": float(best_nrmse_mean[idx_1se]),
+            "n_nonzero_1se": n_nonzero_1se,
+            "train_mse_1se": mse_train,
+            "train_r2_1se": r2_train,
+            "choice_mask_1se": int(ci_1se),
+            "choice_features_1se": chosen_desc_1se,
+            "plot_path": plot_path,
+        }
+
+    # Write outputs
+    coef_df = pd.DataFrame(coef_rows)
+    coef_csv = os.path.join(out_dir, f"{out_prefix}_coefficients.csv")
+    coef_df.to_csv(coef_csv, index=False)
+
+    summ_df = pd.DataFrame(summary_rows)
+    summ_csv = os.path.join(out_dir, f"{out_prefix}_summary.csv")
+    summ_df.to_csv(summ_csv, index=False)
+
+    eq_txt = os.path.join(out_dir, f"{out_prefix}_equations.txt")
+    with open(eq_txt, "w") as f:
+        f.write("\n".join(equations_lines) + "\n")
+
+    print(f"✓ Saved coefficients: {coef_csv}")
+    print(f"✓ Saved summary:      {summ_csv}")
+    print(f"✓ Saved equations:    {eq_txt}")
+
+    results["paths"]["coefficients_csv"] = coef_csv
+    results["paths"]["summary_csv"] = summ_csv
+    results["paths"]["equations_txt"] = eq_txt
+
+    return results
+def validate_sparse_affine_gengamma_w1(
+    mechanism: str,
+    dirs: dict,
+    *,
+    in_name: str = "gengamma_with_logparams.csv",
+    equations_name: str = "sparse_affine_lasso_exclusive_equations.txt",
+    pkl_name: str | None = None,          # default -> f"{mechanism}_trainData.pkl"
+    empirical_n: int = 100000,            # number of empirical FPT samples per row (from PKL)
+    n_samples: int = 20000,               # MC samples per distribution for (true vs predicted)
+    seed: int = 0,
+    w1_abs_tol: float = 5e-4,
+    w1_rel_tol: float = 5e-4,
+    eps: float = 1e-12,
+    max_rows: int | None = None,          # None => use all valid rows
+    row_sample_seed: int = 0,
+    out_plot_name: str = "sparse_affine_gengamma_w1_two_curves.png",
+    out_report_name: str = "sparse_affine_gengamma_w1_two_curves_report.txt",
+) -> dict:
+    """
+    Computes TWO Wasserstein-1 (W1) distances per CSV row:
+
+    (A) W1_true_pred:
+        W1 between gengamma distribution from TRUE parameters:
+            (gengamma_mu_log, gengamma_sigma2_log, gengamma_p)
+        and gengamma distribution from PREDICTED parameters computed from equations file.
+
+    (B) W1_emp_pred:
+        W1 between EMPIRICAL FPT sample distribution from PKL (FTPs_list[sample_idx])
+        and gengamma distribution from PREDICTED parameters computed from equations file.
+
+    The function overlays both W1 distributions in:
+      - Histogram (density)
+      - ECDF plot
+
+    Also writes a TXT report summarizing both W1 distributions.
+
+    Requirements:
+      - gengamma_with_logparams.csv has 'sample_idx' + base cols + true gengamma cols.
+      - equations file provides equations for gengamma_mu_log, gengamma_sigma2_log, gengamma_p
+      - PKL contains 'FTPs_list' indexed by sample_idx (as produced by your dataset cache).
+    """
+    import os
+    import re
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+
+    # optional progress bar
+    try:
+        from tqdm import tqdm
+        _tqdm = tqdm
+    except Exception:
+        def _tqdm(x, **kwargs): return x
+
+    # SciPy required (same pattern as your gengamma validation)
+    try:
+        from scipy.stats import gengamma as _gengamma
+        from scipy.special import digamma as _digamma, polygamma as _polygamma
+    except Exception as e:
+        raise RuntimeError("SciPy is required: scipy.stats.gengamma and scipy.special") from e
+
+    import pickle
+
+    # sanity check for SciPy gengamma shape order
+    if getattr(_gengamma, "shapes", "") != "a, c":
+        raise RuntimeError(f"Unexpected scipy.stats.gengamma.shapes={_gengamma.shapes} (expected 'a, c').")
+
+    def _psi(a):
+        return _digamma(a)
+
+    def _psi1(a):
+        return _polygamma(1, a)
+
+    # empirical 1D W1: mean absolute difference of sorted samples
+    def _w1(x, y):
+        x = np.sort(np.asarray(x, float))
+        y = np.sort(np.asarray(y, float))
+        n = min(len(x), len(y))
+        if n == 0:
+            return np.nan
+        return float(np.mean(np.abs(x[:n] - y[:n])))
+
+    # invert trigamma: solve psi1(a) = target for a>0 (psi1 strictly decreasing)
+    def _solve_for_a(target, a_lo=1e-10, a_hi=1e8, tol=1e-12, max_iter=120):
+        target = float(target)
+        if not (np.isfinite(target) and target > 0):
+            raise ValueError(f"Target for trigamma inversion must be positive; got {target}")
+
+        f_lo = float(_psi1(a_lo) - target)
+        f_hi = float(_psi1(a_hi) - target)
+
+        guard = 0
+        while f_lo * f_hi > 0 and guard < 60:
+            a_hi *= 2.0
+            f_hi = float(_psi1(a_hi) - target)
+            guard += 1
+
+        lo, hi = a_lo, a_hi
+        flo = f_lo
+        for _ in range(max_iter):
+            mid = 0.5 * (lo + hi)
+            fm = float(_psi1(mid) - target)
+            if abs(fm) < tol:
+                return float(mid)
+            if flo * fm > 0:
+                lo, flo = mid, fm
+            else:
+                hi = mid
+        return float(0.5 * (lo + hi))
+
+    # convert (mu_log, sigma2_log, p) -> SciPy gengamma(a, c, scale)
+    def _msc_to_acs(mu_log, sigma2_log, p):
+        mu_log = float(mu_log)
+        sigma2_log = float(sigma2_log)
+        p = float(p)
+        if not (np.isfinite(mu_log) and np.isfinite(sigma2_log) and sigma2_log > 0 and np.isfinite(p) and p > 0):
+            raise ValueError("Invalid (mu_log, sigma2_log, p). Need sigma2_log>0 and p>0.")
+        c = 1.0 / (p * p)
+        a = _solve_for_a(sigma2_log * (c * c))
+        scale = float(np.exp(mu_log - _psi(a) / c))
+        if not (np.isfinite(scale) and scale > 0):
+            raise ValueError("Computed scale invalid.")
+        return float(a), float(c), float(scale)
+
+    # parse equations file into target -> (intercept, {feature:coef})
+    def _parse_equations(txt_path, mechanism_lower: str):
+        with open(txt_path, "r") as f:
+            lines = [ln.rstrip("\n") for ln in f]
+
+        eqs = {}
+        current_mech = None
+        current_target = None
+
+        def norm(s): return s.replace("−", "-").strip()
+
+        mech_pat = re.compile(r"^\[(.*?)\]\s*target\s*=\s*([A-Za-z0-9_]+)\s*$", re.IGNORECASE)
+        intercept_pat = re.compile(r"^([A-Za-z0-9_]+)\s*=\s*([+-]?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)\s*$")
+        term_pat = re.compile(r"^([+-])\s*([0-9]*\.?[0-9]+(?:[eE][+-]?\d+)?)\s*\*\s*([A-Za-z0-9_]+)\s*$")
+
+        for raw in lines:
+            s = norm(raw)
+            if not s:
+                continue
+
+            m = mech_pat.match(s)
+            if m:
+                current_mech = m.group(1).strip().lower()
+                current_target = m.group(2).strip()
+                continue
+
+            if s.lower().startswith("chosen feature-set"):
+                continue
+
+            m2 = intercept_pat.match(s)
+            if m2:
+                t = m2.group(1)
+                b0 = float(m2.group(2))
+                if current_mech is not None and current_mech != mechanism_lower:
+                    current_target = None
+                    continue
+                current_target = t
+                eqs[current_target] = {"intercept": b0, "coefs": {}}
+                continue
+
+            m3 = term_pat.match(s)
+            if m3 and current_target in eqs:
+                sign = 1.0 if m3.group(1) == "+" else -1.0
+                mag = float(m3.group(2))
+                feat = m3.group(3)
+                eqs[current_target]["coefs"][feat] = eqs[current_target]["coefs"].get(feat, 0.0) + sign * mag
+
+        out = {}
+        for t, d in eqs.items():
+            out[t] = (float(d["intercept"]), {k: float(v) for k, v in d["coefs"].items()})
+        return out
+
+    mechanism_lower = str(mechanism).lower()
+
+    in_csv = os.path.join(dirs["mechanism"], in_name)
+    eq_path = os.path.join(dirs["mechanism"], equations_name)
+
+    if pkl_name is None:
+        pkl_name = f"{mechanism_lower}_trainData.pkl"
+    pkl_path = pkl_name if os.path.isabs(pkl_name) else os.path.join(os.getcwd(), pkl_name)
+
+    if not os.path.exists(in_csv):
+        raise FileNotFoundError(f"Missing input CSV: {in_csv}")
+    if not os.path.exists(eq_path):
+        raise FileNotFoundError(f"Missing equations file: {eq_path}")
+    if not os.path.exists(pkl_path):
+        raise FileNotFoundError(f"Missing PKL file: {pkl_path}")
+
+    df = pd.read_csv(in_csv)
+
+    # required columns
+    base_cols = ["u0", "xb", "alpha", "mu_u", "sigma_u", "tau_u"]
+    true_cols = ["gengamma_mu_log", "gengamma_sigma2_log", "gengamma_p"]
+
+    if "sample_idx" not in df.columns:
+        raise ValueError(f"'sample_idx' column is required in {in_csv} to map rows to PKL samples.")
+
+    missing = [c for c in base_cols + true_cols if c not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required columns in {in_csv}: {missing}")
+
+    eqs = _parse_equations(eq_path, mechanism_lower)
+    if not set(true_cols).issubset(set(eqs.keys())):
+        raise ValueError(
+            f"Equations file does not contain all targets {true_cols}. Found: {sorted(eqs.keys())}"
+        )
+
+    # load PKL and access FTPs_list
+    with open(pkl_path, "rb") as f:
+        pkl_data = pickle.load(f)
+    FTPs_list = pkl_data.get("FTPs_list", None)
+    if FTPs_list is None:
+        raise ValueError(f"PKL {pkl_path} does not contain 'FTPs_list'.")
+
+    # feature arrays (raw + log)
+    Xraw = df[base_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    Xlog = np.log(np.maximum(Xraw, eps))
+    feat_map = {
+        "u0": Xraw[:, 0], "xb": Xraw[:, 1], "alpha": Xraw[:, 2],
+        "mu_u": Xraw[:, 3], "sigma_u": Xraw[:, 4], "tau_u": Xraw[:, 5],
+        "log_u0": Xlog[:, 0], "log_xb": Xlog[:, 1], "log_alpha": Xlog[:, 2],
+        "log_mu_u": Xlog[:, 3], "log_sigma_u": Xlog[:, 4], "log_tau_u": Xlog[:, 5],
+    }
+
+    y_true = {c: pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float) for c in true_cols}
+    sample_idx_arr = pd.to_numeric(df["sample_idx"], errors="coerce").to_numpy(dtype=float)
+
+    # valid rows: finite features + finite targets + finite sample_idx
+    valid = np.all(np.isfinite(Xraw), axis=1)
+    for c in true_cols:
+        valid &= np.isfinite(y_true[c])
+    valid &= np.isfinite(sample_idx_arr)
+
+    idx = np.where(valid)[0]
+    if idx.size == 0:
+        raise ValueError("No valid rows after filtering finite values.")
+
+    # optional subsample of rows
+    if max_rows is not None and idx.size > max_rows:
+        rng_rows = np.random.default_rng(row_sample_seed)
+        idx = rng_rows.choice(idx, size=max_rows, replace=False)
+
+    rng = np.random.default_rng(seed)
+
+    # arrays for the two W1 curves
+    w1_true_pred = []
+    w1_emp_pred = []
+    w1_true_pred_rel = []
+    w1_emp_pred_rel = []
+    bad_rows = 0
+
+    for i in _tqdm(idx, desc=f"W1 rows ({mechanism_lower})"):
+        try:
+            # predict targets from equations
+            pred = {}
+            for t in true_cols:
+                b0, coefs = eqs[t]
+                val = b0
+                for feat, coef in coefs.items():
+                    if feat not in feat_map:
+                        raise KeyError(f"Unknown feature '{feat}' in equation for {t}.")
+                    val += coef * float(feat_map[feat][i])
+                pred[t] = float(val)
+
+            # true and predicted params
+            muA, s2A, pA = float(y_true["gengamma_mu_log"][i]), float(y_true["gengamma_sigma2_log"][i]), float(y_true["gengamma_p"][i])
+            muB, s2B, pB = float(pred["gengamma_mu_log"]), float(pred["gengamma_sigma2_log"]), float(pred["gengamma_p"])
+
+            # ensure predicted sigma2 and p are valid
+            if not (np.isfinite(s2B) and s2B > 0 and np.isfinite(pB) and pB > 0):
+                bad_rows += 1
+                continue
+
+            # --- (A) true vs predicted gengamma ---
+            aA, cA, scA = _msc_to_acs(muA, s2A, pA)
+            aB, cB, scB = _msc_to_acs(muB, s2B, pB)
+
+            xA = _gengamma.rvs(aA, cA, scale=scA, loc=0.0, size=n_samples, random_state=rng)
+            xB = _gengamma.rvs(aB, cB, scale=scB, loc=0.0, size=n_samples, random_state=rng)
+
+            w1A = _w1(xA, xB)
+            medA = float(np.median(xA))
+            denomA = medA if medA > 0 else (float(np.mean(xA)) + 1e-12)
+            w1A_rel = w1A / denomA
+
+            # --- (B) empirical FPT (from PKL) vs predicted gengamma ---
+            si = int(sample_idx_arr[i])
+            if si < 0 or si >= len(FTPs_list):
+                bad_rows += 1
+                continue
+
+            emp = FTPs_list[si]
+            # convert torch tensor / numpy / list to numpy array
+            if hasattr(emp, "detach"): emp = emp.detach()
+            if hasattr(emp, "cpu"): emp = emp.cpu()
+            if hasattr(emp, "numpy"): emp = emp.numpy()
+            emp = np.asarray(emp, dtype=float).reshape(-1)
+            emp = emp[np.isfinite(emp) & (emp > 0)]
+            if emp.size == 0:
+                bad_rows += 1
+                continue
+
+            # take empirical_n samples (with replacement if needed)
+            m = min(empirical_n, emp.size)
+            if emp.size >= empirical_n:
+                emp_samp = rng.choice(emp, size=empirical_n, replace=False)
+                m = empirical_n
+            else:
+                emp_samp = rng.choice(emp, size=empirical_n, replace=True)
+                m = empirical_n
+
+            # sample predicted gengamma with same size for fair W1
+            xB2 = _gengamma.rvs(aB, cB, scale=scB, loc=0.0, size=m, random_state=rng)
+
+            w1B = _w1(emp_samp, xB2)
+            medE = float(np.median(emp_samp))
+            denomE = medE if medE > 0 else (float(np.mean(emp_samp)) + 1e-12)
+            w1B_rel = w1B / denomE
+
+            # store
+            w1_true_pred.append(w1A)
+            w1_true_pred_rel.append(w1A_rel)
+            w1_emp_pred.append(w1B)
+            w1_emp_pred_rel.append(w1B_rel)
+
+        except Exception:
+            bad_rows += 1
+            continue
+
+    w1A = np.asarray(w1_true_pred, dtype=float)
+    w1B = np.asarray(w1_emp_pred, dtype=float)
+    w1Ar = np.asarray(w1_true_pred_rel, dtype=float)
+    w1Br = np.asarray(w1_emp_pred_rel, dtype=float)
+
+    def _q(arr, p):
+        return float(np.quantile(arr, p)) if arr.size else float("nan")
+
+    # pass masks
+    passA = (w1A <= w1_abs_tol) | (w1Ar <= w1_rel_tol)
+    passB = (w1B <= w1_abs_tol) | (w1Br <= w1_rel_tol)
+
+    n_ok_A = int(np.sum(passA)) if w1A.size else 0
+    n_ok_B = int(np.sum(passB)) if w1B.size else 0
+    frac_ok_A = float(n_ok_A / w1A.size) if w1A.size else 0.0
+    frac_ok_B = float(n_ok_B / w1B.size) if w1B.size else 0.0
+
+    # ---- Plot: overlay histogram + overlay ECDF ----
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+
+    if w1A.size:
+        bins = "auto"
+        ax1.hist(w1A, bins=bins, density=True, alpha=0.45, color="tab:blue",
+                 edgecolor="black", linewidth=0.5, label="W1: true gengamma vs predicted gengamma")
+    if w1B.size:
+        ax1.hist(w1B, bins="auto", density=True, alpha=0.45, color="tab:orange",
+                 edgecolor="black", linewidth=0.5, label=f"W1: empirical FPT (n={empirical_n}) vs predicted gengamma")
+
+    ax1.set_xlabel("Wasserstein-1 distance (W1)")
+    ax1.set_ylabel("Density")
+    ax1.set_title("W1 distributions (overlay)")
+    ax1.grid(alpha=0.3)
+    ax1.legend(loc="best", fontsize=9)
+
+    # ECDFs
+    if w1A.size:
+        xs = np.sort(w1A)
+        ys = np.arange(1, xs.size + 1) / xs.size
+        ax2.plot(xs, ys, color="tab:blue", lw=2, label="ECDF: true vs predicted")
+    if w1B.size:
+        xs = np.sort(w1B)
+        ys = np.arange(1, xs.size + 1) / xs.size
+        ax2.plot(xs, ys, color="tab:orange", lw=2, label="ECDF: empirical vs predicted")
+
+    ax2.set_xlabel("Wasserstein-1 distance (W1)")
+    ax2.set_ylabel("Cumulative probability")
+    ax2.set_title("W1 ECDFs (two curves)")
+    ax2.grid(alpha=0.3)
+    ax2.set_ylim([0, 1.02])
+    ax2.legend(loc="best", fontsize=9)
+
+    fig.suptitle(
+        f"{mechanism.upper()} — W1: (true vs predicted) and (empirical vs predicted)",
+        fontweight="bold", y=1.03
+    )
+    plt.tight_layout()
+
+    out_plot = os.path.join(dirs["mechanism"], out_plot_name)
+    plt.savefig(out_plot, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    # ---- Report ----
+    lines = []
+    lines.append(f"W1 validation (two curves) — {mechanism.upper()}")
+    lines.append(f"CSV: {os.path.join(dirs['mechanism'], in_name)}")
+    lines.append(f"Equations: {os.path.join(dirs['mechanism'], equations_name)}")
+    lines.append(f"PKL: {pkl_path} (using FTPs_list[sample_idx])")
+    lines.append(f"Rows requested: {len(idx)}")
+    lines.append(f"Rows with valid W1 (true vs pred): {w1A.size}")
+    lines.append(f"Rows with valid W1 (empirical vs pred): {w1B.size}")
+    lines.append(f"Rows skipped/errors: {bad_rows}")
+    lines.append(f"n_samples for gengamma-vs-gengamma: {n_samples}")
+    lines.append(f"empirical_n (FPT samples per row): {empirical_n}")
+    lines.append("")
+
+    if w1A.size:
+        lines.append("[A] W1 true gengamma vs predicted gengamma")
+        lines.append(f"W1 abs: mean={w1A.mean():.3e}, median={np.median(w1A):.3e}, q95={_q(w1A,0.95):.3e}, max={w1A.max():.3e}")
+        lines.append(f"W1 rel: mean={w1Ar.mean():.3e}, median={np.median(w1Ar):.3e}, q95={_q(w1Ar,0.95):.3e}, max={w1Ar.max():.3e}")
+        lines.append(f"PASS (W1 <= {w1_abs_tol:g} OR W1_rel <= {w1_rel_tol:g}): {n_ok_A}/{w1A.size} ({100*frac_ok_A:.1f}%)")
+        lines.append("")
+    else:
+        lines.append("[A] No valid rows for true vs predicted.")
+        lines.append("")
+
+    if w1B.size:
+        lines.append("[B] W1 empirical FPT vs predicted gengamma")
+        lines.append(f"W1 abs: mean={w1B.mean():.3e}, median={np.median(w1B):.3e}, q95={_q(w1B,0.95):.3e}, max={w1B.max():.3e}")
+        lines.append(f"W1 rel: mean={w1Br.mean():.3e}, median={np.median(w1Br):.3e}, q95={_q(w1Br,0.95):.3e}, max={w1Br.max():.3e}")
+        lines.append(f"PASS (W1 <= {w1_abs_tol:g} OR W1_rel <= {w1_rel_tol:g}): {n_ok_B}/{w1B.size} ({100*frac_ok_B:.1f}%)")
+    else:
+        lines.append("[B] No valid rows for empirical vs predicted.")
+
+    out_report = os.path.join(dirs["mechanism"], out_report_name)
+    with open(out_report, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    print(f"✓ Saved W1 plot:   {out_plot}")
+    print(f"✓ Saved W1 report: {out_report}")
+
+    return {
+        "mechanism": mechanism,
+        "n_rows_requested": int(len(idx)),
+        "n_rows_valid_true_pred": int(w1A.size),
+        "n_rows_valid_emp_pred": int(w1B.size),
+        "n_rows_skipped": int(bad_rows),
+        "n_samples_true_pred": int(n_samples),
+        "empirical_n": int(empirical_n),
+        "w1_true_pred_mean": float(w1A.mean()) if w1A.size else np.nan,
+        "w1_true_pred_median": float(np.median(w1A)) if w1A.size else np.nan,
+        "w1_emp_pred_mean": float(w1B.mean()) if w1B.size else np.nan,
+        "w1_emp_pred_median": float(np.median(w1B)) if w1B.size else np.nan,
+        "pass_frac_true_pred": float(frac_ok_A),
+        "pass_frac_emp_pred": float(frac_ok_B),
+        "plot_path": out_plot,
+        "report_path": out_report,
+    }
+
+def train_mlp_and_plot_gengamma_w1(
+    mechanism: str,
+    dirs: dict,
+    *,
+    in_name: str = "gengamma_with_logparams.csv",
+    pkl_name: str = None,                      # default: f"{mechanism}_trainData.pkl"
+    # --- Training setup
+    val_frac: float = 0.2,
+    seed: int = 0,
+    batch_size: int = 128,
+    max_epochs: int = 500,
+    patience: int = 30,
+    lr: float = 1e-3,
+    weight_decay: float = 1e-5,
+    hidden_sizes: tuple = (64, 64),
+    dropout: float = 0.0,
+    # --- W1 evaluation setup (on validation split by default)
+    eval_split: str = "val",                   # "val" or "all"
+    n_samples_mc: int = 20000,                 # MC size for gengamma-vs-gengamma W1 (curve A)
+    empirical_n: int = 100000,                 # empirical sample size from PKL for W1 (curve B)
+    w1_abs_tol: float = 5e-4,
+    w1_rel_tol: float = 5e-4,
+    # --- Numerical safety
+    eps: float = 1e-12,
+    # --- Outputs
+    model_out_name: str = "mlp_gengamma_predictor.pt",
+    scalers_out_name: str = "mlp_gengamma_scalers.npz",
+    loss_plot_name: str = "mlp_training_curves.png",
+    w1_plot_name: str = "mlp_gengamma_w1_two_curves.png",
+    w1_report_name: str = "mlp_gengamma_w1_two_curves_report.txt",
+) -> dict:
+    """
+    Train a small MLP (PyTorch) to predict generalized-gamma interpretable parameters and
+    save a W1 two-curve figure similar to sparse_affine_gengamma_w1_two_curves.png.
+
+    Targets:
+      y1 = gengamma_mu_log
+      y2 = log(gengamma_sigma2_log)   (so sigma2_log_hat = exp(y2_hat) > 0)
+      y3 = log(gengamma_p)            (so p_hat = exp(y3_hat) > 0)
+
+    Inputs:
+      X = [u0, xb, alpha, mu_u, sigma_u, tau_u, log_u0, log_xb, log_alpha, log_mu_u, log_sigma_u, log_tau_u]
+
+    W1 curves on chosen split:
+      (A) W1 between true gengamma (from CSV true params) and predicted gengamma (from NN).
+      (B) W1 between empirical FPT samples from PKL FTPs_list[sample_idx] and predicted gengamma (from NN).
+
+    Returns dict with saved paths and summary stats.
+    """
+    import os
+    import pickle
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+
+    # sklearn for scalers/split
+    try:
+        from sklearn.model_selection import train_test_split
+        from sklearn.preprocessing import StandardScaler
+    except Exception as e:
+        raise RuntimeError("scikit-learn is required for this function (StandardScaler, train_test_split).") from e
+
+    # torch for MLP
+    try:
+        import torch
+        import torch.nn as nn
+        from torch.utils.data import TensorDataset, DataLoader
+    except Exception as e:
+        raise RuntimeError("PyTorch is required for this function (torch).") from e
+
+    # SciPy for gengamma + special functions
+    try:
+        from scipy.stats import gengamma as _gengamma
+        from scipy.special import digamma as _digamma, polygamma as _polygamma
+    except Exception as e:
+        raise RuntimeError("SciPy is required for W1 evaluation: scipy.stats.gengamma and scipy.special.") from e
+
+    # optional progress bar
+    try:
+        from tqdm import tqdm
+        _tqdm = tqdm
+    except Exception:
+        def _tqdm(x, **kwargs): return x
+
+    mechanism_lower = str(mechanism).lower()
+    out_dir = dirs["mechanism"]
+    os.makedirs(out_dir, exist_ok=True)
+
+    in_csv = os.path.join(out_dir, in_name)
+    if not os.path.exists(in_csv):
+        raise FileNotFoundError(f"Missing input CSV: {in_csv}")
+
+    if pkl_name is None:
+        pkl_name = f"{mechanism_lower}_trainData.pkl"
+    pkl_path = pkl_name if os.path.isabs(pkl_name) else os.path.join(os.getcwd(), pkl_name)
+    if not os.path.exists(pkl_path):
+        raise FileNotFoundError(f"Missing PKL file: {pkl_path}")
+
+    # ------------------------ Load data ------------------------
+    df = pd.read_csv(in_csv)
+
+    base_cols = ["u0", "xb", "alpha", "mu_u", "sigma_u", "tau_u"]
+    #true_cols = ["gengamma_mu_log", "gengamma_sigma2_log", "gengamma_p"]
+    
+    true_cols = ["gengamma_param_a", "gengamma_param_c", "gengamma_param_scale"]
+
+
+    if "sample_idx" not in df.columns:
+        raise ValueError(f"'sample_idx' column is required in {in_csv}.")
+
+    missing = [c for c in base_cols + true_cols if c not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required columns in {in_csv}: {missing}")
+
+    # raw + log features
+    Xraw = df[base_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    Xlog = np.log(np.maximum(Xraw, eps))
+    X = np.concatenate([Xraw, Xlog], axis=1)  # (N, 12)
+
+    # targets: mu_log, log(sigma2_log), log(p)
+    mu_log = pd.to_numeric(df["gengamma_mu_log"], errors="coerce").to_numpy(dtype=float)
+    sig2 = pd.to_numeric(df["gengamma_sigma2_log"], errors="coerce").to_numpy(dtype=float)
+    pval = pd.to_numeric(df["gengamma_p"], errors="coerce").to_numpy(dtype=float)
+    sample_idx = pd.to_numeric(df["sample_idx"], errors="coerce").to_numpy(dtype=float)
+
+    # validity mask
+    valid = np.all(np.isfinite(X), axis=1) & np.isfinite(mu_log) & np.isfinite(sig2) & np.isfinite(pval) & np.isfinite(sample_idx)
+    valid &= (sig2 > 0) & (pval > 0)
+
+    X = X[valid]
+    mu_log = mu_log[valid]
+    sig2 = sig2[valid]
+    pval = pval[valid]
+    sample_idx = sample_idx[valid].astype(int)
+
+    if X.shape[0] < 50:
+        raise ValueError(f"Too few valid rows after filtering: n={X.shape[0]}")
+
+    # build Y in transformed space
+    #y1 = mu_log
+    #y2 = np.log(np.maximum(sig2, eps))
+    #y3 = np.log(np.maximum(pval, eps))
+    #Y = np.stack([y1, y2, y3], axis=1)  # (N, 3)
+    a_true = pd.to_numeric(df["gengamma_param_a"], errors="coerce").to_numpy(dtype=float)
+    c_true = pd.to_numeric(df["gengamma_param_c"], errors="coerce").to_numpy(dtype=float)
+    s_true = pd.to_numeric(df["gengamma_param_scale"], errors="coerce").to_numpy(dtype=float)
+    
+    valid = np.all(np.isfinite(X), axis=1) & np.isfinite(a_true) & np.isfinite(c_true) & np.isfinite(s_true) & np.isfinite(sample_idx)
+    valid &= (a_true > 0) & (c_true > 0) & (s_true > 0)
+    
+    X = X[valid]
+    a_true = a_true[valid]
+    c_true = c_true[valid]
+    s_true = s_true[valid]
+    sample_idx = sample_idx[valid].astype(int)
+    
+    # Targets in log-space to enforce positivity
+    y1 = np.log(a_true)
+    y2 = np.log(c_true)
+    y3 = np.log(s_true)
+    
+    Y = np.stack([y1, y2, y3], axis=1)
+
+    # ------------------------ Train/Val split ------------------------
+    idx_all = np.arange(X.shape[0])
+    idx_tr, idx_va = train_test_split(idx_all, test_size=val_frac, random_state=seed, shuffle=True)
+
+    # scalers
+    x_scaler = StandardScaler()
+    y_scaler = StandardScaler()
+    Xtr = x_scaler.fit_transform(X[idx_tr])
+    Xva = x_scaler.transform(X[idx_va])
+    Ytr = y_scaler.fit_transform(Y[idx_tr])
+    Yva = y_scaler.transform(Y[idx_va])
+
+    # torch tensors
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    Xtr_t = torch.tensor(Xtr, dtype=torch.float32)
+    Ytr_t = torch.tensor(Ytr, dtype=torch.float32)
+    Xva_t = torch.tensor(Xva, dtype=torch.float32)
+    Yva_t = torch.tensor(Yva, dtype=torch.float32)
+
+    train_loader = DataLoader(TensorDataset(Xtr_t, Ytr_t), batch_size=batch_size, shuffle=True, drop_last=False)
+    val_loader = DataLoader(TensorDataset(Xva_t, Yva_t), batch_size=batch_size, shuffle=False, drop_last=False)
+
+    # ------------------------ Model ------------------------
+    class MLP(nn.Module):
+        def __init__(self, in_dim=12, hidden=(64, 64), dropout=0.0, out_dim=3):
+            super().__init__()
+            layers = []
+            d = in_dim
+            for h in hidden:
+                layers.append(nn.Linear(d, h))
+                layers.append(nn.ReLU())
+                if dropout and dropout > 0:
+                    layers.append(nn.Dropout(dropout))
+                d = h
+            layers.append(nn.Linear(d, out_dim))
+            self.net = nn.Sequential(*layers)
+
+        def forward(self, x):
+            return self.net(x)
+
+    model = MLP(in_dim=X.shape[1], hidden=hidden_sizes, dropout=dropout, out_dim=3).to(device)
+    opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    loss_fn = nn.MSELoss()
+
+    # ------------------------ Training loop with early stopping ------------------------
+    best_val = float("inf")
+    best_state = None
+    best_epoch = -1
+    wait = 0
+
+    train_losses = []
+    val_losses = []
+
+    for epoch in range(1, max_epochs + 1):
+        model.train()
+        tr_sum = 0.0
+        tr_n = 0
+
+        for xb, yb in train_loader:
+            xb = xb.to(device)
+            yb = yb.to(device)
+            opt.zero_grad()
+            pred = model(xb)
+            loss = loss_fn(pred, yb)
+            loss.backward()
+            opt.step()
+            tr_sum += float(loss.item()) * xb.shape[0]
+            tr_n += xb.shape[0]
+
+        train_loss = tr_sum / max(1, tr_n)
+
+        model.eval()
+        va_sum = 0.0
+        va_n = 0
+        with torch.no_grad():
+            for xb, yb in val_loader:
+                xb = xb.to(device)
+                yb = yb.to(device)
+                pred = model(xb)
+                loss = loss_fn(pred, yb)
+                va_sum += float(loss.item()) * xb.shape[0]
+                va_n += xb.shape[0]
+
+        val_loss = va_sum / max(1, va_n)
+
+        train_losses.append(train_loss)
+        val_losses.append(val_loss)
+
+        # early stopping
+        if val_loss < best_val - 1e-6:
+            best_val = val_loss
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best_epoch = epoch
+            wait = 0
+        else:
+            wait += 1
+            if wait >= patience:
+                break
+
+    # restore best
+    if best_state is not None:
+        model.load_state_dict(best_state)
+
+    # save model
+    model_path = os.path.join(out_dir, model_out_name)
+    torch.save({"state_dict": model.state_dict(),
+                "in_dim": int(X.shape[1]),
+                "hidden_sizes": tuple(hidden_sizes),
+                "dropout": float(dropout)}, model_path)
+
+    # save scalers (mean/scale)
+    scaler_path = os.path.join(out_dir, scalers_out_name)
+    np.savez(
+        scaler_path,
+        x_mean=x_scaler.mean_, x_scale=x_scaler.scale_,
+        y_mean=y_scaler.mean_, y_scale=y_scaler.scale_,
+        feature_names=np.array(base_cols + [f"log_{c}" for c in base_cols], dtype=object),
+        #target_names=np.array(["mu_log", "log_sigma2_log", "log_p"], dtype=object),
+        target_names=np.array(["log_a", "log_c", "log_scale"], dtype=object),
+    )
+
+    # plot training curves
+    fig = plt.figure(figsize=(7, 4))
+    plt.plot(train_losses, label="train")
+    plt.plot(val_losses, label="val")
+    plt.xlabel("Epoch")
+    plt.ylabel("MSE loss (standardized targets)")
+    plt.title(f"MLP training — {mechanism.upper()} (best epoch={best_epoch}, best val={best_val:.4g})")
+    plt.grid(alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    loss_plot_path = os.path.join(out_dir, loss_plot_name)
+    plt.savefig(loss_plot_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    # ------------------------ Helpers for W1 ------------------------
+    # SciPy gengamma sanity
+    if getattr(_gengamma, "shapes", "") != "a, c":
+        raise RuntimeError(f"Unexpected scipy.stats.gengamma.shapes={_gengamma.shapes} (expected 'a, c').")
+
+    def _psi(a): return _digamma(a)
+    def _psi1(a): return _polygamma(1, a)
+
+    def _w1(x, y):
+        x = np.sort(np.asarray(x, float))
+        y = np.sort(np.asarray(y, float))
+        n = min(len(x), len(y))
+        if n == 0:
+            return np.nan
+        return float(np.mean(np.abs(x[:n] - y[:n])))
+
+    def _solve_for_a(target, a_lo=1e-10, a_hi=1e8, tol=1e-12, max_iter=120):
+        target = float(target)
+        if not (np.isfinite(target) and target > 0):
+            raise ValueError(f"Target for trigamma inversion must be positive; got {target}")
+        f_lo = float(_psi1(a_lo) - target)
+        f_hi = float(_psi1(a_hi) - target)
+        guard = 0
+        while f_lo * f_hi > 0 and guard < 60:
+            a_hi *= 2.0
+            f_hi = float(_psi1(a_hi) - target)
+            guard += 1
+        lo, hi = a_lo, a_hi
+        flo = f_lo
+        for _ in range(max_iter):
+            mid = 0.5 * (lo + hi)
+            fm = float(_psi1(mid) - target)
+            if abs(fm) < tol:
+                return float(mid)
+            if flo * fm > 0:
+                lo, flo = mid, fm
+            else:
+                hi = mid
+        return float(0.5 * (lo + hi))
+
+    def _msc_to_acs(mu_log, sigma2_log, p):
+        mu_log = float(mu_log)
+        sigma2_log = float(sigma2_log)
+        p = float(p)
+        if not (np.isfinite(mu_log) and np.isfinite(sigma2_log) and sigma2_log > 0 and np.isfinite(p) and p > 0):
+            raise ValueError("Invalid (mu_log, sigma2_log, p). Need sigma2_log>0 and p>0.")
+        c = 1.0 / (p * p)
+        a = _solve_for_a(sigma2_log * (c * c))
+        scale = float(np.exp(mu_log - _psi(a) / c))
+        if not (np.isfinite(scale) and scale > 0):
+            raise ValueError("Computed scale invalid.")
+        return float(a), float(c), float(scale)
+
+    # ------------------------ Load PKL empirical samples ------------------------
+    with open(pkl_path, "rb") as f:
+        pkl_data = pickle.load(f)
+    FTPs_list = pkl_data.get("FTPs_list", None)
+    if FTPs_list is None:
+        raise ValueError(f"PKL {pkl_path} does not contain 'FTPs_list'.")  # structure documented in your code [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/sparse_affine_lasso_exclusive_equations.txt)
+
+    # which rows to evaluate W1 on
+    if str(eval_split).lower() == "all":
+        eval_idx = idx_all
+    else:
+        eval_idx = idx_va  # default: validation set
+
+    # compute NN predictions on eval set
+    model.eval()
+    with torch.no_grad():
+        X_eval_scaled = x_scaler.transform(X[eval_idx])
+        X_eval_t = torch.tensor(X_eval_scaled, dtype=torch.float32).to(device)
+        Yhat_scaled = model(X_eval_t).cpu().numpy()
+
+    # inverse scale to get [mu_log, log_sigma2_log, log_p]
+    Yhat = y_scaler.inverse_transform(Yhat_scaled)
+    #mu_hat = Yhat[:, 0]
+    #sig2_hat = np.exp(Yhat[:, 1])  # sigma2_log_hat > 0
+    #p_hat = np.exp(Yhat[:, 2])     # p_hat > 0
+    
+    log_a_hat = Yhat[:, 0]
+    log_c_hat = Yhat[:, 1]
+    log_s_hat = Yhat[:, 2]
+    
+    a_hat = np.exp(log_a_hat)
+    c_hat = np.exp(log_c_hat)
+    s_hat = np.exp(log_s_hat)
+
+    # true params on eval set
+    #mu_true = mu_log[eval_idx]
+    #sig2_true = sig2[eval_idx]
+    #p_true = pval[eval_idx]
+    
+    a_true_eval = a_true[eval_idx]
+    c_true_eval = c_true[eval_idx]
+    s_true_eval = s_true[eval_idx]
+
+    si_eval = sample_idx[eval_idx]
+
+    # RNG
+    rng = np.random.default_rng(seed)
+
+    w1_true_pred = []
+    w1_emp_pred = []
+    w1_true_pred_rel = []
+    w1_emp_pred_rel = []
+    bad_rows = 0
+
+    for j in _tqdm(range(len(eval_idx)), desc=f"W1 eval ({mechanism_lower}/{eval_split})"):
+        try:
+            # predicted must be valid
+            #if not (np.isfinite(sig2_hat[j]) and sig2_hat[j] > 0 and np.isfinite(p_hat[j]) and p_hat[j] > 0):
+            #    bad_rows += 1
+            #    continue
+
+            # A) true gengamma vs predicted gengamma (MC)
+            #aA, cA, scA = _msc_to_acs(mu_true[j], sig2_true[j], p_true[j])
+            #aB, cB, scB = _msc_to_acs(mu_hat[j], sig2_hat[j], p_hat[j])
+
+            #xA = _gengamma.rvs(aA, cA, scale=scA, loc=0.0, size=n_samples_mc, random_state=rng)
+            #xB = _gengamma.rvs(aB, cB, scale=scB, loc=0.0, size=n_samples_mc, random_state=rng)
+
+            #w1A = _w1(xA, xB)
+            
+            xA = _gengamma.rvs(a_true_eval[j], c_true_eval[j], scale=s_true_eval[j], loc=0.0, size=n_samples_mc, random_state=rng)
+            xB = _gengamma.rvs(a_hat[j], c_hat[j], scale=s_hat[j], loc=0.0, size=n_samples_mc, random_state=rng)
+            w1A = _w1(xA, xB)
+
+            
+            medA = float(np.median(xA))
+            denomA = medA if medA > 0 else (float(np.mean(xA)) + 1e-12)
+            w1A_rel = w1A / denomA
+
+            # B) empirical FPT vs predicted gengamma
+            si = int(si_eval[j])
+            if si < 0 or si >= len(FTPs_list):
+                bad_rows += 1
+                continue
+
+            emp = FTPs_list[si]
+            if hasattr(emp, "detach"): emp = emp.detach()
+            if hasattr(emp, "cpu"): emp = emp.cpu()
+            if hasattr(emp, "numpy"): emp = emp.numpy()
+            emp = np.asarray(emp, dtype=float).reshape(-1)
+            emp = emp[np.isfinite(emp) & (emp > 0)]
+            if emp.size == 0:
+                bad_rows += 1
+                continue
+
+            if emp.size >= empirical_n:
+                emp_samp = rng.choice(emp, size=empirical_n, replace=False)
+                m = empirical_n
+            else:
+                emp_samp = rng.choice(emp, size=empirical_n, replace=True)
+                m = empirical_n
+
+            #xB2 = _gengamma.rvs(aB, cB, scale=scB, loc=0.0, size=m, random_state=rng)
+
+            #w1B = _w1(emp_samp, xB2)
+            
+            xB2 = _gengamma.rvs(a_hat[j], c_hat[j], scale=s_hat[j], loc=0.0, size=m, random_state=rng)
+            w1B = _w1(emp_samp, xB2)
+            
+            medE = float(np.median(emp_samp))
+            denomE = medE if medE > 0 else (float(np.mean(emp_samp)) + 1e-12)
+            w1B_rel = w1B / denomE
+
+            w1_true_pred.append(w1A)
+            w1_true_pred_rel.append(w1A_rel)
+            w1_emp_pred.append(w1B)
+            w1_emp_pred_rel.append(w1B_rel)
+
+        except Exception:
+            bad_rows += 1
+            continue
+
+    w1A = np.asarray(w1_true_pred, dtype=float)
+    w1B = np.asarray(w1_emp_pred, dtype=float)
+    w1Ar = np.asarray(w1_true_pred_rel, dtype=float)
+    w1Br = np.asarray(w1_emp_pred_rel, dtype=float)
+
+    def _q(arr, p):
+        return float(np.quantile(arr, p)) if arr.size else float("nan")
+
+    passA = (w1A <= w1_abs_tol) | (w1Ar <= w1_rel_tol)
+    passB = (w1B <= w1_abs_tol) | (w1Br <= w1_rel_tol)
+    n_ok_A = int(np.sum(passA)) if w1A.size else 0
+    n_ok_B = int(np.sum(passB)) if w1B.size else 0
+    frac_ok_A = float(n_ok_A / w1A.size) if w1A.size else 0.0
+    frac_ok_B = float(n_ok_B / w1B.size) if w1B.size else 0.0
+
+    # ------------------------ Plot W1 two curves ------------------------
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+
+    if w1A.size:
+        ax1.hist(w1A, bins="auto", density=True, alpha=0.45, color="tab:blue",
+                 edgecolor="black", linewidth=0.5, label="W1: true gengamma vs NN-predicted gengamma")
+    if w1B.size:
+        ax1.hist(w1B, bins="auto", density=True, alpha=0.45, color="tab:orange",
+                 edgecolor="black", linewidth=0.5, label=f"W1: empirical FPT (n={empirical_n}) vs NN-predicted gengamma")
+
+    ax1.set_xlabel("Wasserstein-1 distance (W1)")
+    ax1.set_ylabel("Density")
+    ax1.set_title(f"W1 distributions (overlay) — split={eval_split}")
+    ax1.grid(alpha=0.3)
+    ax1.legend(loc="best", fontsize=9)
+
+    if w1A.size:
+        xs = np.sort(w1A); ys = np.arange(1, xs.size + 1) / xs.size
+        ax2.plot(xs, ys, color="tab:blue", lw=2, label="ECDF: true vs NN-predicted")
+    if w1B.size:
+        xs = np.sort(w1B); ys = np.arange(1, xs.size + 1) / xs.size
+        ax2.plot(xs, ys, color="tab:orange", lw=2, label="ECDF: empirical vs NN-predicted")
+
+    ax2.set_xlabel("Wasserstein-1 distance (W1)")
+    ax2.set_ylabel("Cumulative probability")
+    ax2.set_title("W1 ECDFs (two curves)")
+    ax2.grid(alpha=0.3)
+    ax2.set_ylim([0, 1.02])
+    ax2.legend(loc="best", fontsize=9)
+
+    fig.suptitle(f"{mechanism.upper()} — MLP W1 evaluation (two curves)", fontweight="bold", y=1.03)
+    plt.tight_layout()
+
+    w1_plot_path = os.path.join(out_dir, w1_plot_name)
+    plt.savefig(w1_plot_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    # ------------------------ Report ------------------------
+    lines = []
+    lines.append(f"MLP W1 evaluation (two curves) — {mechanism.upper()}")
+    lines.append(f"CSV: {in_csv}")
+    lines.append(f"PKL: {pkl_path} (using FTPs_list[sample_idx])")  # pkl structure noted in your code [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/sparse_affine_lasso_exclusive_equations.txt)
+    lines.append(f"Eval split: {eval_split}  (val_frac={val_frac})")
+    lines.append(f"Training: best_epoch={best_epoch}, best_val_loss={best_val:.4g}, epochs_ran={len(train_losses)}")
+    lines.append(f"Rows evaluated: {len(eval_idx)}")
+    lines.append(f"Rows with valid W1 (A): {w1A.size}")
+    lines.append(f"Rows with valid W1 (B): {w1B.size}")
+    lines.append(f"Rows skipped/errors: {bad_rows}")
+    lines.append(f"n_samples_mc (A): {n_samples_mc}")
+    lines.append(f"empirical_n (B): {empirical_n}")
+    lines.append("")
+
+    if w1A.size:
+        lines.append("[A] W1 true gengamma vs NN-predicted gengamma")
+        lines.append(f"W1 abs: mean={w1A.mean():.3e}, median={np.median(w1A):.3e}, q95={_q(w1A,0.95):.3e}, max={w1A.max():.3e}")
+        lines.append(f"W1 rel: mean={w1Ar.mean():.3e}, median={np.median(w1Ar):.3e}, q95={_q(w1Ar,0.95):.3e}, max={w1Ar.max():.3e}")
+        lines.append(f"PASS (W1 <= {w1_abs_tol:g} OR W1_rel <= {w1_rel_tol:g}): {n_ok_A}/{w1A.size} ({100*frac_ok_A:.1f}%)")
+        lines.append("")
+    else:
+        lines.append("[A] No valid rows for true vs NN-predicted.")
+        lines.append("")
+
+    if w1B.size:
+        lines.append("[B] W1 empirical FPT vs NN-predicted gengamma")
+        lines.append(f"W1 abs: mean={w1B.mean():.3e}, median={np.median(w1B):.3e}, q95={_q(w1B,0.95):.3e}, max={w1B.max():.3e}")
+        lines.append(f"W1 rel: mean={w1Br.mean():.3e}, median={np.median(w1Br):.3e}, q95={_q(w1Br,0.95):.3e}, max={w1Br.max():.3e}")
+        lines.append(f"PASS (W1 <= {w1_abs_tol:g} OR W1_rel <= {w1_rel_tol:g}): {n_ok_B}/{w1B.size} ({100*frac_ok_B:.1f}%)")
+    else:
+        lines.append("[B] No valid rows for empirical vs NN-predicted.")
+
+    report_path = os.path.join(out_dir, w1_report_name)
+    with open(report_path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    print(f"✓ Saved model:       {model_path}")
+    print(f"✓ Saved scalers:     {scaler_path}")
+    print(f"✓ Saved loss plot:   {loss_plot_path}")
+    print(f"✓ Saved W1 plot:     {w1_plot_path}")
+    print(f"✓ Saved W1 report:   {report_path}")
+
+    return {
+        "mechanism": mechanism,
+        "model_path": model_path,
+        "scalers_path": scaler_path,
+        "loss_plot_path": loss_plot_path,
+        "w1_plot_path": w1_plot_path,
+        "w1_report_path": report_path,
+        "best_epoch": int(best_epoch),
+        "best_val_loss": float(best_val),
+        "n_eval_rows": int(len(eval_idx)),
+        "n_valid_w1_A": int(w1A.size),
+        "n_valid_w1_B": int(w1B.size),
+        "w1_A_mean": float(w1A.mean()) if w1A.size else np.nan,
+        "w1_B_mean": float(w1B.mean()) if w1B.size else np.nan,
+        "pass_frac_A": float(frac_ok_A),
+        "pass_frac_B": float(frac_ok_B),
+    }
 
 def main():
     """Main entry point"""
@@ -842,9 +3341,9 @@ Examples:
     parser.add_argument('--mechanism', type=str, default='both', required=False,
                        choices=['sizer', 'adder', 'both'],
                        help='Which mechanism to analyze')
-    parser.add_argument('--n_samples', type=int, default=10,
+    parser.add_argument('--n_samples', type=int, default=1000,
                        help='Number of samples to analyze (default: 100)')
-    parser.add_argument('--max_plots', type=int, default=10,
+    parser.add_argument('--max_plots', type=int, default=30,
                        help='Maximum number of individual plots to generate (default: 10)')
     
     args = parser.parse_args()
@@ -877,10 +3376,49 @@ Examples:
         
         # Generate W1 distance comparison plot (whether results were just generated or already exist)
         plot_w1_distance_comparison(mechanism, dirs)
-    
+        plot_parameter_support_vs_samples(mechanism, dirs)
+        
+        # 1) Build/export gengamma + (mu, sigma^2, p)
+        export_csv = export_gengamma_with_log_params(mechanism, dirs)
+        
+        # 2) Validate the transformation empirically with Wasserstein-1
+        if not(os.path.exists(os.path.join(dirs['mechanism'], 'gengamma_transform_validation.txt'))):
+            validate_gengamma_transform(mechanism, dirs, in_name=os.path.basename(export_csv), n_samples=2000000, seed=0, w1_abs_tol=5e-4, w1_rel_tol=5e-4)
+        
+        # After export_gengamma_with_log_params(...)
+        plot_gengamma_logparams_histograms(mechanism, dirs)
+        
+        if not(os.path.exists(os.path.join(dirs['mechanism'], 'sparse_affine_gengamma_w1_two_curves_report.txt'))):
+            
+            # After export_gengamma_with_log_params(...)
+            fit_sparse_affine_relations_lasso_1se(mechanism, dirs)
+            
+            validate_sparse_affine_gengamma_w1(
+                mechanism, dirs,
+                in_name="gengamma_with_logparams.csv",
+                equations_name="sparse_affine_lasso_exclusive_equations.txt",
+                n_samples=2000000,   # start moderate; increase later
+                seed=0,
+                w1_abs_tol=5e-4,
+                w1_rel_tol=5e-4,
+                max_rows=None      # set e.g. 200 for quick test
+            )
+        
+        if not(os.path.exists(os.path.join(dirs['mechanism'], 'mlp_gengamma_w1_two_curves_report.txt'))):
+            train_mlp_and_plot_gengamma_w1(
+                mechanism, dirs,
+                val_frac=0.2,
+                hidden_sizes=(64, 64),
+                lr=1e-3,
+                patience=30,
+                eval_split="val",       # evaluate on held-out validation set
+                n_samples_mc=20000,     # W1 curve A Monte Carlo size
+                empirical_n=2000000,     # W1 curve B empirical sample size
+            )
+            
     # Generate FPT distribution comparison plot if both mechanisms are being analyzed
     if len(mechanisms) == 2:
-        plot_fpt_distribution_comparison()
+        plot_fpt_distribution_comparison_from_FPTs()
     
     # Final summary
     print("\n" + "="*70)

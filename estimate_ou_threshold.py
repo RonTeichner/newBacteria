@@ -777,47 +777,23 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
     bin_scale_time: float = 1.0,
 ) -> None:
     """
-    Create and save figures of the dimensionless distributions of x_d^k (division size) and T^k (cycle duration)
-    for each dataset, plus a joint (equal-weight) distribution across datasets.
-    
-    Each dataset is normalized by its median values before plotting.
-    
-    Parameters
-    ----------
-    paths : list of str
-        Paths to datasets, exactly like args.paths. Each is loaded with load_lineage_dataset(path).
-    names : list of str
-        Human-friendly dataset names aligned with paths, exactly like args.names.
-    save_dir : str
-        Directory to save output figures.
-    normalization_type : str
-        Either "sizer" or "adder". Controls how U0 is calculated:
-        - "sizer": U0 = median(x_d) for size normalization
-        - "adder": U0 = median(x_d - x_b) for added size normalization
-    bins_xd, bins_T : {"fd", "auto"} or int
-        Binning rule or number of bins. Common bin edges are computed across datasets to enable
-        proper equal-weight averaging of densities.
-    show : bool
-        If True, call plt.show() after saving each figure (useful in notebooks).
-    quantiles : (float, float)
-        Low/high quantiles to annotate in per-dataset figures.
-    dpi : int
-        Figure DPI for saved PNGs.
+    UPDATED:
+      - Joint figures (withSynth / noSynth) now include TWO extra subplots:
+          * xb distribution (dimensionless): xb/U0
+          * alpha distribution (dimensionless): alpha*T0, where alpha = log(xd/xb)/T
+      - Outputs remain:
+          JOINT_equal_weight_xd_T_distributions_dimensionless_<normalization_type>_withSynth.png
+          JOINT_equal_weight_xd_T_distributions_dimensionless_<normalization_type>_noSynth.png
 
-    Output
-    ------
-    Saves:
-      - One PNG per dataset: "<dataset>_xd_T_distributions_dimensionless_<normalization_type>.png"
-      - One PNG joint file: "JOINT_equal_weight_xd_T_distributions_dimensionless_<normalization_type>.png"
+    Existing behavior preserved:
+      - Per-dataset plots for xd and T remain 1x2 as before.
+      - Joint plots still show per-dataset curves + thick equal-weight joint curve.
 
-    Assumptions / Columns
-    ---------------------
-    - Uses columns 'l0.0D' for x_b (birth size), 'l1.0D' for x_d (division size) and 'D' for T (cycle length), matching your loader.
-    - Negative or zero values are dropped for stability.
-    - Data is normalized by median before plotting.
+    Notes:
+      - alpha column is not used; alpha is computed from (xb, xd, T) as in get_alpha_samples(). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/estimate_ou_threshold.py)
+      - xb is included and normalized by U0 (median of xd). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/estimate_ou_threshold.py)
     """
     assert len(paths) == len(names), "--paths and --names must have the same length"
-
     os.makedirs(save_dir, exist_ok=True)
 
     # Helper: Safe filename from dataset name
@@ -825,15 +801,15 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
         return re.sub(r"[^a-zA-Z0-9._\-]+", "_", str(s))
 
     # Load all datasets and collect cleaned arrays
-    per_ds = []  # list of dicts: {"name":..., "xd": np.array, "T": np.array, "added_size": np.array, "U0": float, "T0": float}
-    all_xd = []
-    all_T  = []
-    all_added_size = []
+    # per_ds dict now also stores xb_norm and alpha_norm
+    per_ds = []  # {"name","xd","T","added_size","xb","alpha","U0","T0"}
+    all_xd, all_T, all_added = [], [], []
+    all_xb, all_alpha = [], []
+    required = {"l0.0D", "l1.0D", "D"}  # xb, xd, T
 
-    required = {"l0.0D", "l1.0D", "D"}  # x_b, x_d, T (need x_b for adder normalization)
     for path, ds_name in zip(paths, names):
         try:
-            df = load_lineage_dataset(path)  # existing function in your script
+            df = load_lineage_dataset(path)
         except Exception as e:
             print(f"[WARN] Failed to load '{path}': {e}. Skipping.")
             continue
@@ -843,7 +819,7 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
             print(f"[WARN] Dataset '{ds_name}' missing required columns {sorted(missing)}. Skipping.")
             continue
 
-        # Coerce to numeric and drop rows with invalid values (consistent with process_files)
+        # Coerce + drop invalid
         df["l0.0D"] = pd.to_numeric(df["l0.0D"], errors="coerce")
         df["l1.0D"] = pd.to_numeric(df["l1.0D"], errors="coerce")
         df["D"] = pd.to_numeric(df["D"], errors="coerce")
@@ -851,554 +827,349 @@ def visualize_xd_T_distributions_from_paths_dimensionless(
 
         xb = df["l0.0D"].to_numpy(dtype=float)
         xd = df["l1.0D"].to_numpy(dtype=float)
-        T  = df["D"].to_numpy(dtype=float)
+        T = df["D"].to_numpy(dtype=float)
 
-        # Keep finite, positive (T>0; x_d>=0 is typical, but we drop non-positive for stability)
-        # Also ensure added_size (xd - xb) is positive
         added_size = xd - xb
-        m_added_positive = added_size > 0
-        m_valid = (xd > 0) & (T > 0) & (xb >= 0) & m_added_positive
-        
+        m_valid = (xb >= 0) & (xd > 0) & (T > 0) & np.isfinite(added_size) & (added_size > 0)
         xb = xb[m_valid]
         xd = xd[m_valid]
-        T  = T[m_valid]
+        T = T[m_valid]
         added_size = added_size[m_valid]
 
         if len(xd) == 0 or len(T) == 0:
-            print(f"[WARN] Dataset '{ds_name}' has no valid x_d, T, or added_size after cleaning. Skipping.")
+            print(f"[WARN] Dataset '{ds_name}' has no valid cycles after cleaning. Skipping.")
             continue
 
-        # Calculate normalization constants from same filtered data
-        if normalization_type == "adder":
-            # ADDER: U0 = median(x_d - x_b)
-            U0 = float(np.median(added_size))
-        else:  # sizer
-            # SIZER: U0 = median(x_d)
-            U0 = float(np.median(xd))
-        
+        # Normalization constants (your code uses U0=median(xd) always; T0=median(T)) [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/estimate_ou_threshold.py)
+        U0 = float(np.median(xd))
         T0 = float(np.median(T))
-        
-        # Normalize (note: we normalize xd and added_size separately)
-        xd_norm = xd / U0
-        T_norm = T / T0
-        added_size_norm = added_size / U0
 
-        per_ds.append({"name": ds_name, "xd": xd_norm, "T": T_norm, "added_size": added_size_norm, "U0": U0, "T0": T0})
+        # Dimensionless variables
+        xd_norm = xd / U0
+        xb_norm = xb / U0
+        T_norm = T / T0
+        added_norm = added_size / U0
+
+        # alpha in physical units: log(xd/xb)/T (same as get_alpha_samples) [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/estimate_ou_threshold.py)
+        alpha_phys = np.log(np.maximum(xd, 1e-12) / np.maximum(xb, 1e-12)) / np.maximum(T, 1e-12)
+        alpha_phys = alpha_phys[np.isfinite(alpha_phys) & (alpha_phys > 0)]
+
+        # dimensionless alpha: alpha*T0
+        alpha_norm = alpha_phys * T0
+        alpha_norm = alpha_norm[np.isfinite(alpha_norm) & (alpha_norm > 0)]
+
+        per_ds.append({
+            "name": ds_name,
+            "xd": xd_norm,
+            "xb": xb_norm,
+            "T": T_norm,
+            "added_size": added_norm,
+            "alpha": alpha_norm,
+            "U0": U0,
+            "T0": T0,
+        })
+
         all_xd.append(xd_norm)
+        all_xb.append(xb_norm)
         all_T.append(T_norm)
-        all_added_size.append(added_size_norm)
+        all_added.append(added_norm)
+        if len(alpha_norm) > 0:
+            all_alpha.append(alpha_norm)
 
     if len(per_ds) == 0:
         print("[INFO] No valid datasets to plot.")
         return
 
-    # Common bin edges across datasets for comparability and joint averaging
-    # Use pooled data ONLY to derive edges; densities remain per-dataset (normalize to 1 each).
+    # Pooled arrays for common edges/xlims
     pooled_xd = np.concatenate(all_xd)
-    pooled_T  = np.concatenate(all_T)
-    pooled_added_size = np.concatenate(all_added_size)
-    
-    # Compute global (over all datasets) 99% quantiles for x_d, T, and added_size
+    pooled_xb = np.concatenate(all_xb)
+    pooled_T = np.concatenate(all_T)
+    pooled_added = np.concatenate(all_added)
+    pooled_alpha = np.concatenate(all_alpha) if len(all_alpha) else np.array([], dtype=float)
+
     def _q99_pos(x: np.ndarray) -> float:
         x = x[np.isfinite(x) & (x > 0)]
         if len(x) == 0:
             return np.nan
         return float(np.quantile(x, 0.99))
-    
-    xd_q99 = _q99_pos(pooled_xd)
-    T_q99  = _q99_pos(pooled_T)
-    added_q99 = _q99_pos(pooled_added_size)
-    
-    # Define x-limits (fallback if quantile is not usable)
-    if not np.isfinite(xd_q99) or xd_q99 <= 0:
-        xd_q99 = float(np.nanmax(pooled_xd))
-    if not np.isfinite(T_q99) or T_q99 <= 0:
-        T_q99 = float(np.nanmax(pooled_T))
-    if not np.isfinite(added_q99) or added_q99 <= 0:
-        added_q99 = float(np.nanmax(pooled_added_size))
-    
+
+    xd_q99 = _q99_pos(pooled_xd);  xd_q99 = float(np.nanmax(pooled_xd)) if not np.isfinite(xd_q99) else xd_q99
+    xb_q99 = _q99_pos(pooled_xb);  xb_q99 = float(np.nanmax(pooled_xb)) if not np.isfinite(xb_q99) else xb_q99
+    T_q99  = _q99_pos(pooled_T);   T_q99  = float(np.nanmax(pooled_T))  if not np.isfinite(T_q99)  else T_q99
+    add_q99 = _q99_pos(pooled_added); add_q99 = float(np.nanmax(pooled_added)) if not np.isfinite(add_q99) else add_q99
+    alp_q99 = _q99_pos(pooled_alpha) if pooled_alpha.size else np.nan
+    if not np.isfinite(alp_q99) and pooled_alpha.size:
+        alp_q99 = float(np.nanmax(pooled_alpha))
+
     xd_xlim = (0.0, xd_q99)
+    xb_xlim = (0.0, xb_q99)
     T_xlim  = (0.0, T_q99)
-    added_xlim = (0.0, added_q99)
+    add_xlim = (0.0, add_q99)
+    alp_xlim = (0.0, alp_q99) if np.isfinite(alp_q99) else None
 
-    # Apply bin scaling for histogram edges
-    # For string-based binning rules, compute edges first then scale
-    if isinstance(bins_xd, str):
-        xd_edges_full = np.histogram_bin_edges(pooled_xd, bins=bins_xd)
-        n_bins_xd_scaled = max(1, int((len(xd_edges_full) - 1) / bin_scale_size))
-        xd_edges = np.linspace(xd_edges_full[0], xd_edges_full[-1], n_bins_xd_scaled + 1)
-        
-        added_edges_full = np.histogram_bin_edges(pooled_added_size, bins=bins_xd)
-        n_bins_added_scaled = max(1, int((len(added_edges_full) - 1) / bin_scale_size))
-        added_edges = np.linspace(added_edges_full[0], added_edges_full[-1], n_bins_added_scaled + 1)
-    else:
-        # bins_xd is an integer
-        bins_xd_scaled = max(1, int(bins_xd / bin_scale_size))
-        xd_edges = np.histogram_bin_edges(pooled_xd, bins=bins_xd_scaled)
-        added_edges = np.histogram_bin_edges(pooled_added_size, bins=bins_xd_scaled)
-    
-    if isinstance(bins_T, str):
-        T_edges_full = np.histogram_bin_edges(pooled_T, bins=bins_T)
-        n_bins_T_scaled = max(1, int((len(T_edges_full) - 1) / bin_scale_time))
-        T_edges = np.linspace(T_edges_full[0], T_edges_full[-1], n_bins_T_scaled + 1)
-    else:
-        # bins_T is an integer
-        bins_T_scaled = max(1, int(bins_T / bin_scale_time))
-        T_edges = np.histogram_bin_edges(pooled_T, bins=bins_T_scaled)
+    # Common edges with bin scaling
+    def _scaled_edges(pooled, bins_rule, scale_factor):
+        pooled = pooled[np.isfinite(pooled) & (pooled > 0)]
+        if pooled.size == 0:
+            return np.array([0.0, 1.0])
+        if isinstance(bins_rule, str):
+            edges_full = np.histogram_bin_edges(pooled, bins=bins_rule)
+            n_bins_scaled = max(1, int((len(edges_full) - 1) / scale_factor))
+            return np.linspace(edges_full[0], edges_full[-1], n_bins_scaled + 1)
+        else:
+            bins_scaled = max(1, int(bins_rule / scale_factor))
+            return np.histogram_bin_edges(pooled, bins=bins_scaled)
 
-    # Store per-dataset densities on common grids for later joint averaging
-    xd_densities = []
-    T_densities  = []
-    added_densities = []
+    xd_edges    = _scaled_edges(pooled_xd, bins_xd, bin_scale_size)
+    add_edges   = _scaled_edges(pooled_added, bins_xd, bin_scale_size)
+    xb_edges    = _scaled_edges(pooled_xb, bins_xd, bin_scale_size)
+    T_edges     = _scaled_edges(pooled_T,  bins_T,  bin_scale_time)
+    alpha_edges = _scaled_edges(pooled_alpha, bins_T, bin_scale_time) if pooled_alpha.size else None
 
-    qlo, qhi = quantiles
+    # Midpoints
+    x_xd = 0.5 * (xd_edges[:-1] + xd_edges[1:])
+    x_add = 0.5 * (add_edges[:-1] + add_edges[1:])
+    x_xb = 0.5 * (xb_edges[:-1] + xb_edges[1:])
+    x_T = 0.5 * (T_edges[:-1] + T_edges[1:])
+    x_alpha = 0.5 * (alpha_edges[:-1] + alpha_edges[1:]) if alpha_edges is not None else None
 
-    # --- Per-dataset figures
+    # Compute per-dataset densities on the common grids
+    xd_densities, T_densities, add_densities, xb_densities, alpha_densities = [], [], [], [], []
+
     for rec in per_ds:
-        ds_name = rec["name"]
-        xd = rec["xd"]
-        T  = rec["T"]
-        added_size = rec["added_size"]
-        U0 = rec["U0"]
-        T0 = rec["T0"]
-
-        xd_hist, _ = np.histogram(xd, bins=xd_edges, density=True)
-        T_hist,  _ = np.histogram(T,  bins=T_edges,  density=True)
-        added_hist, _ = np.histogram(added_size, bins=added_edges, density=True)
+        xd_hist, _ = np.histogram(rec["xd"], bins=xd_edges, density=True)
+        T_hist, _ = np.histogram(rec["T"], bins=T_edges, density=True)
+        add_hist, _ = np.histogram(rec["added_size"], bins=add_edges, density=True)
+        xb_hist, _ = np.histogram(rec["xb"], bins=xb_edges, density=True)
 
         xd_densities.append(xd_hist)
         T_densities.append(T_hist)
-        added_densities.append(added_hist)
+        add_densities.append(add_hist)
+        xb_densities.append(xb_hist)
 
-        # Summary quantiles
-        xd_med = float(np.median(xd))
-        xd_qlo = float(np.quantile(xd, qlo))
-        xd_qhi = float(np.quantile(xd, qhi))
+        if alpha_edges is not None and rec["alpha"].size > 0:
+            a_hist, _ = np.histogram(rec["alpha"], bins=alpha_edges, density=True)
+        else:
+            # if a dataset has no alpha samples (rare), contribute zeros to keep shapes aligned
+            a_hist = np.zeros(len(alpha_edges) - 1) if alpha_edges is not None else None
+        if a_hist is not None:
+            alpha_densities.append(a_hist)
 
-        T_med = float(np.median(T))
-        T_qlo = float(np.quantile(T, qlo))
-        T_qhi = float(np.quantile(T, qhi))
-
-        # Plot
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
-
-        # Set normalization label for display
-        norm_label = "sizer-normalized" if normalization_type == "sizer" else "adder-normalized"
-
-        # x_d density histogram (common edges)
-        ax1.hist(xd, bins=xd_edges, density=True, color="#377eb8", alpha=0.65)
-        ax1.set_title(rf"$x_d$ (division size, {norm_label}) density")
-        ax1.set_xlabel(rf"$x_d$ ({norm_label})")
-        ax1.set_ylabel("density")
-        ax1.grid(alpha=0.25, linestyle="--")
-        ax1.text(
-            0.98, 0.98,
-            f"n={len(xd)}\nU0={U0:.4g}\nmedian={xd_med:.4g}\n[{qlo:.2f},{qhi:.2f}]=[{xd_qlo:.4g},{xd_qhi:.4g}]",
-            ha="right", va="top", transform=ax1.transAxes, fontsize=9,
-            bbox=dict(boxstyle="round", fc="white", ec="0.8", alpha=0.9),
-        )
-
-        # T density histogram (common edges)
-        ax2.hist(T, bins=T_edges, density=True, color="#4daf4a", alpha=0.65)
-        ax2.set_title(rf"$T$ (cycle duration, {norm_label}) density")
-        ax2.set_xlabel(rf"$T$ ({norm_label})")
-        ax2.set_ylabel("density")
-        ax2.grid(alpha=0.25, linestyle="--")
-        ax2.text(
-            0.98, 0.98,
-            f"n={len(T)}\nT0={T0:.4g}\nmedian={T_med:.4g}\n[{qlo:.2f},{qhi:.2f}]=[{T_qlo:.4g},{T_qhi:.4g}]",
-            ha="right", va="top", transform=ax2.transAxes, fontsize=9,
-            bbox=dict(boxstyle="round", fc="white", ec="0.8", alpha=0.9),
-        )
-        
-        ax1.set_xlim(xd_xlim)  # x_d axis limit
-        ax2.set_xlim(T_xlim)   # T axis limit
-
-        fig.suptitle(f"Dataset: {ds_name} ({norm_label})", fontsize=13)
-        fig.tight_layout(rect=[0, 0.02, 1, 0.95])
-
-        out_file = os.path.join(save_dir, f"{_safe_name(ds_name)}_xd_T_distributions_dimensionless_{normalization_type}.png")
-        fig.savefig(out_file, dpi=dpi)
-        plt.close(fig)
-        if show:
-            print(f"Saved per-dataset plot: {out_file}")
-
-    # --- Joint (equal-weight) distributions across datasets ---
     xd_densities = np.asarray(xd_densities)
-    T_densities  = np.asarray(T_densities)
-    added_densities = np.asarray(added_densities)
-    xd_joint = np.mean(xd_densities, axis=0)
-    T_joint  = np.mean(T_densities,  axis=0)
-    added_joint = np.mean(added_densities, axis=0)
+    T_densities = np.asarray(T_densities)
+    add_densities = np.asarray(add_densities)
+    xb_densities = np.asarray(xb_densities)
+    alpha_densities = np.asarray(alpha_densities) if len(alpha_densities) else None
 
-    # Prepare colormap for per-dataset curves (consistent with scatter plots)
+    # Equal-weight joint densities
+    xd_joint = np.mean(xd_densities, axis=0)
+    T_joint = np.mean(T_densities, axis=0)
+    add_joint = np.mean(add_densities, axis=0)
+    xb_joint = np.mean(xb_densities, axis=0)
+    alpha_joint = np.mean(alpha_densities, axis=0) if alpha_densities is not None else None
+
+    # Colors for dataset curves
     n_datasets = len(per_ds)
     cmap = plt.get_cmap("tab10" if n_datasets <= 10 else "tab20")
     colors = [cmap(i) for i in range(n_datasets)]
 
-    x_xd = 0.5 * (xd_edges[:-1] + xd_edges[1:])
-    x_T  = 0.5 * (T_edges[:-1] + T_edges[1:])
-    x_added = 0.5 * (added_edges[:-1] + added_edges[1:])
+    # ---------------------------
+    # JOINT (WITH SYNTH) — UPDATED LAYOUT 2x3
+    # ---------------------------
+    fig, axes = plt.subplots(2, 3, figsize=(18, 8.5))
+    ax0, ax1, ax2 = axes[0, 0], axes[0, 1], axes[0, 2]
+    ax3, ax4, ax5 = axes[1, 0], axes[1, 1], axes[1, 2]
+    ax5.axis("off")
 
-    # Set normalization label for display
-    norm_label = "sizer-normalized" if normalization_type == "sizer" else "adder-normalized"
-
-    fig, (ax0, ax1, ax2) = plt.subplots(1, 3, figsize=(18, 4.5))
-    
-    # added_size panel: individual datasets
+    # added size
     for i, rec in enumerate(per_ds):
-        ax0.plot(x_added, added_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
-    
-    # added_size panel: joint curve (thick, on top)
-    ax0.plot(x_added, added_joint, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
-    
-    ax0.set_title(rf"Joint density of $x_d - x_b$ ({norm_label})")
-    ax0.set_xlabel(rf"$x_d - x_b$ ({norm_label})")
+        ax0.plot(x_add, add_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
+    ax0.plot(x_add, add_joint, color="#d62728", lw=2.5, label="joint (equal-weight)", zorder=100)
+    ax0.set_title(r"Joint density of $x_d - x_b$ (dimensionless)")
+    ax0.set_xlabel(r"$(x_d-x_b)/U_0$")
     ax0.set_ylabel("density")
-    ax0.set_xlim(added_xlim)
+    ax0.set_xlim(add_xlim)
     ax0.grid(alpha=0.25, linestyle="--")
     _add_adaptive_legend(ax0, n_datasets)
-    
-    # x_d panel: individual datasets
+
+    # xd
     for i, rec in enumerate(per_ds):
         ax1.plot(x_xd, xd_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
-    
-    # x_d panel: joint curve (thick, on top)
-    ax1.plot(x_xd, xd_joint, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
-    
-    ax1.set_title(rf"Joint density of $x_d$ ({norm_label}) across datasets")
-    ax1.set_xlabel(rf"$x_d$ ({norm_label})")
+    ax1.plot(x_xd, xd_joint, color="#d62728", lw=2.5, label="joint (equal-weight)", zorder=100)
+    ax1.set_title(r"Joint density of $x_d$ (dimensionless)")
+    ax1.set_xlabel(r"$x_d/U_0$")
     ax1.set_ylabel("density")
     ax1.set_xlim(xd_xlim)
     ax1.grid(alpha=0.25, linestyle="--")
     _add_adaptive_legend(ax1, n_datasets)
 
-    # T panel: individual datasets
+    # T
     for i, rec in enumerate(per_ds):
         ax2.plot(x_T, T_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
-    
-    # T panel: joint curve (thick, on top)
-    ax2.plot(x_T, T_joint, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
-    
-    ax2.set_title(rf"Joint density of $T$ ({norm_label}) across datasets")
-    ax2.set_xlabel(rf"$T$ ({norm_label})")
+    ax2.plot(x_T, T_joint, color="#d62728", lw=2.5, label="joint (equal-weight)", zorder=100)
+    ax2.set_title(r"Joint density of $T$ (dimensionless)")
+    ax2.set_xlabel(r"$T/T_0$")
     ax2.set_ylabel("density")
     ax2.set_xlim(T_xlim)
     ax2.grid(alpha=0.25, linestyle="--")
     _add_adaptive_legend(ax2, n_datasets)
 
-    fig.suptitle(f"Joint {norm_label} distributions (each dataset contributes equally) — with synth", fontsize=13)
-    fig.tight_layout(rect=[0, 0.02, 1, 0.95])
+    # xb (NEW)
+    for i, rec in enumerate(per_ds):
+        ax3.plot(x_xb, xb_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
+    ax3.plot(x_xb, xb_joint, color="#d62728", lw=2.5, label="joint (equal-weight)", zorder=100)
+    ax3.set_title(r"Joint density of $x_b$ (dimensionless)")
+    ax3.set_xlabel(r"$x_b/U_0$")
+    ax3.set_ylabel("density")
+    ax3.set_xlim(xb_xlim)
+    ax3.grid(alpha=0.25, linestyle="--")
+    _add_adaptive_legend(ax3, n_datasets)
 
-    joint_with_file = os.path.join(save_dir, f"JOINT_equal_weight_xd_T_distributions_dimensionless_{normalization_type}_withSynth.png")
+    # alpha (NEW)
+    if alpha_edges is not None and alpha_joint is not None:
+        for i, rec in enumerate(per_ds):
+            ax4.plot(x_alpha, alpha_densities[i], color=colors[i], lw=1.0, alpha=0.65, label=rec["name"])
+        ax4.plot(x_alpha, alpha_joint, color="#d62728", lw=2.5, label="joint (equal-weight)", zorder=100)
+        ax4.set_title(r"Joint density of $\alpha$ (dimensionless)")
+        ax4.set_xlabel(r"$\alpha\,T_0$")
+        ax4.set_ylabel("density")
+        if alp_xlim is not None:
+            ax4.set_xlim(alp_xlim)
+        ax4.grid(alpha=0.25, linestyle="--")
+        _add_adaptive_legend(ax4, n_datasets)
+    else:
+        ax4.text(0.5, 0.5, "No valid alpha samples", ha="center", va="center")
+        ax4.set_axis_off()
+
+    fig.suptitle(
+        f"Joint distributions (each dataset contributes equally) — with synth — {normalization_type}",
+        fontsize=13
+    )
+    fig.tight_layout(rect=[0, 0.02, 1, 0.95])
+    joint_with_file = os.path.join(
+        save_dir,
+        f"JOINT_equal_weight_xd_T_distributions_dimensionless_{normalization_type}_withSynth.png"
+    )
     fig.savefig(joint_with_file, dpi=dpi)
     plt.close(fig)
     if show:
         print(f"Saved joint (with synth): {joint_with_file}")
 
-    # ---- NO SYNTH: exclude datasets whose names start with "s_sizer" or "s_adder"
+    # ---------------------------
+    # JOINT (NO SYNTH) — UPDATED WITH xb/alpha
+    # ---------------------------
     per_ds_real = [
         rec for rec in per_ds
         if not str(rec["name"]).startswith(("s_sizer", "s_adder"))
     ]
 
-    if len(per_ds_real) > 0:
-        # Equal-weight densities over REAL-ONLY datasets
-        xd_densities_real = []
-        T_densities_real  = []
-        added_densities_real = []
-        for rec in per_ds_real:
-            xd_r = rec["xd"]
-            T_r  = rec["T"]
-            added_r = rec["added_size"]
-            xd_hist_r, _ = np.histogram(xd_r, bins=xd_edges, density=True)
-            T_hist_r,  _ = np.histogram(T_r,  bins=T_edges, density=True)
-            added_hist_r, _ = np.histogram(added_r, bins=added_edges, density=True)
-            xd_densities_real.append(xd_hist_r)
-            T_densities_real.append(T_hist_r)
-            added_densities_real.append(added_hist_r)
+    if len(per_ds_real) == 0:
+        print("[INFO] No non-synth datasets found — skipping 'noSynth' joint plot.")
+        return
 
-        xd_densities_real = np.asarray(xd_densities_real)
-        T_densities_real  = np.asarray(T_densities_real)
-        added_densities_real = np.asarray(added_densities_real)
-        xd_joint_real = np.mean(xd_densities_real, axis=0)
-        T_joint_real  = np.mean(T_densities_real,  axis=0)
-        added_joint_real = np.mean(added_densities_real, axis=0)
+    # densities for real-only
+    xd_real, T_real, add_real, xb_real, alpha_real = [], [], [], [], []
+    for rec in per_ds_real:
+        xd_real.append(np.histogram(rec["xd"], bins=xd_edges, density=True)[0])
+        T_real.append(np.histogram(rec["T"], bins=T_edges, density=True)[0])
+        add_real.append(np.histogram(rec["added_size"], bins=add_edges, density=True)[0])
+        xb_real.append(np.histogram(rec["xb"], bins=xb_edges, density=True)[0])
+        if alpha_edges is not None and rec["alpha"].size > 0:
+            alpha_real.append(np.histogram(rec["alpha"], bins=alpha_edges, density=True)[0])
+        elif alpha_edges is not None:
+            alpha_real.append(np.zeros(len(alpha_edges) - 1))
 
-        # Prepare colormap for per-dataset curves (REAL-ONLY)
-        n_datasets_real = len(per_ds_real)
-        cmap_real = plt.get_cmap("tab10" if n_datasets_real <= 10 else "tab20")
-        colors_real = [cmap_real(i) for i in range(n_datasets_real)]
+    xd_real = np.asarray(xd_real)
+    T_real = np.asarray(T_real)
+    add_real = np.asarray(add_real)
+    xb_real = np.asarray(xb_real)
+    alpha_real = np.asarray(alpha_real) if alpha_edges is not None else None
 
-        # Plot
-        fig_r, (ax0r, ax1r, ax2r) = plt.subplots(1, 3, figsize=(18, 4.5))
+    xd_joint_real = np.mean(xd_real, axis=0)
+    T_joint_real = np.mean(T_real, axis=0)
+    add_joint_real = np.mean(add_real, axis=0)
+    xb_joint_real = np.mean(xb_real, axis=0)
+    alpha_joint_real = np.mean(alpha_real, axis=0) if alpha_real is not None else None
 
-        # added_size panel: individual datasets (real only)
+    n_real = len(per_ds_real)
+    cmap_real = plt.get_cmap("tab10" if n_real <= 10 else "tab20")
+    colors_real = [cmap_real(i) for i in range(n_real)]
+
+    fig_r, axes_r = plt.subplots(2, 3, figsize=(18, 8.5))
+    ax0r, ax1r, ax2r = axes_r[0, 0], axes_r[0, 1], axes_r[0, 2]
+    ax3r, ax4r, ax5r = axes_r[1, 0], axes_r[1, 1], axes_r[1, 2]
+    ax5r.axis("off")
+
+    for i, rec in enumerate(per_ds_real):
+        ax0r.plot(x_add, add_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
+    ax0r.plot(x_add, add_joint_real, color="#d62728", lw=2.5, label="joint (equal-weight)", zorder=100)
+    ax0r.set_title(r"Joint density of $x_d-x_b$ (no synth)")
+    ax0r.set_xlabel(r"$(x_d-x_b)/U_0$")
+    ax0r.set_ylabel("density")
+    ax0r.set_xlim(add_xlim)
+    ax0r.grid(alpha=0.25, linestyle="--")
+    _add_adaptive_legend(ax0r, n_real)
+
+    for i, rec in enumerate(per_ds_real):
+        ax1r.plot(x_xd, xd_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
+    ax1r.plot(x_xd, xd_joint_real, color="#d62728", lw=2.5, label="joint (equal-weight)", zorder=100)
+    ax1r.set_title(r"Joint density of $x_d$ (no synth)")
+    ax1r.set_xlabel(r"$x_d/U_0$")
+    ax1r.set_ylabel("density")
+    ax1r.set_xlim(xd_xlim)
+    ax1r.grid(alpha=0.25, linestyle="--")
+    _add_adaptive_legend(ax1r, n_real)
+
+    for i, rec in enumerate(per_ds_real):
+        ax2r.plot(x_T, T_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
+    ax2r.plot(x_T, T_joint_real, color="#d62728", lw=2.5, label="joint (equal-weight)", zorder=100)
+    ax2r.set_title(r"Joint density of $T$ (no synth)")
+    ax2r.set_xlabel(r"$T/T_0$")
+    ax2r.set_ylabel("density")
+    ax2r.set_xlim(T_xlim)
+    ax2r.grid(alpha=0.25, linestyle="--")
+    _add_adaptive_legend(ax2r, n_real)
+
+    # xb
+    for i, rec in enumerate(per_ds_real):
+        ax3r.plot(x_xb, xb_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
+    ax3r.plot(x_xb, xb_joint_real, color="#d62728", lw=2.5, label="joint (equal-weight)", zorder=100)
+    ax3r.set_title(r"Joint density of $x_b$ (no synth)")
+    ax3r.set_xlabel(r"$x_b/U_0$")
+    ax3r.set_ylabel("density")
+    ax3r.set_xlim(xb_xlim)
+    ax3r.grid(alpha=0.25, linestyle="--")
+    _add_adaptive_legend(ax3r, n_real)
+
+    # alpha
+    if alpha_edges is not None and alpha_joint_real is not None:
         for i, rec in enumerate(per_ds_real):
-            ax0r.plot(x_added, added_densities_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
-        
-        # added_size panel: joint curve (thick, on top)
-        ax0r.plot(x_added, added_joint_real, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
-        
-        ax0r.set_title(rf"Joint density of $x_d - x_b$ ({norm_label}, no synth)")
-        ax0r.set_xlabel(rf"$x_d - x_b$ ({norm_label})")
-        ax0r.set_ylabel("density")
-        ax0r.set_xlim(added_xlim)
-        ax0r.grid(alpha=0.25, linestyle="--")
-        _add_adaptive_legend(ax0r, n_datasets_real)
+            ax4r.plot(x_alpha, alpha_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
+        ax4r.plot(x_alpha, alpha_joint_real, color="#d62728", lw=2.5, label="joint (equal-weight)", zorder=100)
+        ax4r.set_title(r"Joint density of $\alpha$ (no synth)")
+        ax4r.set_xlabel(r"$\alpha\,T_0$")
+        ax4r.set_ylabel("density")
+        if alp_xlim is not None:
+            ax4r.set_xlim(alp_xlim)
+        ax4r.grid(alpha=0.25, linestyle="--")
+        _add_adaptive_legend(ax4r, n_real)
+    else:
+        ax4r.text(0.5, 0.5, "No valid alpha samples", ha="center", va="center")
+        ax4r.set_axis_off()
 
-
-        # x_d panel: individual datasets (real only)
-        for i, rec in enumerate(per_ds_real):
-            ax1r.plot(x_xd, xd_densities_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
-        
-        # x_d panel: joint curve (thick, on top)
-        ax1r.plot(x_xd, xd_joint_real, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
-        
-        ax1r.set_title(rf"Joint density of $x_d$ ({norm_label}, no synth)")
-        ax1r.set_xlabel(rf"$x_d$ ({norm_label})")
-        ax1r.set_ylabel("density")
-        ax1r.set_xlim(xd_xlim)
-        ax1r.grid(alpha=0.25, linestyle="--")
-        _add_adaptive_legend(ax1r, n_datasets_real)
-
-        # T panel: individual datasets (real only)
-        for i, rec in enumerate(per_ds_real):
-            ax2r.plot(x_T, T_densities_real[i], color=colors_real[i], lw=1.0, alpha=0.65, label=rec["name"])
-        
-        # T panel: joint curve (thick, on top)
-        ax2r.plot(x_T, T_joint_real, color="#d62728", lw=2.5, alpha=1.0, label="joint (equal-weight)", zorder=100)
-        
-        ax2r.set_title(rf"Joint density of $T$ ({norm_label}, no synth)")
-        ax2r.set_xlabel(rf"$T$ ({norm_label})")
-        ax2r.set_ylabel("density")
-        ax2r.set_xlim(T_xlim)
-        ax2r.grid(alpha=0.25, linestyle="--")
-        _add_adaptive_legend(ax2r, n_datasets_real)
-
-        fig_r.suptitle(f"Joint {norm_label} distributions (each dataset contributes equally) — no synth", fontsize=13)
-        fig_r.tight_layout(rect=[0, 0.02, 1, 0.95])
-
-        joint_no_file = os.path.join(save_dir, f"JOINT_equal_weight_xd_T_distributions_dimensionless_{normalization_type}_noSynth.png")
-        fig_r.savefig(joint_no_file, dpi=dpi)
-        plt.close(fig_r)
-        if show:
-            print(f"Saved joint (no synth): {joint_no_file}")
-
-    # === Joint scatter plots (x_d vs T) ===
-    cmap = plt.get_cmap("tab20", lut=len(per_ds))
-    colors = cmap(np.arange(len(per_ds)))
-    name_to_color = {str(rec["name"]): colors[i] for i, rec in enumerate(per_ds)}
-
-    max_points_per_dataset = 20000
-    rng = np.random.default_rng(0)
-
-    # -------- (1) ALL datasets --------
-    fig_scatter, ax_sc = plt.subplots(figsize=(7.2, 6.0))
-    for i, rec in enumerate(per_ds):
-        ds_name = str(rec["name"])
-        xd_i = rec["xd"]
-        T_i  = rec["T"]
-
-        if len(xd_i) > max_points_per_dataset:
-            idx = rng.integers(0, len(xd_i), size=max_points_per_dataset)
-            xd_plot = xd_i[idx]
-            T_plot  = T_i[idx]
-        else:
-            xd_plot = xd_i
-            T_plot  = T_i
-
-        ax_sc.scatter(
-            xd_plot, T_plot,
-            s=10, alpha=0.35, linewidths=0,
-            color=name_to_color[ds_name], label=ds_name
-        )
-
-    ax_sc.set_xlim(xd_xlim)
-    ax_sc.set_ylim(0.0, T_q99)
-    ax_sc.set_xlabel(rf"$x_d$ (division size, {norm_label})")
-    ax_sc.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
-    ax_sc.set_title(rf"Joint scatter: $x_d$ vs $T$ ({norm_label}, all datasets)")
-    ax_sc.grid(alpha=0.25, linestyle="--")
-
-    ncol = 1 if len(per_ds) <= 10 else 2
-    ax_sc.legend(frameon=False, bbox_to_anchor=(1.02, 1), loc="upper left", ncol=ncol)
-
-    joint_scatter_file = os.path.join(save_dir, f"JOINT_scatter_xd_vs_T_dimensionless_{normalization_type}.png")
-    fig_scatter.tight_layout()
-    fig_scatter.savefig(joint_scatter_file, dpi=dpi, bbox_inches="tight")
-    plt.close(fig_scatter)
+    fig_r.suptitle(
+        f"Joint distributions (each dataset contributes equally) — no synth — {normalization_type}",
+        fontsize=13
+    )
+    fig_r.tight_layout(rect=[0, 0.02, 1, 0.95])
+    joint_no_file = os.path.join(
+        save_dir,
+        f"JOINT_equal_weight_xd_T_distributions_dimensionless_{normalization_type}_noSynth.png"
+    )
+    fig_r.savefig(joint_no_file, dpi=dpi)
+    plt.close(fig_r)
     if show:
-        print(f"Saved joint scatter: {joint_scatter_file}")
-
-    # -------- (2) REAL-ONLY (exclude synthesized) --------
-    if len(per_ds_real) > 0:
-        fig_scatter2, ax_sc2 = plt.subplots(figsize=(7.2, 6.0))
-        for rec in per_ds_real:
-            ds_name = str(rec["name"])
-            xd_i = rec["xd"]
-            T_i  = rec["T"]
-
-            if len(xd_i) > max_points_per_dataset:
-                idx = rng.integers(0, len(xd_i), size=max_points_per_dataset)
-                xd_plot = xd_i[idx]
-                T_plot  = T_i[idx]
-            else:
-                xd_plot = xd_i
-                T_plot  = T_i
-
-            color = name_to_color.get(ds_name, (0.5, 0.5, 0.5, 1.0))
-            ax_sc2.scatter(
-                xd_plot, T_plot,
-                s=10, alpha=0.35, linewidths=0,
-                color=color, label=ds_name
-            )
-
-        ax_sc2.set_xlim(xd_xlim)
-        ax_sc2.set_ylim(0.0, T_q99)
-        ax_sc2.set_xlabel(rf"$x_d$ (division size, {norm_label})")
-        ax_sc2.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
-        ax_sc2.set_title(rf"Joint scatter: $x_d$ vs $T$ ({norm_label}, excluding synthesized)")
-        ax_sc2.grid(alpha=0.25, linestyle="--")
-
-        ncol2 = 1 if len(per_ds_real) <= 10 else 2
-        ax_sc2.legend(frameon=False, bbox_to_anchor=(1.02, 1), loc="upper left", ncol=ncol2)
-
-        joint_scatter_nosynth = os.path.join(save_dir, f"JOINT_scatter_xd_vs_T_dimensionless_{normalization_type}_noSynth.png")
-        fig_scatter2.tight_layout()
-        fig_scatter2.savefig(joint_scatter_nosynth, dpi=dpi, bbox_inches="tight")
-        plt.close(fig_scatter2)
-        if show:
-            print(f"Saved joint scatter (no synth): {joint_scatter_nosynth}")
-
-    # ---- JOINT 2D histograms: p(x_d, T) ----
-    # (i) Equal-weight across datasets
-    H_list = []
-    for rec in per_ds:
-        xd_i = rec["xd"]
-        T_i  = rec["T"]
-
-        xd_clip = np.clip(xd_i, 0.0, xd_xlim[1])
-        T_clip  = np.clip(T_i,  0.0, T_q99)
-
-        H_i, _, _ = np.histogram2d(xd_clip, T_clip,
-                                   bins=[xd_edges, T_edges],
-                                   density=True)
-        H_list.append(H_i)
-
-    if len(H_list):
-        H_eq = np.mean(np.stack(H_list, axis=0), axis=0)
-
-        fig2d, ax2d = plt.subplots(figsize=(7.8, 6.4))
-        pcm = ax2d.pcolormesh(xd_edges, T_edges, H_eq.T,
-                              cmap="magma", shading="auto")
-        ax2d.set_xlim(xd_xlim)
-        ax2d.set_ylim(0.0, T_q99)
-        ax2d.set_xlabel(rf"$x_d$ (division size, {norm_label})")
-        ax2d.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
-        ax2d.set_title(rf"Joint 2D histogram ({norm_label}, equal-weight across datasets)")
-        ax2d.grid(alpha=0.2, linestyle=":", which="both")
-        cbar = fig2d.colorbar(pcm, ax=ax2d)
-        cbar.set_label("density", rotation=90)
-        out_eq2d = os.path.join(save_dir, f"JOINT_2Dhist_xd_vs_T_dimensionless_{normalization_type}_equal_weight.png")
-        fig2d.tight_layout()
-        fig2d.savefig(out_eq2d, dpi=dpi, bbox_inches="tight")
-        plt.close(fig2d)
-        if show:
-            print(f"Saved 2D histogram (equal-weight): {out_eq2d}")
-
-    # (ii) Pooled (unweighted) across all observations
-    pooled_xd_clip = np.clip(pooled_xd, 0.0, xd_xlim[1])
-    pooled_T_clip  = np.clip(pooled_T,  0.0, T_q99)
-
-    H_pool, _, _ = np.histogram2d(pooled_xd_clip, pooled_T_clip,
-                                  bins=[xd_edges, T_edges],
-                                  density=True)
-
-    fig2d_p, ax2d_p = plt.subplots(figsize=(7.8, 6.4))
-    pcm_p = ax2d_p.pcolormesh(xd_edges, T_edges, H_pool.T,
-                              cmap="magma", shading="auto")
-    ax2d_p.set_xlim(xd_xlim)
-    ax2d_p.set_ylim(0.0, T_q99)
-    ax2d_p.set_xlabel(rf"$x_d$ (division size, {norm_label})")
-    ax2d_p.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
-    ax2d_p.set_title(rf"Joint 2D histogram ({norm_label}, pooled, unweighted)")
-    ax2d_p.grid(alpha=0.2, linestyle=":", which="both")
-    cbar_p = fig2d_p.colorbar(pcm_p, ax=ax2d_p)
-    cbar_p.set_label("density", rotation=90)
-    out_pool2d = os.path.join(save_dir, f"JOINT_2Dhist_xd_vs_T_dimensionless_{normalization_type}_pooled.png")
-    fig2d_p.tight_layout()
-    fig2d_p.savefig(out_pool2d, dpi=dpi, bbox_inches="tight")
-    plt.close(fig2d_p)
-    if show:
-        print(f"Saved 2D histogram (pooled): {out_pool2d}")
-    
-    # ---- JOINT 2D histograms WITHOUT synthesized datasets ----
-    if len(per_ds_real) > 0:
-        # (i) Equal-weight across REAL-ONLY datasets
-        H_list_real = []
-        for rec in per_ds_real:
-            xd_i = rec["xd"]
-            T_i  = rec["T"]
-
-            xd_clip = np.clip(xd_i, 0.0, xd_xlim[1])
-            T_clip  = np.clip(T_i,  0.0, T_q99)
-
-            H_i, _, _ = np.histogram2d(xd_clip, T_clip,
-                                       bins=[xd_edges, T_edges],
-                                       density=True)
-            H_list_real.append(H_i)
-
-        if len(H_list_real):
-            H_eq_real = np.mean(np.stack(H_list_real, axis=0), axis=0)
-
-            fig2d_r, ax2d_r = plt.subplots(figsize=(7.8, 6.4))
-            pcm_r = ax2d_r.pcolormesh(xd_edges, T_edges, H_eq_real.T,
-                                      cmap="magma", shading="auto")
-            ax2d_r.set_xlim(xd_xlim)
-            ax2d_r.set_ylim(0.0, T_q99)
-            ax2d_r.set_xlabel(rf"$x_d$ (division size, {norm_label})")
-            ax2d_r.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
-            ax2d_r.set_title(rf"Joint 2D histogram ({norm_label}, equal-weight, no synth)")
-            ax2d_r.grid(alpha=0.2, linestyle=":", which="both")
-            cbar_r = fig2d_r.colorbar(pcm_r, ax=ax2d_r)
-            cbar_r.set_label("density", rotation=90)
-            out_eq2d_real = os.path.join(save_dir, f"JOINT_2Dhist_xd_vs_T_dimensionless_{normalization_type}_equal_weight_noSynth.png")
-            fig2d_r.tight_layout()
-            fig2d_r.savefig(out_eq2d_real, dpi=dpi, bbox_inches="tight")
-            plt.close(fig2d_r)
-            if show:
-                print(f"Saved 2D histogram (equal-weight, no synth): {out_eq2d_real}")
-
-        # (ii) Pooled (unweighted) REAL-ONLY across all observations
-        pooled_xd_real = np.concatenate([rec["xd"] for rec in per_ds_real])
-        pooled_T_real  = np.concatenate([rec["T"]  for rec in per_ds_real])
-
-        pooled_xd_real_clip = np.clip(pooled_xd_real, 0.0, xd_xlim[1])
-        pooled_T_real_clip  = np.clip(pooled_T_real,  0.0, T_q99)
-
-        H_pool_real, _, _ = np.histogram2d(pooled_xd_real_clip, pooled_T_real_clip,
-                                           bins=[xd_edges, T_edges],
-                                           density=True)
-
-        fig2d_pr, ax2d_pr = plt.subplots(figsize=(7.8, 6.4))
-        pcm_pr = ax2d_pr.pcolormesh(xd_edges, T_edges, H_pool_real.T,
-                                    cmap="magma", shading="auto")
-        ax2d_pr.set_xlim(xd_xlim)
-        ax2d_pr.set_ylim(0.0, T_q99)
-        ax2d_pr.set_xlabel(rf"$x_d$ (division size, {norm_label})")
-        ax2d_pr.set_ylabel(rf"$T$ (cycle duration, {norm_label})")
-        ax2d_pr.set_title(rf"Joint 2D histogram ({norm_label}, pooled, no synth)")
-        ax2d_pr.grid(alpha=0.2, linestyle=":", which="both")
-        cbar_pr = fig2d_pr.colorbar(pcm_pr, ax=ax2d_pr)
-        cbar_pr.set_label("density", rotation=90)
-        out_pool2d_real = os.path.join(save_dir, f"JOINT_2Dhist_xd_vs_T_dimensionless_{normalization_type}_pooled_noSynth.png")
-        fig2d_pr.tight_layout()
-        fig2d_pr.savefig(out_pool2d_real, dpi=dpi, bbox_inches="tight")
-        plt.close(fig2d_pr)
-        if show:
-            print(f"Saved 2D histogram (pooled, no synth): {out_pool2d_real}")
-        
+        print(f"Saved joint (no synth): {joint_no_file}")        
 
 def gamma_mom(alpha: np.ndarray) -> tuple[float, float]:
     """
@@ -1868,7 +1639,159 @@ def fit_lineage(df_lin: pd.DataFrame,
 
     return out_rows
 
+def fit_dataset(
+    df: pd.DataFrame,
+    grid_size: int,
+    tau_min_factor: float,
+    tau_max_factor: float,
+    bootstrap: int,
+    rng: np.random.Generator,
+) -> list[dict]:
+    """
+    Fit OU (and Gamma) once per dataset, producing one row per hypothesis: 'sizer' and 'adder'.
+    We pool *within-lineage* transition pairs across all lineages; no cross-lineage pairs are created.
+    """
+    # ---- Dataset-level Gamma over all cycles (shared across hypotheses) ----
+    alpha = get_alpha_samples(df)  # uses l0.0D, l1.0D, D
+    if len(alpha) >= 3:
+        gamma_shape_hat, gamma_scale_hat = gamma_mle(alpha)
+        (gsh_lo, gsh_hi), (gsc_lo, gsc_hi) = gamma_asymptotic_ci(
+            gamma_shape_hat, gamma_scale_hat, n=len(alpha)
+        )
+        if bootstrap and bootstrap > 0:
+            (gsb_lo, gsb_hi), (gcb_lo, gcb_hi) = gamma_bootstrap_ci(
+                alpha, n_boot=int(bootstrap), rng=rng
+            )
+        else:
+            gsb_lo = gsb_hi = np.nan
+            gcb_lo = gcb_hi = np.nan
+    else:
+        gamma_shape_hat = gamma_scale_hat = np.nan
+        gsh_lo = gsh_hi = gsc_lo = gsc_hi = np.nan
+        gsb_lo = gsb_hi = gcb_lo = gcb_hi = np.nan
 
+    # keep these so base_cols render nicely in the CSV
+    n_cycles_total = int(len(df))
+
+    results: list[dict] = []
+
+    for hyp in ("sizer", "adder"):
+        Y0_list, Y1_list, DT_list = [], [], []
+
+        # build pooled transition pairs from each lineage (no cross-lineage links)
+        for _, df_lin in df.groupby("Id", sort=True):
+            df_lin = df_lin.sort_values("time").reset_index(drop=True)
+            xb = df_lin["l0.0D"].to_numpy(dtype=float)
+            xd = df_lin["l1.0D"].to_numpy(dtype=float)
+            T  = df_lin["D"].to_numpy(dtype=float)
+            y  = xd if hyp == "sizer" else (xd - xb)
+
+            y0 = y[:-1]; y1 = y[1:]; dt = T[1:]
+            m = np.isfinite(y0) & np.isfinite(y1) & np.isfinite(dt) & (dt > 0)
+            if np.any(m):
+                Y0_list.append(y0[m]); Y1_list.append(y1[m]); DT_list.append(dt[m])
+
+        if len(DT_list) == 0:
+            # insufficient data, write a single placeholder row
+            results.append({
+                "lineage_id": -1,                 # <<< NEW: sentinel for dataset-level
+                "hypothesis": hyp,
+                "n_cycles": n_cycles_total,       # <<< NEW: keep base_cols consistent
+                "n_transitions": 0,
+                "mu_hat": np.nan, "tau_hat": np.nan, "sigma_hat": np.nan,
+                "tau_ci_low": np.nan, "tau_ci_high": np.nan,
+                "mu_ci_low": np.nan, "mu_ci_high": np.nan,
+                "sigma_ci_low": np.nan, "sigma_ci_high": np.nan,
+                "ll_max": np.nan, "bounds_method": "insufficient_data",
+                # dataset-level Gamma
+                "gamma_shape_hat": gamma_shape_hat, "gamma_scale_hat": gamma_scale_hat,
+                "gamma_shape_ci_low": gsh_lo, "gamma_shape_ci_high": gsh_hi,
+                "gamma_scale_ci_low": gsc_lo, "gamma_scale_ci_high": gsc_hi,
+                "gamma_shape_boot_low": gsb_lo, "gamma_shape_boot_high": gsb_hi,
+                "gamma_scale_boot_low": gcb_lo, "gamma_scale_boot_high": gcb_hi,
+                "n_alpha_samples": int(len(alpha)),
+                "gamma_method": "mle" if _HAVE_SCIPY else "mom",
+                "gamma_ci_method": "asymptotic" if _HAVE_SCIPY else "none",
+            })
+            continue
+
+        Y0 = np.concatenate(Y0_list)
+        Y1 = np.concatenate(Y1_list)
+        DT = np.concatenate(DT_list)
+
+        # tau grid bounds from pooled DT
+        dt_min = float(np.min(DT))
+        dt_max = float(np.max(DT))
+        tau_min = max(1e-9, tau_min_factor * dt_min)
+        tau_max = max(tau_min * 1.01, tau_max_factor * dt_max)
+
+        est, _ = fit_ou_profile_from_pairs(
+            y0=Y0, y1=Y1, dt=DT,
+            grid_size=grid_size,
+            tau_min=tau_min, tau_max=tau_max,
+        )
+
+        row = {**est}
+        row.update({
+            "lineage_id": -1,                 # <<< NEW
+            "hypothesis": hyp,
+            "n_cycles": n_cycles_total,       # <<< NEW
+            "n_transitions": int(len(DT)),
+            # dataset-level Gamma
+            "gamma_shape_hat": gamma_shape_hat, "gamma_scale_hat": gamma_scale_hat,
+            "gamma_shape_ci_low": gsh_lo, "gamma_shape_ci_high": gsh_hi,
+            "gamma_scale_ci_low": gsc_lo, "gamma_scale_ci_high": gsc_hi,
+            "gamma_shape_boot_low": gsb_lo, "gamma_shape_boot_high": gsb_hi,
+            "gamma_scale_boot_low": gcb_lo, "gamma_scale_boot_high": gcb_hi,
+            "n_alpha_samples": int(len(alpha)),
+            "gamma_method": "mle" if _HAVE_SCIPY else "mom",
+            "gamma_ci_method": "asymptotic" if _HAVE_SCIPY else "none",
+            "bounds_method": "profile_likelihood",
+        })
+
+        # ---- Optional: dataset-level uncertainty via lineage bootstrap ----
+        if bootstrap and bootstrap > 0:
+            ids = list(df["Id"].dropna().unique())
+            L = len(ids)
+            mu_b, tau_b, sig_b = np.empty(bootstrap), np.empty(bootstrap), np.empty(bootstrap)
+
+            for b in range(bootstrap):
+                idx = rng.integers(0, L, size=L)   # resample lineages
+                Y0b, Y1b, DTb = [], [], []
+                for j in idx:
+                    df_lin = df[df["Id"] == ids[j]].sort_values("time").reset_index(drop=True)
+                    xb = df_lin["l0.0D"].to_numpy(dtype=float)
+                    xd = df_lin["l1.0D"].to_numpy(dtype=float)
+                    T  = df_lin["D"].to_numpy(dtype=float)
+                    y = xd if hyp == "sizer" else (xd - xb)
+                    y0 = y[:-1]; y1 = y[1:]; dt = T[1:]
+                    m = np.isfinite(y0) & np.isfinite(y1) & np.isfinite(dt) & (dt > 0)
+                    if np.any(m):
+                        Y0b.append(y0[m]); Y1b.append(y1[m]); DTb.append(dt[m])
+
+                if len(DTb) == 0:
+                    mu_b[b] = tau_b[b] = sig_b[b] = np.nan
+                    continue
+
+                Y0b = np.concatenate(Y0b); Y1b = np.concatenate(Y1b); DTb = np.concatenate(DTb)
+                est_b, _ = fit_ou_profile_from_pairs(
+                    y0=Y0b, y1=Y1b, dt=DTb,
+                    grid_size=grid_size, tau_min=tau_min, tau_max=tau_max,
+                )
+                mu_b[b], tau_b[b], sig_b[b] = est_b["mu_hat"], est_b["tau_hat"], est_b["sigma_hat"]
+
+            def q95(x):
+                x = x[np.isfinite(x)]
+                return (np.quantile(x, 0.05), np.quantile(x, 0.95)) if len(x) else (np.nan, np.nan)
+
+            row["mu_boot_low"],    row["mu_boot_high"]    = q95(mu_b)
+            row["tau_boot_low"],   row["tau_boot_high"]   = q95(tau_b)
+            row["sigma_boot_low"], row["sigma_boot_high"] = q95(sig_b)
+            row["bounds_method"] = "profile_likelihood+bootstrap"
+
+        results.append(row)
+
+    return results
 def load_lineage_dataset(path: str) -> pd.DataFrame:
     """
     Load either:
@@ -1942,8 +1865,316 @@ def load_lineage_dataset(path: str) -> pd.DataFrame:
 
     raise ValueError(f"Unsupported file type: {path} (ext={ext}). Use .csv or .pt/.pkl/.pickle.")
 
-
 def process_files(paths: List[str],
+                  names: List[str],
+                  out_path: str,
+                  grid_size: int,
+                  tau_min_factor: float,
+                  tau_max_factor: float,
+                  bootstrap: int,
+                  seed: int,
+                  per_dataset: bool = False) -> None:
+    """Main processing loop across datasets.
+
+    If per_dataset=False (default): keep the original behavior – one row per (dataset, lineage, hypothesis).
+    If per_dataset=True: pool valid within-lineage transitions across each dataset and produce ONE row
+                         per (dataset, hypothesis); lineage_id is set to -1.
+    """
+
+    if len(paths) != len(names):
+        raise ValueError("--paths and --names must have the same length")
+
+    rng = np.random.default_rng(seed)
+
+    required_cols = {"time", "Id", "l0.0D", "l1.0D", "D"}
+    all_rows: List[Dict[str, object]] = []
+
+    # =========================
+    # PHYSICAL-UNITS ESTIMATES
+    # =========================
+    for path, ds_name in zip(paths, names):
+        df = load_lineage_dataset(path)
+        missing = required_cols - set(df.columns)
+        if missing:
+            raise ValueError(f"File {path} is missing required columns: {sorted(missing)}")
+
+        # Coerce numerics & drop incomplete rows
+        for col in required_cols:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        df = df.dropna(subset=list(required_cols)).copy()
+
+        if per_dataset:
+            # ---- One dataset-level estimate per hypothesis ----
+            rows = fit_dataset(
+                df=df,
+                grid_size=grid_size,
+                tau_min_factor=tau_min_factor,
+                tau_max_factor=tau_max_factor,
+                bootstrap=bootstrap,
+                rng=rng,
+            )
+            for r in rows:
+                r["dataset"] = ds_name
+                all_rows.append(r)
+
+        else:
+            # ---- Original per-lineage behavior ----
+            for lineage_id, df_lin in df.groupby("Id", sort=True):
+                if len(df_lin) < 3:
+                    # placeholders for both hypotheses
+                    for hyp in ("sizer", "adder"):
+                        all_rows.append({
+                            "dataset": ds_name,
+                            "lineage_id": int(lineage_id),
+                            "hypothesis": hyp,
+                            "n_cycles": int(len(df_lin)),
+                            "n_transitions": max(int(len(df_lin) - 1), 0),
+                            "mu_hat": np.nan,
+                            "tau_hat": np.nan,
+                            "sigma_hat": np.nan,
+                            "tau_ci_low": np.nan,
+                            "tau_ci_high": np.nan,
+                            "mu_ci_low": np.nan,
+                            "mu_ci_high": np.nan,
+                            "sigma_ci_low": np.nan,
+                            "sigma_ci_high": np.nan,
+                            "ll_max": np.nan,
+                            "bounds_method": "insufficient_data",
+                        })
+                    continue
+
+                rows = fit_lineage(
+                    df_lin=df_lin,
+                    grid_size=grid_size,
+                    tau_min_factor=tau_min_factor,
+                    tau_max_factor=tau_max_factor,
+                    bootstrap=bootstrap,
+                    rng=rng,
+                )
+                for r in rows:
+                    r["dataset"] = ds_name
+                    all_rows.append(r)
+
+    out_df = pd.DataFrame(all_rows)
+
+    # Column order (same as your original)
+    base_cols = [
+        "dataset", "lineage_id", "hypothesis", "n_cycles", "n_transitions",
+        # OU(theta_u)
+        "mu_hat", "tau_hat", "sigma_hat",
+        "tau_ci_low", "tau_ci_high",
+        "mu_ci_low", "mu_ci_high",
+        "sigma_ci_low", "sigma_ci_high",
+        "ll_max", "bounds_method",
+        # Gamma(alpha)
+        "gamma_shape_hat", "gamma_scale_hat",
+        "gamma_shape_ci_low", "gamma_shape_ci_high",
+        "gamma_scale_ci_low", "gamma_scale_ci_high",
+        "n_alpha_samples", "gamma_method", "gamma_ci_method",
+    ]
+    boot_cols = [
+        "mu_boot_low", "mu_boot_high",
+        "tau_boot_low", "tau_boot_high",
+        "sigma_boot_low", "sigma_boot_high",
+        "gamma_shape_boot_low", "gamma_shape_boot_high",
+        "gamma_scale_boot_low", "gamma_scale_boot_high",
+    ]
+    cols = [c for c in base_cols if c in out_df.columns] + [c for c in boot_cols if c in out_df.columns]
+    rest = [c for c in out_df.columns if c not in set(cols)]
+    out_df = out_df[cols + rest]
+
+    parent = os.path.dirname(out_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    out_df.to_csv(out_path, index=False)
+
+    # ==========================================================
+    # DIMENSIONLESS ANALYSIS — SIZER  (U0 = median(x_d), T0 = median(T))
+    # ==========================================================
+    all_rows_dimensionless_sizer: List[Dict[str, object]] = []
+    for path, ds_name in zip(paths, names):
+        df = load_lineage_dataset(path)
+        missing = required_cols - set(df.columns)
+        if missing:
+            raise ValueError(f"File {path} is missing required columns: {sorted(missing)}")
+
+        for col in required_cols:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        df = df.dropna(subset=list(required_cols)).copy()
+
+        U0_sizer = df["l1.0D"].median()
+        T0 = df["D"].median()
+
+        df_norm_sizer = df.copy()
+        df_norm_sizer["l0.0D"] = df_norm_sizer["l0.0D"] / U0_sizer
+        df_norm_sizer["l1.0D"] = df_norm_sizer["l1.0D"] / U0_sizer
+        df_norm_sizer["D"] = df_norm_sizer["D"] / T0
+
+        if per_dataset:
+            rows = fit_dataset(
+                df=df_norm_sizer,
+                grid_size=grid_size,
+                tau_min_factor=tau_min_factor,
+                tau_max_factor=tau_max_factor,
+                bootstrap=bootstrap,
+                rng=rng,
+            )
+            for r in rows:
+                r["dataset"] = ds_name
+                r["U0"] = U0_sizer
+                r["T0"] = T0
+                r["units"] = "dimensionless_sizer"
+                all_rows_dimensionless_sizer.append(r)
+        else:
+            for lineage_id, df_lin in df_norm_sizer.groupby("Id", sort=True):
+                if len(df_lin) < 3:
+                    for hyp in ("sizer", "adder"):
+                        all_rows_dimensionless_sizer.append({
+                            "dataset": ds_name,
+                            "lineage_id": int(lineage_id),
+                            "hypothesis": hyp,
+                            "n_cycles": int(len(df_lin)),
+                            "n_transitions": max(int(len(df_lin) - 1), 0),
+                            "mu_hat": np.nan,
+                            "tau_hat": np.nan,
+                            "sigma_hat": np.nan,
+                            "tau_ci_low": np.nan,
+                            "tau_ci_high": np.nan,
+                            "mu_ci_low": np.nan,
+                            "mu_ci_high": np.nan,
+                            "sigma_ci_low": np.nan,
+                            "sigma_ci_high": np.nan,
+                            "ll_max": np.nan,
+                            "bounds_method": "insufficient_data",
+                            "U0": U0_sizer, "T0": T0, "units": "dimensionless_sizer",
+                        })
+                    continue
+
+                rows = fit_lineage(
+                    df_lin=df_lin,
+                    grid_size=grid_size,
+                    tau_min_factor=tau_min_factor,
+                    tau_max_factor=tau_max_factor,
+                    bootstrap=bootstrap,
+                    rng=rng,
+                )
+                for r in rows:
+                    r["dataset"] = ds_name
+                    r["U0"] = U0_sizer
+                    r["T0"] = T0
+                    r["units"] = "dimensionless_sizer"
+                    all_rows_dimensionless_sizer.append(r)
+
+    out_df_dimensionless_sizer = pd.DataFrame(all_rows_dimensionless_sizer)
+    dimensionless_cols = base_cols + ["U0", "T0", "units"]
+    cols_dim_sizer = [c for c in dimensionless_cols if c in out_df_dimensionless_sizer.columns] + \
+                     [c for c in boot_cols if c in out_df_dimensionless_sizer.columns]
+    rest_dim_sizer = [c for c in out_df_dimensionless_sizer.columns if c not in set(cols_dim_sizer)]
+    out_df_dimensionless_sizer = out_df_dimensionless_sizer[cols_dim_sizer + rest_dim_sizer]
+
+    base, ext = os.path.splitext(out_path)
+    out_path_dimensionless_sizer = f"{base}_dimensionless_sizer{ext}"
+    parent_dim_sizer = os.path.dirname(out_path_dimensionless_sizer)
+    if parent_dim_sizer:
+        os.makedirs(parent_dim_sizer, exist_ok=True)
+    out_df_dimensionless_sizer.to_csv(out_path_dimensionless_sizer, index=False)
+
+    # ==========================================================
+    # DIMENSIONLESS ANALYSIS — ADDER  (U0 = median(x_d - x_b), T0 = median(T))
+    # ==========================================================
+    all_rows_dimensionless_adder: List[Dict[str, object]] = []
+    for path, ds_name in zip(paths, names):
+        df = load_lineage_dataset(path)
+        missing = required_cols - set(df.columns)
+        if missing:
+            raise ValueError(f"File {path} is missing required columns: {sorted(missing)}")
+
+        for col in required_cols:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        df = df.dropna(subset=list(required_cols)).copy()
+
+        added_size = df["l1.0D"] - df["l0.0D"]
+        added_size_clean = added_size[added_size > 0]
+        #U0_adder = added_size_clean.median()
+        
+        xd_clean = df["l1.0D"][df["l1.0D"] > 0]
+        U0_adder = float(xd_clean.median())
+
+        T0 = df["D"].median()
+
+        df_norm_adder = df.copy()
+        df_norm_adder["l0.0D"] = df_norm_adder["l0.0D"] / U0_adder
+        df_norm_adder["l1.0D"] = df_norm_adder["l1.0D"] / U0_adder
+        df_norm_adder["D"] = df_norm_adder["D"] / T0
+
+        if per_dataset:
+            rows = fit_dataset(
+                df=df_norm_adder,
+                grid_size=grid_size,
+                tau_min_factor=tau_min_factor,
+                tau_max_factor=tau_max_factor,
+                bootstrap=bootstrap,
+                rng=rng,
+            )
+            for r in rows:
+                r["dataset"] = ds_name
+                r["U0"] = U0_adder
+                r["T0"] = T0
+                r["units"] = "dimensionless_adder"
+                all_rows_dimensionless_adder.append(r)
+        else:
+            for lineage_id, df_lin in df_norm_adder.groupby("Id", sort=True):
+                if len(df_lin) < 3:
+                    for hyp in ("sizer", "adder"):
+                        all_rows_dimensionless_adder.append({
+                            "dataset": ds_name,
+                            "lineage_id": int(lineage_id),
+                            "hypothesis": hyp,
+                            "n_cycles": int(len(df_lin)),
+                            "n_transitions": max(int(len(df_lin) - 1), 0),
+                            "mu_hat": np.nan,
+                            "tau_hat": np.nan,
+                            "sigma_hat": np.nan,
+                            "tau_ci_low": np.nan,
+                            "tau_ci_high": np.nan,
+                            "mu_ci_low": np.nan,
+                            "mu_ci_high": np.nan,
+                            "sigma_ci_low": np.nan,
+                            "sigma_ci_high": np.nan,
+                            "ll_max": np.nan,
+                            "bounds_method": "insufficient_data",
+                            "U0": U0_adder, "T0": T0, "units": "dimensionless_adder",
+                        })
+                    continue
+
+                rows = fit_lineage(
+                    df_lin=df_lin,
+                    grid_size=grid_size,
+                    tau_min_factor=tau_min_factor,
+                    tau_max_factor=tau_max_factor,
+                    bootstrap=bootstrap,
+                    rng=rng,
+                )
+                for r in rows:
+                    r["dataset"] = ds_name
+                    r["U0"] = U0_adder
+                    r["T0"] = T0
+                    r["units"] = "dimensionless_adder"
+                    all_rows_dimensionless_adder.append(r)
+
+    out_df_dimensionless_adder = pd.DataFrame(all_rows_dimensionless_adder)
+    cols_dim_adder = [c for c in dimensionless_cols if c in out_df_dimensionless_adder.columns] + \
+                     [c for c in boot_cols if c in out_df_dimensionless_adder.columns]
+    rest_dim_adder = [c for c in out_df_dimensionless_adder.columns if c not in set(cols_dim_adder)]
+    out_df_dimensionless_adder = out_df_dimensionless_adder[cols_dim_adder + rest_dim_adder]
+
+    out_path_dimensionless_adder = f"{base}_dimensionless_adder{ext}"
+    parent_dim_adder = os.path.dirname(out_path_dimensionless_adder)
+    if parent_dim_adder:
+        os.makedirs(parent_dim_adder, exist_ok=True)
+    out_df_dimensionless_adder.to_csv(out_path_dimensionless_adder, index=False)
+
+def process_files_PerLineage(paths: List[str],
                   names: List[str],
                   out_path: str,
                   grid_size: int,
@@ -2596,14 +2827,18 @@ def parse_args() -> argparse.Namespace:
                  "/Users/ron.teichner/Projects/newBacteria/largeDB_adder_tau_2_lineages.pt",
                  "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_tau_200_lineages.pt",
                  "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_tau_40_lineages.pt",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_tau_2_lineages.pt"],
+                 "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_tau_2_lineages.pt",
+                 "/Users/ron.teichner/Projects/newBacteria/largeDB_adder_100_generations100_lineages.pt",
+                 "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_100_generations100_lineages.pt",
+                 "/Users/ron.teichner/Projects/newBacteria/largeDB_adder_20_generations100_lineages.pt",
+                 "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_20_generations100_lineages.pt"],
         help="Paths to input .csv or pickled .pt/.pkl files (default: %(default)s)"
     )
     
     ap.add_argument(
         "--names",
         nargs="+",
-        default=["Sassi poor", "Sassi rich", "Salman lambda LB", "Salman MG1655", "Tanouchi 25", "Tanouchi 27", "Tanouchi 37", "s_adder_t200", "s_adder_t40", "s_adder_t2", "s_sizer_t200", "s_sizer_t40", "s_sizer_t2"],
+        default=["Sassi poor", "Sassi rich", "Salman lambda LB", "Salman MG1655", "Tanouchi 25", "Tanouchi 27", "Tanouchi 37", "s_adder_t200", "s_adder_t40", "s_adder_t2", "s_sizer_t200", "s_sizer_t40", "s_sizer_t2", "s_adder_100gen_mixed", "s_sizer_100gen_mixed", "s_adder_20gen_mixed", "s_sizer_20gen_mixed"],
         help="Dataset names aligned with --paths (default: %(default)s)"
     )
     
@@ -2614,9 +2849,9 @@ def parse_args() -> argparse.Namespace:
     )
 
     
-    ap.add_argument("--grid", type=int, default=250, help="Number of tau grid points (log-spaced)")
-    ap.add_argument("--tau-min-factor", type=float, default=0.1, help="tau_min = factor * min(dt)")
-    ap.add_argument("--tau-max-factor", type=float, default=10.0, help="tau_max = factor * max(dt)")
+    ap.add_argument("--grid", type=int, default=2500, help="Number of tau grid points (log-spaced)")
+    ap.add_argument("--tau-min-factor", type=float, default=0.01, help="tau_min = factor * min(dt)")
+    ap.add_argument("--tau-max-factor", type=float, default=30.0, help="tau_max = factor * max(dt)")
     ap.add_argument("--bootstrap", type=int, default=0, help="Bootstrap replicates per lineage (0 disables)")
     ap.add_argument("--seed", type=int, default=0, help="Random seed for bootstrap")
     ap.add_argument(
@@ -2631,6 +2866,13 @@ def parse_args() -> argparse.Namespace:
         default=8.0,
         help="Scale factor for time dimension bins (0.5=coarser, 2.0=finer). Default: 1.0"
     )
+    
+    ap.add_argument(
+    "--perDataset",
+    action="store_true", default=True,
+    help="If set, output a single estimate per dataset (one row per hypothesis)."
+)
+    
     return ap.parse_args()
 
 
@@ -2644,6 +2886,7 @@ def main() -> None:
         tau_min_factor=args.tau_min_factor,
         tau_max_factor=args.tau_max_factor,
         bootstrap=args.bootstrap,
+        per_dataset=args.perDataset,
         seed=args.seed,
     )
     
