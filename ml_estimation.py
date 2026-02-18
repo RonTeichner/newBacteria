@@ -52,12 +52,36 @@ from typing import Dict, Tuple, List, Optional
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-
+from tqdm.auto import tqdm
 import torch
 import torch.nn as nn
 
 # Use float64 for numerical robustness
 torch.set_default_dtype(torch.float64)
+
+def _xlim_from_pooled(x: np.ndarray, q=(0.005, 0.995), pad_frac=0.03):
+    """
+    Robust x-limits from pooled data.
+    q: quantile range to keep (e.g. 0.5%..99.5%)
+    pad_frac: pad as fraction of (hi-lo)
+    """
+    x = np.asarray(x, dtype=float)
+    x = x[np.isfinite(x)]
+    if x.size == 0:
+        return None
+
+    lo = float(np.quantile(x, q[0]))
+    hi = float(np.quantile(x, q[1]))
+
+    # Fallbacks if quantiles collapse
+    if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+        lo = float(np.min(x))
+        hi = float(np.max(x))
+        if hi <= lo:
+            hi = lo + 1.0
+
+    pad = pad_frac * (hi - lo)
+    return lo - pad, hi + pad
 
 def plot_ml_summary_from_csv(
     csv_path: str,
@@ -70,9 +94,10 @@ def plot_ml_summary_from_csv(
     """
     Create summary plots from the per-lineage output CSV produced by ml_estimation.py.
 
-    Produces:
-      - Pooled plots across all datasets (if make_pooled=True)
-      - Per-dataset plots in separate subfolders (if make_per_dataset=True)
+    NEW:
+      - log_r_hist.png becomes a 1x2 figure: PDF (hist) + CDF (empirical), side-by-side.
+      - In POOLED/, additionally create a figure with per-dataset PDF & CDF curves,
+        plus the pooled distribution ("union") on both panels.
 
     Returns
     -------
@@ -85,6 +110,8 @@ def plot_ml_summary_from_csv(
     import matplotlib.pyplot as plt
 
     df = pd.read_csv(csv_path)
+    
+    
 
     if save_dir is None:
         save_dir = os.path.join(os.path.dirname(os.path.abspath(csv_path)), "summary_plots")
@@ -107,10 +134,123 @@ def plot_ml_summary_from_csv(
         x = np.asarray(x, dtype=float)
         return x[np.isfinite(x)]
 
+    # Helper: empirical CDF
+    def _ecdf(x: np.ndarray):
+        x = np.asarray(x, dtype=float)
+        x = x[np.isfinite(x)]
+        if x.size == 0:
+            return np.array([]), np.array([])
+        xs = np.sort(x)
+        ys = np.arange(1, xs.size + 1, dtype=float) / float(xs.size)
+        return xs, ys
+
+    # Helper: common bin edges (for comparability)
+    def _common_hist_edges(x: np.ndarray, bins=40):
+        x = np.asarray(x, dtype=float)
+        x = x[np.isfinite(x)]
+        if x.size == 0:
+            return None
+        # robust trimming to avoid extreme tails dominating bins
+        lo = np.quantile(x, 0.005)
+        hi = np.quantile(x, 0.995)
+        if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+            lo, hi = float(np.min(x)), float(np.max(x))
+            if hi <= lo:
+                hi = lo + 1.0
+        return np.linspace(lo, hi, int(bins) + 1)
+
+    pooled_xlim = None
+    if "log_r" in df.columns:
+        pooled_xlim = _xlim_from_pooled(_finite(df["log_r"]))
+        
     # Determine a stable label ordering
     labels = sorted(set(df["truth"].unique()) | set(df["pred"].unique()))
     preferred = ["sizer", "adder", "undetermined", "unknown"]
     labels = [x for x in preferred if x in labels] + [x for x in labels if x not in preferred]
+
+    # ---------- NEW: pooled per-dataset PDF & CDF figure ----------
+    def _plot_logr_pooled_per_dataset(all_df: "pd.DataFrame", out_dir: str, title_suffix: str = "") -> None:
+        """
+        In POOLED/, plot PDF and CDF of log_r for each dataset as curves, plus pooled union.
+        Requires columns: dataset, log_r.
+        """
+        if "dataset" not in all_df.columns or "log_r" not in all_df.columns:
+            return
+
+        # finite pooled data
+        pooled_lr = _finite(all_df["log_r"])
+        if pooled_lr.size == 0:
+            return
+
+        # common edges for PDF curves
+        edges = _common_hist_edges(pooled_lr, bins=60)
+        if edges is None:
+            return
+        mids = 0.5 * (edges[:-1] + edges[1:])
+
+        # group by dataset
+        groups = list(all_df.groupby("dataset", sort=True))
+        n_ds = len(groups)
+        if n_ds == 0:
+            return
+
+        cmap = plt.get_cmap("tab10" if n_ds <= 10 else "tab20")
+        colors = [cmap(i % cmap.N) for i in range(n_ds)]
+
+        fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.4))
+
+        # per-dataset curves
+        for i, (ds_name, sub) in enumerate(groups):
+            lr = _finite(sub["log_r"])
+            if lr.size == 0:
+                continue
+
+            # PDF curve via histogram density on common edges
+            h, _ = np.histogram(lr, bins=edges, density=True)
+            ax_pdf.plot(mids, h, lw=1.2, alpha=0.75, color=colors[i], label=str(ds_name))
+
+            # CDF curve via ECDF
+            xs, ys = _ecdf(lr)
+            if xs.size:
+                ax_cdf.plot(xs, ys, lw=1.2, alpha=0.75, color=colors[i], label=str(ds_name))
+
+        # pooled / union overlay
+        h_pool, _ = np.histogram(pooled_lr, bins=edges, density=True)
+        ax_pdf.plot(mids, h_pool, color="k", lw=2.3, alpha=0.95, label="POOLED (union)")
+
+        xs_pool, ys_pool = _ecdf(pooled_lr)
+        ax_cdf.plot(xs_pool, ys_pool, color="k", lw=2.3, alpha=0.95, label="POOLED (union)")
+
+        # aesthetics
+        ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+        ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+
+        ax_pdf.set_title(f"log_r PDF per dataset + pooled{title_suffix}")
+        ax_pdf.set_xlabel("log_r")
+        ax_pdf.set_ylabel("density")
+        ax_pdf.grid(alpha=0.25, linestyle="--")
+
+        ax_cdf.set_title(f"log_r CDF per dataset + pooled{title_suffix}")
+        ax_cdf.set_xlabel("log_r")
+        ax_cdf.set_ylabel("CDF")
+        ax_cdf.set_ylim(-0.02, 1.02)
+        ax_cdf.grid(alpha=0.25, linestyle="--")
+
+        # legends (can get big)
+        # put legend outside to avoid clutter; adapt columns
+        ncol = 1 if n_ds <= 10 else 2
+        ax_pdf.legend(frameon=False, fontsize=8, ncol=ncol, bbox_to_anchor=(1.02, 1), loc="upper left")
+        ax_cdf.legend(frameon=False, fontsize=8, ncol=ncol, bbox_to_anchor=(1.02, 1), loc="upper left")
+        
+        if pooled_xlim is not None:
+            ax_pdf.set_xlim(*pooled_xlim)
+            ax_cdf.set_xlim(*pooled_xlim)
+
+        fig.tight_layout()
+        fig.savefig(os.path.join(out_dir, "log_r_pdf_cdf_per_dataset.png"), dpi=dpi, bbox_inches="tight")
+        if show:
+            plt.show()
+        plt.close(fig)
 
     # ---------- core plotting routine for one dataframe ----------
     def _plot_one(sub: "pd.DataFrame", out_dir: str, title_suffix: str = "") -> None:
@@ -139,42 +279,67 @@ def plot_ml_summary_from_csv(
             plt.show()
         plt.close(fig)
 
-        # 2) log_r histogram (if present)
+        # 2) log_r histogram + CDF (side-by-side)  [UPDATED]
         if "log_r" in sub.columns:
             log_r = _finite(sub["log_r"])
-            fig, ax = plt.subplots(figsize=(6.6, 4.2))
-            ax.hist(log_r, bins=40, alpha=0.8)
-            ax.axvline(0.0, color="k", lw=1.2)
-            ax.set_title(f"log_r histogram (ll_sizer - ll_adder){title_suffix}")
-            ax.set_xlabel("log_r")
-            ax.set_ylabel("count")
-            ax.grid(alpha=0.25, linestyle="--")
-            fig.tight_layout()
-            fig.savefig(os.path.join(out_dir, "log_r_hist.png"), dpi=dpi)
-            if show:
-                plt.show()
-            plt.close(fig)
+            if log_r.size > 0:
+                # common edges for this subset
+                edges = _common_hist_edges(log_r, bins=40)
 
-            # 3) log_r: correct vs incorrect
-            mask = sub["truth"].isin(["sizer", "adder"]) & sub["pred"].isin(["sizer", "adder"])
-            sub2 = sub[mask].copy()
-            if len(sub2) > 0:
-                correct = (sub2["truth"] == sub2["pred"]).to_numpy()
-                lr = sub2["log_r"].to_numpy(dtype=float)
-                fig, ax = plt.subplots(figsize=(6.6, 4.2))
-                ax.hist(lr[np.isfinite(lr) & correct], bins=40, alpha=0.6, label="correct")
-                ax.hist(lr[np.isfinite(lr) & (~correct)], bins=40, alpha=0.6, label="incorrect")
-                ax.axvline(0.0, color="k", lw=1.2)
-                ax.set_title(f"log_r distribution: correct vs incorrect{title_suffix}")
-                ax.set_xlabel("log_r")
-                ax.set_ylabel("count")
-                ax.legend(frameon=False)
-                ax.grid(alpha=0.25, linestyle="--")
+                fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
+
+                # PDF (histogram)
+                if edges is not None:
+                    ax_pdf.hist(log_r, bins=edges, density=False, alpha=0.8)
+                else:
+                    ax_pdf.hist(log_r, bins=40, alpha=0.8)
+                ax_pdf.axvline(0.0, color="k", lw=1.2)
+                ax_pdf.set_title(f"log_r PDF (hist) (ll_sizer - ll_adder){title_suffix}")
+                ax_pdf.set_xlabel("log_r")
+                ax_pdf.set_ylabel("count")
+                ax_pdf.grid(alpha=0.25, linestyle="--")
+
+                # CDF (ECDF)
+                xs, ys = _ecdf(log_r)
+                ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9)
+                ax_cdf.axvline(0.0, color="k", lw=1.2)
+                ax_cdf.set_title(f"log_r CDF (ECDF){title_suffix}")
+                ax_cdf.set_xlabel("log_r")
+                ax_cdf.set_ylabel("CDF")
+                ax_cdf.set_ylim(-0.02, 1.02)
+                ax_cdf.grid(alpha=0.25, linestyle="--")
+                
+                if pooled_xlim is not None:
+                    ax_pdf.set_xlim(*pooled_xlim)
+                    ax_cdf.set_xlim(*pooled_xlim)
+
                 fig.tight_layout()
-                fig.savefig(os.path.join(out_dir, "log_r_correct_incorrect.png"), dpi=dpi)
+                fig.savefig(os.path.join(out_dir, "log_r_hist.png"), dpi=dpi)
                 if show:
                     plt.show()
                 plt.close(fig)
+
+                # 3) log_r: correct vs incorrect (unchanged)
+                mask = sub["truth"].isin(["sizer", "adder"]) & sub["pred"].isin(["sizer", "adder"])
+                sub2 = sub[mask].copy()
+                if len(sub2) > 0:
+                    correct = (sub2["truth"] == sub2["pred"]).to_numpy()
+                    lr = sub2["log_r"].to_numpy(dtype=float)
+
+                    fig, ax = plt.subplots(figsize=(6.6, 4.2))
+                    ax.hist(lr[np.isfinite(lr) & correct], bins=40, alpha=0.6, label="correct")
+                    ax.hist(lr[np.isfinite(lr) & (~correct)], bins=40, alpha=0.6, label="incorrect")
+                    ax.axvline(0.0, color="k", lw=1.2)
+                    ax.set_title(f"log_r distribution: correct vs incorrect{title_suffix}")
+                    ax.set_xlabel("log_r")
+                    ax.set_ylabel("count")
+                    ax.legend(frameon=False)
+                    ax.grid(alpha=0.25, linestyle="--")
+                    fig.tight_layout()
+                    fig.savefig(os.path.join(out_dir, "log_r_correct_incorrect.png"), dpi=dpi)
+                    if show:
+                        plt.show()
+                    plt.close(fig)
 
         # 4) GT-vs-hat and error plots (if GT columns exist)
         gt_cols = {"gt_mu_u_dim", "gt_tau_u_dim", "gt_sigma_u_dim"}
@@ -250,12 +415,57 @@ def plot_ml_summary_from_csv(
                 _errhist(gt_tau, tau_hat, "tau_u",   f"err_tau_{truth_label}.png")
                 _errhist(gt_sig, sig_hat, "sigma_u", f"err_sigma_{truth_label}.png")
 
+        # 6) Scatter: ll_gt_true vs ll_mle_true (if available)
+        if {"ll_gt_true", "ll_mle_true"}.issubset(set(sub.columns)):
+            x = sub["ll_gt_true"].to_numpy(dtype=float)
+            y = sub["ll_mle_true"].to_numpy(dtype=float)
+            m = np.isfinite(x) & np.isfinite(y)
+
+            if np.any(m):
+                fig, ax = plt.subplots(figsize=(5.6, 5.2))
+                ax.scatter(x[m], y[m], s=18, alpha=0.65, edgecolors="none")
+                lo = float(min(np.min(x[m]), np.min(y[m])))
+                hi = float(max(np.max(x[m]), np.max(y[m])))
+                ax.plot([lo, hi], [lo, hi], "k--", lw=1.0)
+                ax.set_xlim(lo, hi)
+                ax.set_ylim(lo, hi)
+                ax.set_title(f"Surrogate LL at GT vs MLE (true hypothesis){title_suffix}")
+                ax.set_xlabel("log-likelihood at ground-truth θu")
+                ax.set_ylabel("log-likelihood at MLE θu")
+                ax.grid(alpha=0.25, linestyle="--")
+                fig.tight_layout()
+                fig.savefig(os.path.join(out_dir, "ll_gt_vs_ll_mle_true.png"), dpi=dpi)
+                if show:
+                    plt.show()
+                plt.close(fig)
+
+        # 7) Histogram: ΔLL = ll_mle_true - ll_gt_true
+        if {"ll_gt_true", "ll_mle_true"}.issubset(set(sub.columns)):
+            d = sub["ll_mle_true"].to_numpy(dtype=float) - sub["ll_gt_true"].to_numpy(dtype=float)
+            d = d[np.isfinite(d)]
+            if len(d):
+                fig, ax = plt.subplots(figsize=(6.6, 4.2))
+                ax.hist(d, bins=40, alpha=0.8)
+                ax.axvline(0.0, color="k", lw=1.2)
+                ax.set_title(f"ΔLL = LL(MLE) − LL(GT) (true hypothesis){title_suffix}")
+                ax.set_xlabel("ΔLL")
+                ax.set_ylabel("count")
+                ax.grid(alpha=0.25, linestyle="--")
+                fig.tight_layout()
+                fig.savefig(os.path.join(out_dir, "delta_ll_mle_minus_gt.png"), dpi=dpi)
+                if show:
+                    plt.show()
+                plt.close(fig)
+
         # Done
 
     # ---------- pooled plots ----------
     if make_pooled:
         pooled_dir = os.path.join(save_dir, "POOLED")
         _plot_one(df, pooled_dir, title_suffix=" — pooled")
+
+        # NEW: POOLED-only per-dataset PDF/CDF overlay plot (in addition to union)
+        _plot_logr_pooled_per_dataset(df, pooled_dir, title_suffix=" — pooled")
 
     # ---------- per-dataset plots ----------
     if make_per_dataset:
@@ -268,6 +478,776 @@ def plot_ml_summary_from_csv(
 
     return save_dir
 
+def plot_per_cell_loglik_distributions(
+    results_csv_path: str,
+    datasets: list[str],
+    names: list[str] | None,
+    model_sizer: str,
+    scaler_sizer: str,
+    model_adder: str,
+    scaler_adder: str,
+    device: str = "cpu",
+    save_dir: str | None = None,
+    dpi: int = 160,
+    bins: int = 60,
+    q_xlim: tuple[float, float] = (0.005, 0.995),
+    max_cells_per_dataset: int | None = None,
+    include_initial: bool = True,
+) -> str:
+    """
+    Compute per-cell (per-cycle) log-likelihood contributions under each mechanism
+    using the fitted per-lineage MLE parameters stored in results_csv_path, then
+    plot PDF and CDF distributions per dataset and per mechanism.
+
+    Outputs (added into existing summary folders):
+      - Each dataset folder:
+          per_cell_ll_pdf_cdf.png   (2x2: sizer PDF/CDF on top, adder PDF/CDF bottom)
+      - POOLED folder:
+          per_cell_ll_pdf_cdf_POOLED.png (union over all datasets)
+
+    Notes:
+      - Requires access to datasets paths (datasets) and trained surrogate models.
+      - Uses the same feature construction and gengamma log-pdf as loglik_lineage(),
+        but returns per-cycle contributions rather than a sum. [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+    """
+    import os
+    from pathlib import Path
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    import torch
+    show = False
+    # ---- Load results CSV (per-lineage outputs from ml_estimation.py) ----
+    df = pd.read_csv(results_csv_path)
+
+    if save_dir is None:
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots")
+    os.makedirs(save_dir, exist_ok=True)
+
+    # Basic columns needed from results
+    need_cols = {"dataset", "lineage_id", "mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer",
+                 "mu_hat_adder", "tau_hat_adder", "sigma_hat_adder"}
+    missing = need_cols - set(df.columns)
+    if missing:
+        raise ValueError(f"Results CSV missing required columns: {sorted(missing)}")
+
+    # Helpful if you added lineage_idx (recommended). If not, we'll map by lineage_id.
+    have_lineage_idx = "lineage_idx" in df.columns
+
+    # ---- Surrogates ----
+    sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
+    sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
+    dev = torch.device(device)
+    dtype = torch.get_default_dtype()
+
+    # ---- Helpers ----
+    def _safe_name(s: str) -> str:
+        return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+
+    def _finite(x):
+        x = np.asarray(x, dtype=float)
+        return x[np.isfinite(x)]
+
+    def _ecdf(x: np.ndarray):
+        x = np.asarray(x, dtype=float)
+        x = x[np.isfinite(x)]
+        if x.size == 0:
+            return np.array([]), np.array([])
+        xs = np.sort(x)
+        ys = np.arange(1, xs.size + 1, dtype=float) / float(xs.size)
+        return xs, ys
+
+    def _xlim_from_pooled(x: np.ndarray, q=(0.005, 0.995), pad_frac=0.03):
+        x = _finite(x)
+        if x.size == 0:
+            return None
+        lo = float(np.quantile(x, q[0]))
+        hi = float(np.quantile(x, q[1]))
+        if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+            lo, hi = float(np.min(x)), float(np.max(x))
+            if hi <= lo:
+                hi = lo + 1.0
+        pad = pad_frac * (hi - lo)
+        return lo - pad, hi + pad
+
+    def _per_cell_contribs(hyp: str, lin: dict, surrogate: SurrogateGengamma,
+                           mu: float, tau: float, sigma: float) -> np.ndarray:
+        """
+        Returns an array of per-cycle log-likelihood contributions under hypothesis hyp:
+          contrib[0] = initial normal logpdf
+          contrib[1:] = gengamma logpdf terms for Tk = T[1:]
+        Sum(contrib) equals loglik_lineage(...) up to numerical differences. [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        """
+        # tensors
+        xb = lin["xb"]; xd = lin["xd"]; T = lin["T"]; alpha = lin["alpha"]; delta = lin["delta"]
+
+        mu_t = torch.tensor(mu, device=xb.device, dtype=dtype)
+        tau_t = torch.tensor(tau, device=xb.device, dtype=dtype)
+        sig_t = torch.tensor(sigma, device=xb.device, dtype=dtype)
+
+        # initial y0
+        y0 = xd[0] if hyp == "sizer" else delta[0]
+        ll0 = normal_logpdf(y0, mu_t, sig_t)
+
+        # FPT terms for cycles 1..end (matching loglik_lineage)
+        u0_prev = xd[:-1] if hyp == "sizer" else delta[:-1]
+        xb_k = xb[1:]
+        alpha_k = alpha[1:]
+        Tk = T[1:]
+
+        eps = 1e-12
+        feats = torch.stack([
+            u0_prev,
+            xb_k,
+            alpha_k,
+            mu_t.expand_as(u0_prev),
+            sig_t.expand_as(u0_prev),
+            tau_t.expand_as(u0_prev),
+            torch.log(torch.clamp(u0_prev, min=eps)),
+            torch.log(torch.clamp(xb_k, min=eps)),
+            torch.log(torch.clamp(alpha_k, min=eps)),
+            torch.log(torch.clamp(mu_t.expand_as(u0_prev), min=eps)),
+            torch.log(torch.clamp(sig_t.expand_as(u0_prev), min=eps)),
+            torch.log(torch.clamp(tau_t.expand_as(u0_prev), min=eps)),
+        ], dim=1)
+
+        with torch.no_grad():
+            Xs = (feats - surrogate.x_mean) / surrogate.x_scale
+            Yhat_s = surrogate.model(Xs)
+            Yhat = Yhat_s * surrogate.y_scale + surrogate.y_mean
+
+            log_a = torch.clamp(Yhat[:, 0], -12.0, 12.0)
+            log_c = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+            log_scale = torch.clamp(Yhat[:, 2], -12.0, 12.0)
+
+            a = torch.exp(log_a)
+            c = torch.exp(log_c)
+            scale = torch.exp(log_scale)
+
+            ll_fpt = gengamma_logpdf(Tk, a, c, scale)
+
+            if include_initial:
+                contrib = torch.cat([ll0.view(1), ll_fpt], dim=0)
+            else:
+                contrib = ll_fpt
+
+            contrib = torch.where(
+                torch.isfinite(contrib),
+                contrib,
+                torch.tensor(-1e30, device=contrib.device, dtype=contrib.dtype)
+            )
+
+
+        return contrib.detach().cpu().numpy()
+
+    # ---- map provided datasets/names ----
+    if names is None:
+        names = [Path(p).name for p in datasets]
+    if len(names) != len(datasets):
+        raise ValueError("--names must have same length as --datasets for this plotting function.")
+
+    path_by_name = {n: p for n, p in zip(names, datasets)}
+
+    # ---- Accumulators (for pooled union plots) ----
+    pooled_sizer_cells = []
+    pooled_adder_cells = []
+
+    # ---- Per dataset processing ----
+    for ds_name in names:
+        if ds_name not in path_by_name:
+            continue
+        ds_path = path_by_name[ds_name]
+
+        # Filter rows in results CSV belonging to this dataset
+        sub = df[df["dataset"].astype(str) == str(ds_name)].copy()
+        if len(sub) == 0:
+            continue
+
+        # Load observations + lineage_ids to map row->lineage index
+        # Expected signature: obs, gt, lineage_ids (your CSV-support loader)
+        try:
+            obs, _gt, lineage_ids = load_observations_and_gt(ds_path)
+        except TypeError:
+            # fallback if your loader returns only (obs, gt)
+            obs, _gt = load_observations_and_gt(ds_path)
+            lineage_ids = list(range(obs.shape[0]))
+
+        # Normalize dataset (same as ml_estimation.py)
+        obs_n, U0, T0 = normalize_dataset(obs)  # uses median(xd), median(T) [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+
+        # id -> index map (for CSV real datasets with arbitrary Ids)
+        id_to_idx = {int(lid): i for i, lid in enumerate(lineage_ids)}
+
+        # collect per-cell contributions for this dataset
+        ds_sizer = []
+        ds_adder = []
+
+        # optional subsampling of cells
+        rng = np.random.default_rng(0)
+
+        for _, r in sub.iterrows():
+            # choose lineage index
+            if have_lineage_idx and np.isfinite(r.get("lineage_idx", np.nan)):
+                idx = int(r["lineage_idx"])
+            else:
+                lid = int(r["lineage_id"])
+                idx = id_to_idx.get(lid, None)
+                if idx is None:
+                    # if mapping fails, assume lid==idx
+                    idx = lid
+            if idx < 0 or idx >= obs_n.shape[0]:
+                continue
+
+            lin_np = obs_n[idx]
+            lin = lineage_tensors(lin_np, device=dev, alpha_cap=50.0)  # same as main loop uses alpha_cap [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+            if not lin:
+                continue
+
+            # sizer MLE params
+            mu_s = float(r.get("mu_hat_sizer", np.nan))
+            tau_s = float(r.get("tau_hat_sizer", np.nan))
+            sig_s = float(r.get("sigma_hat_sizer", np.nan))
+
+            # adder MLE params
+            mu_a = float(r.get("mu_hat_adder", np.nan))
+            tau_a = float(r.get("tau_hat_adder", np.nan))
+            sig_a = float(r.get("sigma_hat_adder", np.nan))
+
+            # Compute per-cell contributions only if params are finite
+            if np.isfinite(mu_s) and np.isfinite(tau_s) and np.isfinite(sig_s) and (tau_s > 0) and (sig_s > 0):
+                c_s = _per_cell_contribs("sizer", lin, sur_sizer, mu_s, tau_s, sig_s)
+                ds_sizer.append(c_s)
+
+            if np.isfinite(mu_a) and np.isfinite(tau_a) and np.isfinite(sig_a) and (tau_a > 0) and (sig_a > 0):
+                c_a = _per_cell_contribs("adder", lin, sur_adder, mu_a, tau_a, sig_a)
+                ds_adder.append(c_a)
+
+        # flatten per dataset
+        if len(ds_sizer):
+            ds_sizer = np.concatenate(ds_sizer)
+        else:
+            ds_sizer = np.array([], dtype=float)
+
+        if len(ds_adder):
+            ds_adder = np.concatenate(ds_adder)
+        else:
+            ds_adder = np.array([], dtype=float)
+
+        # optional limit number of cells for huge datasets (for speed/plot stability)
+        if max_cells_per_dataset is not None and max_cells_per_dataset > 0:
+            if ds_sizer.size > max_cells_per_dataset:
+                ds_sizer = ds_sizer[rng.choice(ds_sizer.size, size=max_cells_per_dataset, replace=False)]
+            if ds_adder.size > max_cells_per_dataset:
+                ds_adder = ds_adder[rng.choice(ds_adder.size, size=max_cells_per_dataset, replace=False)]
+
+        # store for pooled
+        if ds_sizer.size:
+            pooled_sizer_cells.append(ds_sizer)
+        if ds_adder.size:
+            pooled_adder_cells.append(ds_adder)
+
+        # determine xlim based on pooled *within this dataset* (union of both mechs), or fallback
+        ds_union = np.concatenate([ds_sizer, ds_adder]) if (ds_sizer.size or ds_adder.size) else np.array([])
+        xlim = _xlim_from_pooled(ds_union, q=q_xlim) if ds_union.size else None
+
+        # ---- Plot per dataset (2x2: sizer PDF/CDF, adder PDF/CDF) ----
+        out_dir = os.path.join(save_dir, _safe_name(ds_name))
+        os.makedirs(out_dir, exist_ok=True)
+
+        fig, axes = plt.subplots(2, 2, figsize=(13.2, 8.2))
+
+        # Sizer PDF
+        ax = axes[0, 0]
+        ax.hist(ds_sizer, bins=bins, alpha=0.8, density=True)
+        ax.set_title("Per-cell log-likelihood PDF — sizer mechanism")
+        ax.set_xlabel("per-cell log-likelihood contribution")
+        ax.set_ylabel("density")
+        ax.grid(alpha=0.25, linestyle="--")
+        if xlim is not None:
+            ax.set_xlim(*xlim)
+
+        # Sizer CDF
+        ax = axes[0, 1]
+        xs, ys = _ecdf(ds_sizer)
+        ax.plot(xs, ys, lw=2.0, alpha=0.9)
+        ax.set_title("Per-cell log-likelihood CDF — sizer mechanism")
+        ax.set_xlabel("per-cell log-likelihood contribution")
+        ax.set_ylabel("CDF")
+        ax.set_ylim(-0.02, 1.02)
+        ax.grid(alpha=0.25, linestyle="--")
+        if xlim is not None:
+            ax.set_xlim(*xlim)
+
+        # Adder PDF
+        ax = axes[1, 0]
+        ax.hist(ds_adder, bins=bins, alpha=0.8, density=True, color="#d95f02")
+        ax.set_title("Per-cell log-likelihood PDF — adder mechanism")
+        ax.set_xlabel("per-cell log-likelihood contribution")
+        ax.set_ylabel("density")
+        ax.grid(alpha=0.25, linestyle="--")
+        if xlim is not None:
+            ax.set_xlim(*xlim)
+
+        # Adder CDF
+        ax = axes[1, 1]
+        xs, ys = _ecdf(ds_adder)
+        ax.plot(xs, ys, lw=2.0, alpha=0.9, color="#d95f02")
+        ax.set_title("Per-cell log-likelihood CDF — adder mechanism")
+        ax.set_xlabel("per-cell log-likelihood contribution")
+        ax.set_ylabel("CDF")
+        ax.set_ylim(-0.02, 1.02)
+        ax.grid(alpha=0.25, linestyle="--")
+        if xlim is not None:
+            ax.set_xlim(*xlim)
+
+        fig.suptitle(f"Dataset: {ds_name} — per-cell log-likelihood contributions", fontsize=13)
+        fig.tight_layout(rect=[0, 0.02, 1, 0.96])
+        fig.savefig(os.path.join(out_dir, "per_cell_ll_pdf_cdf.png"), dpi=dpi)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    # ---- POOLED union plot across datasets ----
+    pooled_dir = os.path.join(save_dir, "POOLED")
+    os.makedirs(pooled_dir, exist_ok=True)
+
+    if len(pooled_sizer_cells):
+        pooled_sizer = np.concatenate(pooled_sizer_cells)
+    else:
+        pooled_sizer = np.array([], dtype=float)
+
+    if len(pooled_adder_cells):
+        pooled_adder = np.concatenate(pooled_adder_cells)
+    else:
+        pooled_adder = np.array([], dtype=float)
+
+    pooled_union = np.concatenate([pooled_sizer, pooled_adder]) if (pooled_sizer.size or pooled_adder.size) else np.array([])
+    xlim = _xlim_from_pooled(pooled_union, q=q_xlim) if pooled_union.size else None
+
+    if pooled_union.size:
+        fig, axes = plt.subplots(2, 2, figsize=(13.2, 8.2))
+
+        axes[0, 0].hist(pooled_sizer, bins=bins, alpha=0.8, density=True)
+        axes[0, 0].set_title("POOLED per-cell log-likelihood PDF — sizer mechanism")
+        axes[0, 0].set_xlabel("per-cell log-likelihood contribution")
+        axes[0, 0].set_ylabel("density")
+        axes[0, 0].grid(alpha=0.25, linestyle="--")
+        if xlim is not None:
+            axes[0, 0].set_xlim(*xlim)
+
+        xs, ys = _ecdf(pooled_sizer)
+        axes[0, 1].plot(xs, ys, lw=2.0, alpha=0.9)
+        axes[0, 1].set_title("POOLED per-cell log-likelihood CDF — sizer mechanism")
+        axes[0, 1].set_xlabel("per-cell log-likelihood contribution")
+        axes[0, 1].set_ylabel("CDF")
+        axes[0, 1].set_ylim(-0.02, 1.02)
+        axes[0, 1].grid(alpha=0.25, linestyle="--")
+        if xlim is not None:
+            axes[0, 1].set_xlim(*xlim)
+
+        axes[1, 0].hist(pooled_adder, bins=bins, alpha=0.8, density=True, color="#d95f02")
+        axes[1, 0].set_title("POOLED per-cell log-likelihood PDF — adder mechanism")
+        axes[1, 0].set_xlabel("per-cell log-likelihood contribution")
+        axes[1, 0].set_ylabel("density")
+        axes[1, 0].grid(alpha=0.25, linestyle="--")
+        if xlim is not None:
+            axes[1, 0].set_xlim(*xlim)
+
+        xs, ys = _ecdf(pooled_adder)
+        axes[1, 1].plot(xs, ys, lw=2.0, alpha=0.9, color="#d95f02")
+        axes[1, 1].set_title("POOLED per-cell log-likelihood CDF — adder mechanism")
+        axes[1, 1].set_xlabel("per-cell log-likelihood contribution")
+        axes[1, 1].set_ylabel("CDF")
+        axes[1, 1].set_ylim(-0.02, 1.02)
+        axes[1, 1].grid(alpha=0.25, linestyle="--")
+        if xlim is not None:
+            axes[1, 1].set_xlim(*xlim)
+
+        fig.suptitle("POOLED (union) — per-cell log-likelihood contributions", fontsize=13)
+        fig.tight_layout(rect=[0, 0.02, 1, 0.96])
+        fig.savefig(os.path.join(pooled_dir, "per_cell_ll_pdf_cdf_POOLED.png"), dpi=dpi)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    return save_dir
+
+def plot_per_cell_loglik_distributions_overlay(
+    results_csv_path: str,
+    datasets: list[str],
+    names: list[str] | None,
+    model_sizer: str,
+    scaler_sizer: str,
+    model_adder: str,
+    scaler_adder: str,
+    device: str = "cpu",
+    save_dir: str | None = None,
+    show: bool = False,
+    dpi: int = 160,
+    bins: int = 80,
+    q_xlim: tuple[float, float] = (0.005, 0.995),
+    max_cells_per_dataset: int | None = None,
+    include_initial: bool = True,  # you requested True
+    alpha_cap: float = 50.0,
+) -> str:
+    """
+    For each dataset:
+      - Recompute per-cell log-likelihood contributions under:
+          (i) sizer mechanism using (mu_hat_sizer, tau_hat_sizer, sigma_hat_sizer)
+          (ii) adder mechanism using (mu_hat_adder, tau_hat_adder, sigma_hat_adder)
+      - Include initial term (ll0) if include_initial=True.
+      - Plot ONE figure (1x2): PDF overlay + CDF overlay (sizer vs adder).
+    Also produces a pooled union figure in POOLED/.
+
+    Output files:
+      - summary_plots/<dataset>/per_cell_ll_pdf_cdf_overlay.png
+      - summary_plots/POOLED/per_cell_ll_pdf_cdf_overlay_POOLED.png
+    """
+    import os
+    from pathlib import Path
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    import torch
+
+    # -------------------- load results --------------------
+    df = pd.read_csv(results_csv_path)
+
+    if save_dir is None:
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots")
+    os.makedirs(save_dir, exist_ok=True)
+
+    need = {
+        "dataset", "lineage_id",
+        "mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer",
+        "mu_hat_adder", "tau_hat_adder", "sigma_hat_adder",
+    }
+    missing = need - set(df.columns)
+    if missing:
+        raise ValueError(f"Results CSV missing required columns: {sorted(missing)}")
+
+    have_lineage_idx = "lineage_idx" in df.columns  # recommended if you added it
+
+    # -------------------- load surrogates --------------------
+    sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
+    sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
+    dev = torch.device(device)
+    dtype = torch.get_default_dtype()
+
+    # -------------------- helpers --------------------
+    def _safe_name(s: str) -> str:
+        return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+
+    def _finite(x):
+        x = np.asarray(x, dtype=float)
+        return x[np.isfinite(x)]
+
+    def _ecdf(x: np.ndarray):
+        x = _finite(x)
+        if x.size == 0:
+            return np.array([]), np.array([])
+        xs = np.sort(x)
+        ys = np.arange(1, xs.size + 1, dtype=float) / float(xs.size)
+        return xs, ys
+
+    def _xlim_from_pooled(x: np.ndarray, q=(0.005, 0.995), pad_frac=0.03):
+        x = _finite(x)
+        if x.size == 0:
+            return None
+        lo = float(np.quantile(x, q[0]))
+        hi = float(np.quantile(x, q[1]))
+        if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+            lo = float(np.min(x))
+            hi = float(np.max(x))
+            if hi <= lo:
+                hi = lo + 1.0
+        pad = pad_frac * (hi - lo)
+        return lo - pad, hi + pad
+
+    def _per_cell_contribs(
+        hyp: str,
+        lin: dict,
+        surrogate: SurrogateGengamma,
+        mu: float,
+        tau: float,
+        sigma: float,
+        include_initial: bool = True,
+    ) -> np.ndarray:
+        """
+        Returns per-cycle LL contributions:
+          if include_initial:
+              [ll0] + [ll_fpt_1, ..., ll_fpt_{n-1}]
+          else:
+              [ll_fpt_1, ..., ll_fpt_{n-1}]
+        This matches loglik_lineage decomposition: ll = ll0 + sum(ll_fpt). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        """
+        xb = lin["xb"]; xd = lin["xd"]; T = lin["T"]; alpha = lin["alpha"]; delta = lin["delta"]
+
+        mu_t = torch.tensor(mu, device=xb.device, dtype=dtype)
+        tau_t = torch.tensor(tau, device=xb.device, dtype=dtype)
+        sig_t = torch.tensor(sigma, device=xb.device, dtype=dtype)
+
+        # initial observation term
+        y0 = xd[0] if hyp == "sizer" else delta[0]
+        ll0 = normal_logpdf(y0, mu_t, sig_t)
+
+        # FPT terms for cycles 1..end (same indexing as loglik_lineage)
+        u0_prev = xd[:-1] if hyp == "sizer" else delta[:-1]
+        xb_k = xb[1:]
+        alpha_k = alpha[1:]
+        Tk = T[1:]
+
+        eps = 1e-12
+        feats = torch.stack([
+            u0_prev,
+            xb_k,
+            alpha_k,
+            mu_t.expand_as(u0_prev),
+            sig_t.expand_as(u0_prev),
+            tau_t.expand_as(u0_prev),
+            torch.log(torch.clamp(u0_prev, min=eps)),
+            torch.log(torch.clamp(xb_k, min=eps)),
+            torch.log(torch.clamp(alpha_k, min=eps)),
+            torch.log(torch.clamp(mu_t.expand_as(u0_prev), min=eps)),
+            torch.log(torch.clamp(sig_t.expand_as(u0_prev), min=eps)),
+            torch.log(torch.clamp(tau_t.expand_as(u0_prev), min=eps)),
+        ], dim=1)
+
+        with torch.no_grad():
+            Xs = (feats - surrogate.x_mean) / surrogate.x_scale
+            Yhat_s = surrogate.model(Xs)
+            Yhat = Yhat_s * surrogate.y_scale + surrogate.y_mean
+
+            log_a = torch.clamp(Yhat[:, 0], -12.0, 12.0)
+            log_c = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+            log_scale = torch.clamp(Yhat[:, 2], -12.0, 12.0)
+
+            a = torch.exp(log_a)
+            c = torch.exp(log_c)
+            scale = torch.exp(log_scale)
+
+            ll_fpt = gengamma_logpdf(Tk, a, c, scale)
+
+            if include_initial:
+                contrib = torch.cat([ll0.view(1), ll_fpt], dim=0)
+            else:
+                contrib = ll_fpt
+
+            contrib = torch.where(
+                torch.isfinite(contrib),
+                contrib,
+                torch.tensor(-1e30, device=contrib.device, dtype=contrib.dtype)
+            )
+
+        return contrib.detach().cpu().numpy()
+
+    # Map datasets<->names
+    if names is None:
+        names = [Path(p).name for p in datasets]
+    if len(names) != len(datasets):
+        raise ValueError("names must have the same length as datasets")
+    path_by_name = {n: p for n, p in zip(names, datasets)}
+
+    rng = np.random.default_rng(0)
+
+    # pooled accumulators
+    pooled_sizer = []
+    pooled_adder = []
+
+    # -------------------- per dataset --------------------
+    for ds_name in names:
+        ds_path = path_by_name.get(ds_name, None)
+        if ds_path is None:
+            continue
+
+        sub = df[df["dataset"].astype(str) == str(ds_name)].copy()
+        if len(sub) == 0:
+            continue
+
+        # Load obs and lineage id mapping
+        try:
+            obs, _gt, lineage_ids = load_observations_and_gt(ds_path)  # expected new signature
+        except TypeError:
+            obs, _gt = load_observations_and_gt(ds_path)  # fallback old signature
+            lineage_ids = list(range(obs.shape[0]))
+
+        # Normalize same as ml_estimation.py (U0=median(xd), T0=median(T)) [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        obs_n, U0, T0 = normalize_dataset(obs)
+
+        id_to_idx = {int(lid): i for i, lid in enumerate(lineage_ids)}
+
+        ds_sizer_cells = []
+        ds_adder_cells = []
+
+        for _, r in sub.iterrows():
+            # lineage index
+            if have_lineage_idx and np.isfinite(r.get("lineage_idx", np.nan)):
+                idx = int(r["lineage_idx"])
+            else:
+                lid = int(r["lineage_id"])
+                idx = id_to_idx.get(lid, lid)  # fallback: lid==idx (works for synthetic)
+
+            if idx < 0 or idx >= obs_n.shape[0]:
+                continue
+
+            lin_np = obs_n[idx]
+            lin = lineage_tensors(lin_np, device=dev, alpha_cap=float(alpha_cap))
+            if not lin:
+                continue
+
+            mu_s = float(r.get("mu_hat_sizer", np.nan))
+            tau_s = float(r.get("tau_hat_sizer", np.nan))
+            sig_s = float(r.get("sigma_hat_sizer", np.nan))
+
+            mu_a = float(r.get("mu_hat_adder", np.nan))
+            tau_a = float(r.get("tau_hat_adder", np.nan))
+            sig_a = float(r.get("sigma_hat_adder", np.nan))
+
+            if np.isfinite(mu_s) and np.isfinite(tau_s) and np.isfinite(sig_s) and (tau_s > 0) and (sig_s > 0):
+                c_s = _per_cell_contribs("sizer", lin, sur_sizer, mu_s, tau_s, sig_s, include_initial=include_initial)
+                ds_sizer_cells.append(c_s)
+
+            if np.isfinite(mu_a) and np.isfinite(tau_a) and np.isfinite(sig_a) and (tau_a > 0) and (sig_a > 0):
+                c_a = _per_cell_contribs("adder", lin, sur_adder, mu_a, tau_a, sig_a, include_initial=include_initial)
+                ds_adder_cells.append(c_a)
+
+        # flatten
+        ds_sizer_cells = np.concatenate(ds_sizer_cells) if len(ds_sizer_cells) else np.array([], dtype=float)
+        ds_adder_cells = np.concatenate(ds_adder_cells) if len(ds_adder_cells) else np.array([], dtype=float)
+
+        # optional cap
+        if max_cells_per_dataset is not None and max_cells_per_dataset > 0:
+            if ds_sizer_cells.size > max_cells_per_dataset:
+                ds_sizer_cells = ds_sizer_cells[rng.choice(ds_sizer_cells.size, size=max_cells_per_dataset, replace=False)]
+            if ds_adder_cells.size > max_cells_per_dataset:
+                ds_adder_cells = ds_adder_cells[rng.choice(ds_adder_cells.size, size=max_cells_per_dataset, replace=False)]
+
+        if ds_sizer_cells.size:
+            pooled_sizer.append(ds_sizer_cells)
+        if ds_adder_cells.size:
+            pooled_adder.append(ds_adder_cells)
+
+        # pooled-based xlim for THIS dataset: union of both mechanisms
+        union = np.concatenate([ds_sizer_cells, ds_adder_cells]) if (ds_sizer_cells.size or ds_adder_cells.size) else np.array([])
+        xlim = _xlim_from_pooled(union, q=q_xlim) if union.size else None
+
+        # -------- plot 1x2 (PDF overlay + CDF overlay) --------
+        out_dir = os.path.join(save_dir, _safe_name(ds_name))
+        os.makedirs(out_dir, exist_ok=True)
+
+        fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
+
+        # PDF: overlay hist densities
+        if ds_sizer_cells.size:
+            ax_pdf.hist(ds_sizer_cells, bins=bins, density=True, alpha=0.45, label=f"sizer (n={ds_sizer_cells.size})")
+        if ds_adder_cells.size:
+            ax_pdf.hist(ds_adder_cells, bins=bins, density=True, alpha=0.45, label=f"adder (n={ds_adder_cells.size})")
+        ax_pdf.set_title("Per-cell log-likelihood PDF (overlay)")
+        ax_pdf.set_xlabel("per-cell log-likelihood contribution")
+        ax_pdf.set_ylabel("density")
+        ax_pdf.grid(alpha=0.25, linestyle="--")
+        ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+        ax_pdf.legend(frameon=False)
+
+        # CDF: overlay ECDFs
+        if ds_sizer_cells.size:
+            xs, ys = _ecdf(ds_sizer_cells)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer")
+        if ds_adder_cells.size:
+            xs, ys = _ecdf(ds_adder_cells)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="adder")
+        ax_cdf.set_title("Per-cell log-likelihood CDF (overlay)")
+        ax_cdf.set_xlabel("per-cell log-likelihood contribution")
+        ax_cdf.set_ylabel("CDF")
+        ax_cdf.set_ylim(-0.02, 1.02)
+        ax_cdf.grid(alpha=0.25, linestyle="--")
+        ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+        ax_cdf.legend(frameon=False)
+
+        if xlim is not None:
+            ax_pdf.set_xlim(*xlim)
+            ax_cdf.set_xlim(*xlim)
+
+        title = f"{ds_name} — per-cell log-likelihood (include_initial={include_initial})"
+        fig.suptitle(title, fontsize=13)
+        fig.tight_layout(rect=[0, 0.02, 1, 0.92])
+
+        fig.savefig(os.path.join(out_dir, "per_cell_ll_pdf_cdf_overlay.png"), dpi=dpi)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    # -------------------- pooled plot --------------------
+    pooled_dir = os.path.join(save_dir, "POOLED")
+    os.makedirs(pooled_dir, exist_ok=True)
+
+    pooled_sizer = np.concatenate(pooled_sizer) if len(pooled_sizer) else np.array([], dtype=float)
+    pooled_adder = np.concatenate(pooled_adder) if len(pooled_adder) else np.array([], dtype=float)
+
+    union = np.concatenate([pooled_sizer, pooled_adder]) if (pooled_sizer.size or pooled_adder.size) else np.array([])
+    if union.size:
+        xlim = _xlim_from_pooled(union, q=q_xlim)
+
+        fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
+
+        if pooled_sizer.size:
+            ax_pdf.hist(pooled_sizer, bins=bins, density=True, alpha=0.45, label=f"sizer (n={pooled_sizer.size})")
+        if pooled_adder.size:
+            ax_pdf.hist(pooled_adder, bins=bins, density=True, alpha=0.45, label=f"adder (n={pooled_adder.size})")
+        ax_pdf.set_title("POOLED per-cell log-likelihood PDF (overlay)")
+        ax_pdf.set_xlabel("per-cell log-likelihood contribution")
+        ax_pdf.set_ylabel("density")
+        ax_pdf.grid(alpha=0.25, linestyle="--")
+        ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+        ax_pdf.legend(frameon=False)
+
+        if pooled_sizer.size:
+            xs, ys = _ecdf(pooled_sizer)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer")
+        if pooled_adder.size:
+            xs, ys = _ecdf(pooled_adder)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="adder")
+        ax_cdf.set_title("POOLED per-cell log-likelihood CDF (overlay)")
+        ax_cdf.set_xlabel("per-cell log-likelihood contribution")
+        ax_cdf.set_ylabel("CDF")
+        ax_cdf.set_ylim(-0.02, 1.02)
+        ax_cdf.grid(alpha=0.25, linestyle="--")
+        ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+        ax_cdf.legend(frameon=False)
+
+        if xlim is not None:
+            ax_pdf.set_xlim(*xlim)
+            ax_cdf.set_xlim(*xlim)
+
+        fig.suptitle(f"POOLED — per-cell log-likelihood (include_initial={include_initial})", fontsize=13)
+        fig.tight_layout(rect=[0, 0.02, 1, 0.92])
+
+        fig.savefig(os.path.join(pooled_dir, "per_cell_ll_pdf_cdf_overlay_POOLED.png"), dpi=dpi)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    return save_dir
+
+
+def loglik_at_theta_np(
+    lin: Dict[str, torch.Tensor],
+    hyp: str,
+    surrogate: SurrogateGengamma,
+    mu: float,
+    tau: float,
+    sigma: float,
+) -> float:
+    """Compute surrogate log-likelihood at a provided theta=(mu,tau,sigma)."""
+    device = lin["xb"].device
+    dtype = torch.get_default_dtype()
+    mu_t = torch.tensor(mu, device=device, dtype=dtype)
+    tau_t = torch.tensor(tau, device=device, dtype=dtype)
+    sig_t = torch.tensor(sigma, device=device, dtype=dtype)
+    with torch.no_grad():
+        ll = loglik_lineage((mu_t, tau_t, sig_t), hyp, lin, surrogate)
+    return float(ll.detach().cpu())
+
 # -----------------------------
 # I/O: load .pt/.pkl datasets
 # -----------------------------
@@ -275,11 +1255,63 @@ def plot_ml_summary_from_csv(
 def load_observations_and_gt(path: str):
     """
     Returns:
-      obs: np.ndarray shape (L, G, 4)
-      gt_theta_u_list: list of dicts length L (or None if missing)
+      obs: np.ndarray shape (L, Gmax, 4) = [f, xb, xd, T]
+      gt_theta_u_list: list[dict] length L, or None (real data)
+      lineage_ids: list of original lineage Ids (for CSV) or [0..L-1] (synthetic)
     """
     p = Path(path)
     ext = p.suffix.lower()
+
+    # ---------- CSV (real datasets) ----------
+    if ext == ".csv":
+        df = pd.read_csv(path)
+
+        required = {"time", "Id", "l0.0D", "l1.0D", "D"}
+        missing = required - set(df.columns)
+        if missing:
+            raise ValueError(f"{path} missing required columns: {sorted(missing)}")
+
+        # numeric coercion
+        for c in ["time", "Id", "l0.0D", "l1.0D", "D"]:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        df = df.dropna(subset=["time", "Id", "l0.0D", "l1.0D", "D"]).copy()
+
+        # sort within lineage
+        df = df.sort_values(["Id", "time"])
+
+        lineage_ids = sorted(df["Id"].unique().tolist())
+        seqs = []
+
+        has_f = "f" in df.columns
+        if has_f:
+            df["f"] = pd.to_numeric(df["f"], errors="coerce")
+
+        for lid in lineage_ids:
+            sub = df[df["Id"] == lid].sort_values("time")
+            xb = sub["l0.0D"].to_numpy(dtype=float)
+            xd = sub["l1.0D"].to_numpy(dtype=float)
+            T  = sub["D"].to_numpy(dtype=float)
+
+            # f is unused downstream, but keep slot for compatibility
+            if has_f:
+                f = sub["f"].to_numpy(dtype=float)
+            else:
+                f = np.full_like(xb, np.nan, dtype=float)
+
+            arr = np.stack([f, xb, xd, T], axis=1)  # (Gi, 4)
+            seqs.append(arr)
+
+        if len(seqs) == 0:
+            raise ValueError(f"{path}: no valid lineages after cleaning.")
+
+        Gmax = max(a.shape[0] for a in seqs)
+        obs = np.full((len(seqs), Gmax, 4), np.nan, dtype=float)
+        for i, a in enumerate(seqs):
+            obs[i, :a.shape[0], :] = a
+
+        return obs, None, lineage_ids
+
+    # ---------- PT/PKL (synthetic datasets) ----------
     if ext not in {".pt", ".pkl", ".pickle"}:
         raise ValueError(f"Unsupported file extension: {ext}")
 
@@ -300,15 +1332,13 @@ def load_observations_and_gt(path: str):
         raise ValueError(f"'observations' must have shape (L, G, 4), got {obs.shape}")
 
     gt = obj.get("gt_theta_u_list", None)
-
-    # Optional sanity: if present, enforce matching length
+    lineage_ids = list(range(obs.shape[0]))
     if gt is not None:
-        if not isinstance(gt, (list, tuple)):
-            raise ValueError("'gt_theta_u_list' exists but is not a list/tuple.")
         if len(gt) != obs.shape[0]:
             raise ValueError(f"gt_theta_u_list length {len(gt)} != n_lineages {obs.shape[0]}")
 
-    return obs, gt
+    return obs, gt, lineage_ids
+
 
 # -----------------------------
 # Dimensionless normalization
@@ -776,10 +1806,719 @@ def infer_truth_from_name(path: str) -> str:
         return "sizer"
     return "unknown"
 
+def plot_per_cell_loglik_ratio_distributions(
+    results_csv_path: str,
+    datasets: list[str],
+    names: list[str] | None,
+    model_sizer: str,
+    scaler_sizer: str,
+    model_adder: str,
+    scaler_adder: str,
+    device: str = "cpu",
+    save_dir: str | None = None,
+    show: bool = False,
+    dpi: int = 160,
+    bins: int = 80,
+    q_xlim: tuple[float, float] = (0.005, 0.995),
+    max_cells_per_dataset: int | None = None,
+    include_initial: bool = True,   # you requested to include it
+    alpha_cap: float = 50.0,
+) -> str:
+    """
+    For each dataset, compute per-cell log-likelihood ratios:
+
+        ratio_k = ll_sizer_k( theta_hat_sizer ) - ll_adder_k( theta_hat_adder )
+
+    where per-cell contributions include the initial Gaussian term (k=0)
+    plus the FPT terms (k>=1), matching loglik_lineage decomposition. [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+
+    Output files (added into existing folders):
+      - summary_plots/<dataset>/per_cell_ll_ratio_pdf_cdf.png
+      - summary_plots/POOLED/per_cell_ll_ratio_pdf_cdf_POOLED.png
+    """
+    import os
+    from pathlib import Path
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    import torch
+
+    # -------------------- load results --------------------
+    df = pd.read_csv(results_csv_path)
+
+    if save_dir is None:
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots")
+    os.makedirs(save_dir, exist_ok=True)
+
+    need = {
+        "dataset", "lineage_id",
+        "mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer",
+        "mu_hat_adder", "tau_hat_adder", "sigma_hat_adder",
+    }
+    missing = need - set(df.columns)
+    if missing:
+        raise ValueError(f"Results CSV missing required columns: {sorted(missing)}")
+
+    have_lineage_idx = "lineage_idx" in df.columns  # recommended if you added it
+
+    # -------------------- load surrogates --------------------
+    sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
+    sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
+    dev = torch.device(device)
+    dtype = torch.get_default_dtype()
+
+    # -------------------- helpers --------------------
+    def _safe_name(s: str) -> str:
+        return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+
+    def _finite(x):
+        x = np.asarray(x, dtype=float)
+        return x[np.isfinite(x)]
+
+    def _ecdf(x: np.ndarray):
+        x = _finite(x)
+        if x.size == 0:
+            return np.array([]), np.array([])
+        xs = np.sort(x)
+        ys = np.arange(1, xs.size + 1, dtype=float) / float(xs.size)
+        return xs, ys
+
+    def _xlim_from_pooled(x: np.ndarray, q=(0.005, 0.995), pad_frac=0.03):
+        x = _finite(x)
+        if x.size == 0:
+            return None
+        lo = float(np.quantile(x, q[0]))
+        hi = float(np.quantile(x, q[1]))
+        if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+            lo = float(np.min(x))
+            hi = float(np.max(x))
+            if hi <= lo:
+                hi = lo + 1.0
+        pad = pad_frac * (hi - lo)
+        return lo - pad, hi + pad
+
+    def _per_cell_contribs(
+        hyp: str,
+        lin: dict,
+        surrogate: SurrogateGengamma,
+        mu: float,
+        tau: float,
+        sigma: float,
+        include_initial: bool = True,
+    ) -> np.ndarray:
+        """
+        Per-cycle LL contributions:
+          if include_initial:
+              [ll0] + [ll_fpt_1..ll_fpt_{n-1}]
+          else:
+              [ll_fpt_1..ll_fpt_{n-1}]
+
+        Mirrors loglik_lineage decomposition. [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        """
+        xb = lin["xb"]; xd = lin["xd"]; T = lin["T"]; alpha = lin["alpha"]; delta = lin["delta"]
+
+        mu_t = torch.tensor(mu, device=xb.device, dtype=dtype)
+        tau_t = torch.tensor(tau, device=xb.device, dtype=dtype)
+        sig_t = torch.tensor(sigma, device=xb.device, dtype=dtype)
+
+        # initial observation term (depends on hypothesis)
+        y0 = xd[0] if hyp == "sizer" else delta[0]
+        ll0 = normal_logpdf(y0, mu_t, sig_t)
+
+        # FPT terms for cycles 1..end (same indexing as loglik_lineage)
+        u0_prev = xd[:-1] if hyp == "sizer" else delta[:-1]
+        xb_k = xb[1:]
+        alpha_k = alpha[1:]
+        Tk = T[1:]
+
+        eps = 1e-12
+        feats = torch.stack([
+            u0_prev,
+            xb_k,
+            alpha_k,
+            mu_t.expand_as(u0_prev),
+            sig_t.expand_as(u0_prev),
+            tau_t.expand_as(u0_prev),
+            torch.log(torch.clamp(u0_prev, min=eps)),
+            torch.log(torch.clamp(xb_k, min=eps)),
+            torch.log(torch.clamp(alpha_k, min=eps)),
+            torch.log(torch.clamp(mu_t.expand_as(u0_prev), min=eps)),
+            torch.log(torch.clamp(sig_t.expand_as(u0_prev), min=eps)),
+            torch.log(torch.clamp(tau_t.expand_as(u0_prev), min=eps)),
+        ], dim=1)
+
+        with torch.no_grad():
+            Xs = (feats - surrogate.x_mean) / surrogate.x_scale
+            Yhat_s = surrogate.model(Xs)
+            Yhat = Yhat_s * surrogate.y_scale + surrogate.y_mean
+
+            log_a = torch.clamp(Yhat[:, 0], -12.0, 12.0)
+            log_c = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+            log_scale = torch.clamp(Yhat[:, 2], -12.0, 12.0)
+
+            a = torch.exp(log_a)
+            c = torch.exp(log_c)
+            scale = torch.exp(log_scale)
+
+            ll_fpt = gengamma_logpdf(Tk, a, c, scale)
+
+            if include_initial:
+                contrib = torch.cat([ll0.view(1), ll_fpt], dim=0)
+            else:
+                contrib = ll_fpt
+
+            contrib = torch.where(
+                torch.isfinite(contrib),
+                contrib,
+                torch.tensor(-1e30, device=contrib.device, dtype=contrib.dtype)
+            )
+
+        return contrib.detach().cpu().numpy()
+
+    # -------------------- datasets/names mapping --------------------
+    if names is None:
+        names = [Path(p).name for p in datasets]
+    if len(names) != len(datasets):
+        raise ValueError("names must have the same length as datasets")
+    path_by_name = {n: p for n, p in zip(names, datasets)}
+
+    rng = np.random.default_rng(0)
+
+    pooled_ratios = []
+
+    # -------------------- per dataset --------------------
+    for ds_name in names:
+        ds_path = path_by_name.get(ds_name, None)
+        if ds_path is None:
+            continue
+
+        sub = df[df["dataset"].astype(str) == str(ds_name)].copy()
+        if len(sub) == 0:
+            continue
+
+        # Load observations + lineage id mapping
+        try:
+            obs, _gt, lineage_ids = load_observations_and_gt(ds_path)  # preferred
+        except TypeError:
+            obs, _gt = load_observations_and_gt(ds_path)              # fallback
+            lineage_ids = list(range(obs.shape[0]))
+
+        obs_n, U0, T0 = normalize_dataset(obs)  # same as ml_estimation.py [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        id_to_idx = {int(lid): i for i, lid in enumerate(lineage_ids)}
+
+        ds_ratios = []
+
+        for _, r in sub.iterrows():
+            # lineage index selection
+            if have_lineage_idx and np.isfinite(r.get("lineage_idx", np.nan)):
+                idx = int(r["lineage_idx"])
+            else:
+                lid = int(r["lineage_id"])
+                idx = id_to_idx.get(lid, lid)  # fallback for synthetic
+
+            if idx < 0 or idx >= obs_n.shape[0]:
+                continue
+
+            lin_np = obs_n[idx]
+            lin = lineage_tensors(lin_np, device=dev, alpha_cap=float(alpha_cap))
+            if not lin:
+                continue
+
+            # sizer MLE params
+            mu_s = float(r.get("mu_hat_sizer", np.nan))
+            tau_s = float(r.get("tau_hat_sizer", np.nan))
+            sig_s = float(r.get("sigma_hat_sizer", np.nan))
+
+            # adder MLE params
+            mu_a = float(r.get("mu_hat_adder", np.nan))
+            tau_a = float(r.get("tau_hat_adder", np.nan))
+            sig_a = float(r.get("sigma_hat_adder", np.nan))
+
+            # must have both mechanisms available to form ratio
+            ok_s = np.isfinite(mu_s) and np.isfinite(tau_s) and np.isfinite(sig_s) and (tau_s > 0) and (sig_s > 0)
+            ok_a = np.isfinite(mu_a) and np.isfinite(tau_a) and np.isfinite(sig_a) and (tau_a > 0) and (sig_a > 0)
+            if not (ok_s and ok_a):
+                continue
+
+            c_s = _per_cell_contribs("sizer", lin, sur_sizer, mu_s, tau_s, sig_s, include_initial=include_initial)
+            c_a = _per_cell_contribs("adder", lin, sur_adder, mu_a, tau_a, sig_a, include_initial=include_initial)
+
+            # defensive: lengths should match because both use same filtered lin arrays [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+            m = min(len(c_s), len(c_a))
+            if m == 0:
+                continue
+            ratio = c_s[:m] - c_a[:m]
+            ds_ratios.append(ratio)
+
+        ds_ratios = np.concatenate(ds_ratios) if len(ds_ratios) else np.array([], dtype=float)
+
+        # optional cap
+        if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and ds_ratios.size > max_cells_per_dataset:
+            ds_ratios = ds_ratios[rng.choice(ds_ratios.size, size=max_cells_per_dataset, replace=False)]
+
+        if ds_ratios.size:
+            pooled_ratios.append(ds_ratios)
+
+        # xlim from this dataset's ratios (or you can switch to pooled xlim by computing later)
+        xlim = _xlim_from_pooled(ds_ratios, q=q_xlim) if ds_ratios.size else None
+
+        # -------- plot 1x2 --------
+        out_dir = os.path.join(save_dir, _safe_name(ds_name))
+        os.makedirs(out_dir, exist_ok=True)
+
+        fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
+
+        # PDF
+        ax_pdf.hist(ds_ratios, bins=bins, density=True, alpha=0.85)
+        ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
+        ax_pdf.set_title("Per-cell LL ratio PDF: sizer(θ̂_s) − adder(θ̂_a)")
+        ax_pdf.set_xlabel("Δ per-cell log-likelihood contribution")
+        ax_pdf.set_ylabel("density")
+        ax_pdf.grid(alpha=0.25, linestyle="--")
+
+        # CDF
+        xs, ys = _ecdf(ds_ratios)
+        ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9)
+        ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
+        ax_cdf.set_title("Per-cell LL ratio CDF: sizer(θ̂_s) − adder(θ̂_a)")
+        ax_cdf.set_xlabel("Δ per-cell log-likelihood contribution")
+        ax_cdf.set_ylabel("CDF")
+        ax_cdf.set_ylim(-0.02, 1.02)
+        ax_cdf.grid(alpha=0.25, linestyle="--")
+
+        if xlim is not None:
+            ax_pdf.set_xlim(*xlim)
+            ax_cdf.set_xlim(*xlim)
+
+        fig.suptitle(f"{ds_name} — per-cell LL ratio (include_initial={include_initial})", fontsize=13)
+        fig.tight_layout(rect=[0, 0.02, 1, 0.92])
+        fig.savefig(os.path.join(out_dir, "per_cell_ll_ratio_pdf_cdf.png"), dpi=dpi)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    # -------------------- pooled plot --------------------
+    pooled_dir = os.path.join(save_dir, "POOLED")
+    os.makedirs(pooled_dir, exist_ok=True)
+
+    pooled_ratios = np.concatenate(pooled_ratios) if len(pooled_ratios) else np.array([], dtype=float)
+    if pooled_ratios.size:
+        xlim = _xlim_from_pooled(pooled_ratios, q=q_xlim)
+
+        fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
+
+        ax_pdf.hist(pooled_ratios, bins=bins, density=True, alpha=0.85)
+        ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
+        ax_pdf.set_title("POOLED per-cell LL ratio PDF: sizer(θ̂_s) − adder(θ̂_a)")
+        ax_pdf.set_xlabel("Δ per-cell log-likelihood contribution")
+        ax_pdf.set_ylabel("density")
+        ax_pdf.grid(alpha=0.25, linestyle="--")
+
+        xs, ys = _ecdf(pooled_ratios)
+        ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9)
+        ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
+        ax_cdf.set_title("POOLED per-cell LL ratio CDF: sizer(θ̂_s) − adder(θ̂_a)")
+        ax_cdf.set_xlabel("Δ per-cell log-likelihood contribution")
+        ax_cdf.set_ylabel("CDF")
+        ax_cdf.set_ylim(-0.02, 1.02)
+        ax_cdf.grid(alpha=0.25, linestyle="--")
+
+        if xlim is not None:
+            ax_pdf.set_xlim(*xlim)
+            ax_cdf.set_xlim(*xlim)
+
+        fig.suptitle(f"POOLED — per-cell LL ratio (include_initial={include_initial})", fontsize=13)
+        fig.tight_layout(rect=[0, 0.02, 1, 0.92])
+        fig.savefig(os.path.join(pooled_dir, "per_cell_ll_ratio_pdf_cdf_POOLED.png"), dpi=dpi)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    return save_dir
+
+def plot_per_cell_loglik_ratio_distributions_with_dataset_curves(
+    results_csv_path: str,
+    datasets: list[str],
+    names: list[str] | None,
+    model_sizer: str,
+    scaler_sizer: str,
+    model_adder: str,
+    scaler_adder: str,
+    device: str = "cpu",
+    save_dir: str | None = None,
+    show: bool = False,
+    dpi: int = 160,
+    bins: int = 80,
+    q_xlim: tuple[float, float] = (0.005, 0.995),
+    max_cells_per_dataset: int | None = None,
+    include_initial: bool = True,   # you asked to include initial term
+    alpha_cap: float = 50.0,
+) -> str:
+    """
+    Compute per-cell log-likelihood ratio distributions:
+
+        ratio_k = ll_sizer_k( theta_hat_sizer ) - ll_adder_k( theta_hat_adder )
+
+    where per-cell contributions include:
+      - initial Gaussian term (k=0) if include_initial=True
+      - FPT surrogate generalized-gamma logpdf terms for cycles 1..end
+
+    Outputs:
+      - summary_plots/<dataset>/per_cell_ll_ratio_pdf_cdf.png
+        (1x2: PDF + CDF of per-cell ratio for that dataset)
+      - summary_plots/POOLED/per_cell_ll_ratio_pdf_cdf_POOLED.png
+        (1x2: per-dataset PDF/CDF curves + pooled union curve)
+
+    Notes:
+      - Uses the sizer surrogate with (mu_hat_sizer, tau_hat_sizer, sigma_hat_sizer)
+      - Uses the adder surrogate with (mu_hat_adder, tau_hat_adder, sigma_hat_adder)
+      - Normalizes each dataset using U0=median(xd) and T0=median(T), same as ml_estimation.py [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+      - Requires access to original datasets (CSV or PT/PKL) to reconstruct per-cell terms [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+    """
+    import os
+    from pathlib import Path
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    import torch
+
+    # -------------------- load results --------------------
+    df = pd.read_csv(results_csv_path)
+
+    if save_dir is None:
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots")
+    os.makedirs(save_dir, exist_ok=True)
+
+    need = {
+        "dataset", "lineage_id",
+        "mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer",
+        "mu_hat_adder", "tau_hat_adder", "sigma_hat_adder",
+    }
+    missing = need - set(df.columns)
+    if missing:
+        raise ValueError(f"Results CSV missing required columns: {sorted(missing)}")
+
+    have_lineage_idx = "lineage_idx" in df.columns  # optional but recommended
+
+    # -------------------- load surrogates --------------------
+    sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
+    sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
+    dev = torch.device(device)
+    dtype = torch.get_default_dtype()
+
+    # -------------------- helpers --------------------
+    def _safe_name(s: str) -> str:
+        return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+
+    def _finite(x):
+        x = np.asarray(x, dtype=float)
+        return x[np.isfinite(x)]
+
+    def _ecdf(x: np.ndarray):
+        x = _finite(x)
+        if x.size == 0:
+            return np.array([]), np.array([])
+        xs = np.sort(x)
+        ys = np.arange(1, xs.size + 1, dtype=float) / float(xs.size)
+        return xs, ys
+
+    def _xlim_from_pooled(x: np.ndarray, q=(0.005, 0.995), pad_frac=0.03):
+        x = _finite(x)
+        if x.size == 0:
+            return None
+        lo = float(np.quantile(x, q[0]))
+        hi = float(np.quantile(x, q[1]))
+        if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+            lo = float(np.min(x))
+            hi = float(np.max(x))
+            if hi <= lo:
+                hi = lo + 1.0
+        pad = pad_frac * (hi - lo)
+        return lo - pad, hi + pad
+
+    def _per_cell_contribs(
+        hyp: str,
+        lin: dict,
+        surrogate: SurrogateGengamma,
+        mu: float,
+        tau: float,
+        sigma: float,
+        include_initial: bool = True,
+    ) -> np.ndarray:
+        """
+        Per-cycle LL contributions mirroring loglik_lineage decomposition:
+          if include_initial:
+              [ll0] + [ll_fpt_1..ll_fpt_{n-1}]
+          else:
+              [ll_fpt_1..ll_fpt_{n-1}]
+        This matches how loglik_lineage builds ll = ll0 + sum(ll_fpt). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        """
+        xb = lin["xb"]; xd = lin["xd"]; T = lin["T"]; alpha = lin["alpha"]; delta = lin["delta"]
+
+        mu_t = torch.tensor(mu, device=xb.device, dtype=dtype)
+        tau_t = torch.tensor(tau, device=xb.device, dtype=dtype)
+        sig_t = torch.tensor(sigma, device=xb.device, dtype=dtype)
+
+        # initial term differs by hypothesis
+        y0 = xd[0] if hyp == "sizer" else delta[0]
+        ll0 = normal_logpdf(y0, mu_t, sig_t)
+
+        # FPT terms for cycles 1..end (indexing consistent with loglik_lineage) [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        u0_prev = xd[:-1] if hyp == "sizer" else delta[:-1]
+        xb_k = xb[1:]
+        alpha_k = alpha[1:]
+        Tk = T[1:]
+
+        eps = 1e-12
+        feats = torch.stack([
+            u0_prev,
+            xb_k,
+            alpha_k,
+            mu_t.expand_as(u0_prev),
+            sig_t.expand_as(u0_prev),
+            tau_t.expand_as(u0_prev),
+            torch.log(torch.clamp(u0_prev, min=eps)),
+            torch.log(torch.clamp(xb_k, min=eps)),
+            torch.log(torch.clamp(alpha_k, min=eps)),
+            torch.log(torch.clamp(mu_t.expand_as(u0_prev), min=eps)),
+            torch.log(torch.clamp(sig_t.expand_as(u0_prev), min=eps)),
+            torch.log(torch.clamp(tau_t.expand_as(u0_prev), min=eps)),
+        ], dim=1)
+
+        with torch.no_grad():
+            Xs = (feats - surrogate.x_mean) / surrogate.x_scale
+            Yhat_s = surrogate.model(Xs)
+            Yhat = Yhat_s * surrogate.y_scale + surrogate.y_mean
+
+            log_a = torch.clamp(Yhat[:, 0], -12.0, 12.0)
+            log_c = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+            log_scale = torch.clamp(Yhat[:, 2], -12.0, 12.0)
+
+            a = torch.exp(log_a)
+            c = torch.exp(log_c)
+            scale = torch.exp(log_scale)
+
+            ll_fpt = gengamma_logpdf(Tk, a, c, scale)
+
+            if include_initial:
+                contrib = torch.cat([ll0.view(1), ll_fpt], dim=0)
+            else:
+                contrib = ll_fpt
+
+            contrib = torch.where(
+                torch.isfinite(contrib),
+                contrib,
+                torch.tensor(-1e30, device=contrib.device, dtype=contrib.dtype)
+            )
+
+        return contrib.detach().cpu().numpy()
+
+    # -------------------- datasets/names mapping --------------------
+    if names is None:
+        names = [Path(p).name for p in datasets]
+    if len(names) != len(datasets):
+        raise ValueError("names must have the same length as datasets")
+    path_by_name = {n: p for n, p in zip(names, datasets)}
+
+    rng = np.random.default_rng(0)
+
+    # pooled + per-dataset storage
+    pooled_ratios_list = []
+    ds_ratio_map: dict[str, np.ndarray] = {}
+
+    # -------------------- per dataset computation + per-dataset plots --------------------
+    for ds_name in names:
+        ds_path = path_by_name.get(ds_name, None)
+        if ds_path is None:
+            continue
+
+        sub = df[df["dataset"].astype(str) == str(ds_name)].copy()
+        if len(sub) == 0:
+            continue
+
+        # Load observations + lineage id mapping (supports both signatures) [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        try:
+            obs, _gt, lineage_ids = load_observations_and_gt(ds_path)  # preferred
+        except TypeError:
+            obs, _gt = load_observations_and_gt(ds_path)              # fallback
+            lineage_ids = list(range(obs.shape[0]))
+
+        # Normalize dataset exactly as ml_estimation.py does: U0=median(xd), T0=median(T) [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        obs_n, U0, T0 = normalize_dataset(obs)
+        id_to_idx = {int(lid): i for i, lid in enumerate(lineage_ids)}
+
+        ds_ratios_parts = []
+
+        for _, r in sub.iterrows():
+            # choose lineage index
+            if have_lineage_idx and np.isfinite(r.get("lineage_idx", np.nan)):
+                idx = int(r["lineage_idx"])
+            else:
+                lid = int(r["lineage_id"])
+                idx = id_to_idx.get(lid, lid)  # fallback for synthetic
+
+            if idx < 0 or idx >= obs_n.shape[0]:
+                continue
+
+            lin_np = obs_n[idx]
+            lin = lineage_tensors(lin_np, device=dev, alpha_cap=float(alpha_cap))
+            if not lin:
+                continue
+
+            # sizer MLE params
+            mu_s = float(r.get("mu_hat_sizer", np.nan))
+            tau_s = float(r.get("tau_hat_sizer", np.nan))
+            sig_s = float(r.get("sigma_hat_sizer", np.nan))
+
+            # adder MLE params
+            mu_a = float(r.get("mu_hat_adder", np.nan))
+            tau_a = float(r.get("tau_hat_adder", np.nan))
+            sig_a = float(r.get("sigma_hat_adder", np.nan))
+
+            ok_s = np.isfinite(mu_s) and np.isfinite(tau_s) and np.isfinite(sig_s) and (tau_s > 0) and (sig_s > 0)
+            ok_a = np.isfinite(mu_a) and np.isfinite(tau_a) and np.isfinite(sig_a) and (tau_a > 0) and (sig_a > 0)
+            if not (ok_s and ok_a):
+                continue
+
+            c_s = _per_cell_contribs("sizer", lin, sur_sizer, mu_s, tau_s, sig_s, include_initial=include_initial)
+            c_a = _per_cell_contribs("adder", lin, sur_adder, mu_a, tau_a, sig_a, include_initial=include_initial)
+
+            m = min(len(c_s), len(c_a))
+            if m <= 0:
+                continue
+
+            ds_ratios_parts.append(c_s[:m] - c_a[:m])
+
+        ds_ratios = np.concatenate(ds_ratios_parts) if len(ds_ratios_parts) else np.array([], dtype=float)
+
+        # optional cap for huge datasets
+        if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and ds_ratios.size > max_cells_per_dataset:
+            ds_ratios = ds_ratios[rng.choice(ds_ratios.size, size=max_cells_per_dataset, replace=False)]
+
+        ds_ratio_map[ds_name] = ds_ratios
+
+        if ds_ratios.size:
+            pooled_ratios_list.append(ds_ratios)
+
+        # ---- per dataset plot (1x2) ----
+        out_dir = os.path.join(save_dir, _safe_name(ds_name))
+        os.makedirs(out_dir, exist_ok=True)
+
+        xlim = _xlim_from_pooled(ds_ratios, q=q_xlim) if ds_ratios.size else None
+
+        fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
+
+        ax_pdf.hist(ds_ratios, bins=bins, density=True, alpha=0.85)
+        ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
+        ax_pdf.set_title("Per-cell LL ratio PDF: sizer(θ̂_s) − adder(θ̂_a)")
+        ax_pdf.set_xlabel("Δ per-cell log-likelihood contribution")
+        ax_pdf.set_ylabel("density")
+        ax_pdf.grid(alpha=0.25, linestyle="--")
+
+        xs, ys = _ecdf(ds_ratios)
+        ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9)
+        ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
+        ax_cdf.set_title("Per-cell LL ratio CDF: sizer(θ̂_s) − adder(θ̂_a)")
+        ax_cdf.set_xlabel("Δ per-cell log-likelihood contribution")
+        ax_cdf.set_ylabel("CDF")
+        ax_cdf.set_ylim(-0.02, 1.02)
+        ax_cdf.grid(alpha=0.25, linestyle="--")
+
+        if xlim is not None:
+            ax_pdf.set_xlim(*xlim)
+            ax_cdf.set_xlim(*xlim)
+
+        fig.suptitle(f"{ds_name} — per-cell LL ratio (include_initial={include_initial})", fontsize=13)
+        fig.tight_layout(rect=[0, 0.02, 1, 0.92])
+        fig.savefig(os.path.join(out_dir, "per_cell_ll_ratio_pdf_cdf.png"), dpi=dpi)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    # -------------------- pooled plot with per-dataset curves --------------------
+    pooled_dir = os.path.join(save_dir, "POOLED")
+    os.makedirs(pooled_dir, exist_ok=True)
+
+    pooled_ratios = np.concatenate(pooled_ratios_list) if len(pooled_ratios_list) else np.array([], dtype=float)
+    if pooled_ratios.size == 0:
+        return save_dir
+
+    pooled_xlim = _xlim_from_pooled(pooled_ratios, q=q_xlim)
+
+    # Common bin edges for comparable PDF curves (based on pooled quantile window)
+    lo = float(np.quantile(pooled_ratios, q_xlim[0]))
+    hi = float(np.quantile(pooled_ratios, q_xlim[1]))
+    if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+        lo, hi = float(np.min(pooled_ratios)), float(np.max(pooled_ratios))
+        if hi <= lo:
+            hi = lo + 1.0
+
+    edges = np.linspace(lo, hi, int(bins) + 1)
+    mids = 0.5 * (edges[:-1] + edges[1:])
+
+    # Collect non-empty datasets
+    ds_items = [(k, v) for k, v in ds_ratio_map.items() if isinstance(v, np.ndarray) and v.size > 0]
+    ds_items.sort(key=lambda kv: str(kv[0]))
+    n_ds = len(ds_items)
+    cmap = plt.get_cmap("tab10" if n_ds <= 10 else "tab20")
+    colors = [cmap(i % cmap.N) for i in range(n_ds)]
+
+    fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.8))
+
+    # ---- PDF: per-dataset curves + pooled union curve ----
+    for i, (ds_name, arr) in enumerate(ds_items):
+        h, _ = np.histogram(arr, bins=edges, density=True)
+        ax_pdf.plot(mids, h, lw=1.2, alpha=0.75, color=colors[i], label=str(ds_name))
+
+    h_pool, _ = np.histogram(pooled_ratios, bins=edges, density=True)
+    ax_pdf.plot(mids, h_pool, color="k", lw=2.6, alpha=0.95, label="POOLED (union)")
+
+    ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+    ax_pdf.set_title("POOLED per-cell LL ratio PDF (per dataset + union)")
+    ax_pdf.set_xlabel("Δ per-cell log-likelihood contribution\nsizer(θ̂_s) − adder(θ̂_a)")
+    ax_pdf.set_ylabel("density")
+    ax_pdf.grid(alpha=0.25, linestyle="--")
+
+    # ---- CDF: per-dataset ECDF curves + pooled union ECDF ----
+    for i, (ds_name, arr) in enumerate(ds_items):
+        xs, ys = _ecdf(arr)
+        ax_cdf.plot(xs, ys, lw=1.2, alpha=0.75, color=colors[i], label=str(ds_name))
+
+    xs_pool, ys_pool = _ecdf(pooled_ratios)
+    ax_cdf.plot(xs_pool, ys_pool, color="k", lw=2.6, alpha=0.95, label="POOLED (union)")
+
+    ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+    ax_cdf.set_title("POOLED per-cell LL ratio CDF (per dataset + union)")
+    ax_cdf.set_xlabel("Δ per-cell log-likelihood contribution\nsizer(θ̂_s) − adder(θ̂_a)")
+    ax_cdf.set_ylabel("CDF")
+    ax_cdf.set_ylim(-0.02, 1.02)
+    ax_cdf.grid(alpha=0.25, linestyle="--")
+
+    if pooled_xlim is not None:
+        ax_pdf.set_xlim(*pooled_xlim)
+        ax_cdf.set_xlim(*pooled_xlim)
+
+    # Legend outside (helps readability when many datasets)
+    ncol = 1 if n_ds <= 10 else 2
+    ax_pdf.legend(frameon=False, fontsize=8, ncol=ncol, bbox_to_anchor=(1.02, 1), loc="upper left")
+    ax_cdf.legend(frameon=False, fontsize=8, ncol=ncol, bbox_to_anchor=(1.02, 1), loc="upper left")
+
+    fig.suptitle(f"POOLED — per-cell LL ratio (include_initial={include_initial})", fontsize=13)
+    fig.tight_layout(rect=[0, 0.02, 1, 0.92])
+
+    fig.savefig(os.path.join(pooled_dir, "per_cell_ll_ratio_pdf_cdf_POOLED.png"), dpi=dpi, bbox_inches="tight")
+    if show:
+        plt.show()
+    plt.close(fig)
+
+    return save_dir
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--datasets", nargs="+", required=True, help="Paths to synthetic .pt/.pkl datasets")
+    
+    ap.add_argument("--names", nargs="+", default=None, help="Optional display names aligned with --datasets")
+
 
     ap.add_argument("--csv-sizer", default='/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/datasets_theta_u_estimates_dimensionless_sizer.csv', required=False, help="datasets_theta_u_estimates_dimensionless_sizer.csv")
     ap.add_argument("--csv-adder", default='/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/datasets_theta_u_estimates_dimensionless_adder.csv', required=False, help="datasets_theta_u_estimates_dimensionless_adder.csv")
@@ -811,156 +2550,269 @@ def main():
 
     args = ap.parse_args()
 
-    rng = np.random.default_rng(args.seed)
-
-    sur_sizer = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
-    sur_adder = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
-
-    # bounds from CSV (sizer CSV contains both hypotheses) 
-    bounds_all = deduce_theta_bounds(args.csv_sizer, prefer_bootstrap=True, dataset_filter=args.bounds_dataset)
-
-    results = []
-    conf = {"tp_sizer": 0, "tp_adder": 0, "fp_sizer": 0, "fp_adder": 0, "n": 0, "undetermined": 0}
-
-    for ds_path in args.datasets:
-        truth = infer_truth_from_name(ds_path)
-        print(f"=== Dataset: {ds_path} (truth={truth}) ===")
-
-        obs, gt_theta_u_list = load_observations_and_gt(ds_path)
-        obs_n, U0, T0 = normalize_dataset(obs)
-        L, G, _ = obs_n.shape
-        print(f"Loaded obs: lineages={L}, generations={G}. Normalization U0={U0:.4g}, T0={T0:.4g}")
-
-        n_use = min(L, args.max_lineages)
-
-        for lid in range(n_use):
-            lin_np = obs_n[lid]
-            lin = lineage_tensors(lin_np, device=torch.device(args.device), alpha_cap=float(args.alpha_cap))
-            if not lin:
-                continue
-
-            ll_s, th_s = fit_theta_mle(
-                lin, "sizer", sur_sizer, bounds_all["sizer"],
-                steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                rng=rng, verbose=args.verbose,
+    if not(os.path.exists(args.summary)):
+        rng = np.random.default_rng(args.seed)
+    
+        sur_sizer = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
+        sur_adder = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
+    
+        # bounds from CSV (sizer CSV contains both hypotheses) 
+        bounds_all = deduce_theta_bounds(args.csv_sizer, prefer_bootstrap=True, dataset_filter=args.bounds_dataset)
+    
+        results = []
+        conf = {"tp_sizer": 0, "tp_adder": 0, "fp_sizer": 0, "fp_adder": 0, "n": 0, "undetermined": 0}
+    
+    
+        for i,ds_path in enumerate(args.datasets):
+            truth = infer_truth_from_name(ds_path)
+            print(f"=== Dataset: {ds_path} (truth={truth}) ===")
+            ds_display = args.names[i] if args.names and i < len(args.names) else Path(ds_path).name
+    
+            
+            obs, gt_theta_u_list, lineage_ids = load_observations_and_gt(ds_path)
+            obs_n, U0, T0 = normalize_dataset(obs)
+            L, G, _ = obs_n.shape
+            print(f"Loaded obs: lineages={L}, generations={G}. Normalization U0={U0:.4g}, T0={T0:.4g}")
+    
+            n_use = min(L, args.max_lineages)
+    
+            pbar = tqdm(
+                range(n_use),
+                desc=f"Lineages ({Path(ds_path).name})",
+                unit="lin",
+                dynamic_ncols=True,
+                leave=False,  # or True if you want to keep it after the dataset completes
             )
-            ll_a, th_a = fit_theta_mle(
-                lin, "adder", sur_adder, bounds_all["adder"],
-                steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                rng=rng, verbose=args.verbose,
-            )
-
-            ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
-            ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
-
-            if (not ok_s) and (not ok_a):
-                pred = "undetermined"
-                log_r = np.nan
-                conf["undetermined"] += 1
-            elif ok_s and (not ok_a):
-                pred = "sizer"
-                log_r = np.inf
-            elif ok_a and (not ok_s):
-                pred = "adder"
-                log_r = -np.inf
-            else:
-                log_r = ll_s - ll_a
-                pred = "sizer" if log_r > 0 else "adder"
-
-            conf["n"] += 1
-            if truth in ("sizer", "adder") and pred in ("sizer", "adder"):
-                if pred == truth:
-                    if truth == "sizer":
-                        conf["tp_sizer"] += 1
-                    else:
-                        conf["tp_adder"] += 1
+            
+            n_valid = 0
+            n_skipped = 0
+            
+            for lid in pbar:
+                lin_np = obs_n[lid]
+                lin = lineage_tensors(lin_np, device=torch.device(args.device), alpha_cap=float(args.alpha_cap))
+                if not lin:
+                    n_skipped += 1
+                    pbar.set_postfix(valid=n_valid, skipped=n_skipped)
+                    continue
+            
+                n_valid += 1
+                pbar.set_postfix(valid=n_valid, skipped=n_skipped)
+            
+    
+                ll_s, th_s = fit_theta_mle(
+                    lin, "sizer", sur_sizer, bounds_all["sizer"],
+                    steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                    restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                    rng=rng, verbose=args.verbose,
+                )
+                ll_a, th_a = fit_theta_mle(
+                    lin, "adder", sur_adder, bounds_all["adder"],
+                    steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                    restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                    rng=rng, verbose=args.verbose,
+                )
+                
+                # --- compute surrogate likelihood at ground-truth theta_u (dimensionless) ---
+                ll_gt_sizer = np.nan
+                ll_gt_adder = np.nan
+                ll_gt_true = np.nan
+                
+                if gt_theta_u_list is not None:
+                    gt_entry = gt_theta_u_list[lid]
+                    if isinstance(gt_entry, dict):
+                        gt_mu = float(gt_entry.get("mu_u", np.nan))
+                        gt_sig = float(gt_entry.get("sigma_u", np.nan))
+                        gt_tau = float(gt_entry.get("tau_u", np.nan))
+                
+                        # dimensionless GT (since lin is normalized)
+                        gt_mu_dim = gt_mu / U0 if np.isfinite(gt_mu) else np.nan
+                        gt_sig_dim = gt_sig / U0 if np.isfinite(gt_sig) else np.nan
+                        gt_tau_dim = gt_tau / T0 if np.isfinite(gt_tau) else np.nan
+                
+                        if np.isfinite(gt_mu_dim) and np.isfinite(gt_tau_dim) and np.isfinite(gt_sig_dim):
+                            # evaluate GT under both hypotheses (use the correct NN for each hypothesis)
+                            ll_gt_sizer = loglik_at_theta_np(lin, "sizer", sur_sizer, gt_mu_dim, gt_tau_dim, gt_sig_dim)
+                            ll_gt_adder = loglik_at_theta_np(lin, "adder", sur_adder, gt_mu_dim, gt_tau_dim, gt_sig_dim)
+                
+                            # “GT under true hypothesis”
+                            if truth == "sizer":
+                                ll_gt_true = ll_gt_sizer
+                            elif truth == "adder":
+                                ll_gt_true = ll_gt_adder
+    
+                ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
+                ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
+    
+                if (not ok_s) and (not ok_a):
+                    pred = "undetermined"
+                    log_r = np.nan
+                    conf["undetermined"] += 1
+                elif ok_s and (not ok_a):
+                    pred = "sizer"
+                    log_r = np.inf
+                elif ok_a and (not ok_s):
+                    pred = "adder"
+                    log_r = -np.inf
                 else:
-                    if pred == "sizer":
-                        conf["fp_sizer"] += 1
+                    log_r = ll_s - ll_a
+                    pred = "sizer" if log_r > 0 else "adder"
+    
+                conf["n"] += 1
+                if truth in ("sizer", "adder") and pred in ("sizer", "adder"):
+                    if pred == truth:
+                        if truth == "sizer":
+                            conf["tp_sizer"] += 1
+                        else:
+                            conf["tp_adder"] += 1
                     else:
-                        conf["fp_adder"] += 1
-
-            gt_mu = gt_sig = gt_tau = np.nan
-            gt_mu_dim = gt_sig_dim = gt_tau_dim = np.nan
-            
-            if gt_theta_u_list is not None:
-                gt_entry = gt_theta_u_list[lid]  # assumes order matches obs first dimension
-                if isinstance(gt_entry, dict):
-                    gt_mu = float(gt_entry.get("mu_u", np.nan))
-                    gt_sig = float(gt_entry.get("sigma_u", np.nan))
-                    gt_tau = float(gt_entry.get("tau_u", np.nan))
-            
-                    # Convert to dimensionless to match inference scale:
-                    #   mu,sigma scale like size -> divide by U0
-                    #   tau scales like time -> divide by T0
-                    if np.isfinite(gt_mu):  gt_mu_dim = gt_mu / U0
-                    if np.isfinite(gt_sig): gt_sig_dim = gt_sig / U0
-                    if np.isfinite(gt_tau): gt_tau_dim = gt_tau / T0
-
-            results.append({
-                "dataset": Path(ds_path).name,
-                "truth": truth,
-                "lineage_id": lid,
-                "n_cycles": int(lin["T"].shape[0]),
-                "ll_sizer": ll_s,
-                "ll_adder": ll_a,
-                "log_r": log_r,
-                "pred": pred,
-                "mu_hat_sizer": (np.nan if th_s is None else th_s[0]),
-                "tau_hat_sizer": (np.nan if th_s is None else th_s[1]),
-                "sigma_hat_sizer": (np.nan if th_s is None else th_s[2]),
-                "mu_hat_adder": (np.nan if th_a is None else th_a[0]),
-                "tau_hat_adder": (np.nan if th_a is None else th_a[1]),
-                "sigma_hat_adder": (np.nan if th_a is None else th_a[2]),
-                "U0": U0,
-                "T0": T0,
-                "gt_mu_u": gt_mu,
-                "gt_sigma_u": gt_sig,
-                "gt_tau_u": gt_tau,
-                "gt_mu_u_dim": gt_mu_dim,
-                "gt_sigma_u_dim": gt_sig_dim,
-                "gt_tau_u_dim": gt_tau_dim,
-            })
-
-            if args.verbose and (lid % 10 == 0):
-                print(f"lineage {lid}: pred={pred} log_r={log_r} (ll_s={ll_s:.2f}, ll_a={ll_a:.2f})")
-
-        print(f"Processed {n_use} lineages from this dataset.")
-
-    out_df = pd.DataFrame(results)
-    out_df.to_csv(args.out, index=False)
-
-    acc = None
-    denom = (conf["tp_sizer"] + conf["tp_adder"] + conf["fp_sizer"] + conf["fp_adder"])
-    if denom > 0:
-        acc = (conf["tp_sizer"] + conf["tp_adder"]) / denom
-
-    summary = {
-        "n_total": conf["n"],
-        "n_scored": int(denom),
-        "accuracy_scored": acc,
-        "tp_sizer": conf["tp_sizer"],
-        "tp_adder": conf["tp_adder"],
-        "fp_sizer": conf["fp_sizer"],
-        "fp_adder": conf["fp_adder"],
-        "undetermined": conf["undetermined"],
-        "notes": "accuracy_scored excludes undetermined cases; increase presample/restarts to reduce undetermined.",
-    }
-
-    import json
-    with open(args.summary, "w") as f:
-        json.dump(summary, f, indent=2)
+                        if pred == "sizer":
+                            conf["fp_sizer"] += 1
+                        else:
+                            conf["fp_adder"] += 1
+    
+                gt_mu = gt_sig = gt_tau = np.nan
+                gt_mu_dim = gt_sig_dim = gt_tau_dim = np.nan
+                
+                if gt_theta_u_list is not None:
+                    gt_entry = gt_theta_u_list[lid]  # assumes order matches obs first dimension
+                    if isinstance(gt_entry, dict):
+                        gt_mu = float(gt_entry.get("mu_u", np.nan))
+                        gt_sig = float(gt_entry.get("sigma_u", np.nan))
+                        gt_tau = float(gt_entry.get("tau_u", np.nan))
+                
+                        # Convert to dimensionless to match inference scale:
+                        #   mu,sigma scale like size -> divide by U0
+                        #   tau scales like time -> divide by T0
+                        if np.isfinite(gt_mu):  gt_mu_dim = gt_mu / U0
+                        if np.isfinite(gt_sig): gt_sig_dim = gt_sig / U0
+                        if np.isfinite(gt_tau): gt_tau_dim = gt_tau / T0
+    
+                results.append({
+                    "dataset": ds_display,
+                    "truth": truth,
+                    "lineage_id": int(lineage_ids[lid]),
+                    "lineage_idx": lid,  # optional: keep the internal index too
+                    "n_cycles": int(lin["T"].shape[0]),
+                    "ll_sizer": ll_s,
+                    "ll_adder": ll_a,
+                    "log_r": log_r,
+                    "pred": pred,
+                    "mu_hat_sizer": (np.nan if th_s is None else th_s[0]),
+                    "tau_hat_sizer": (np.nan if th_s is None else th_s[1]),
+                    "sigma_hat_sizer": (np.nan if th_s is None else th_s[2]),
+                    "mu_hat_adder": (np.nan if th_a is None else th_a[0]),
+                    "tau_hat_adder": (np.nan if th_a is None else th_a[1]),
+                    "sigma_hat_adder": (np.nan if th_a is None else th_a[2]),
+                    "U0": U0,
+                    "T0": T0,
+                    "gt_mu_u": gt_mu,
+                    "gt_sigma_u": gt_sig,
+                    "gt_tau_u": gt_tau,
+                    "gt_mu_u_dim": gt_mu_dim,
+                    "gt_sigma_u_dim": gt_sig_dim,
+                    "gt_tau_u_dim": gt_tau_dim,
+                    "ll_gt_sizer": ll_gt_sizer,
+                    "ll_gt_adder": ll_gt_adder,
+                    "ll_gt_true": ll_gt_true,
+                    "ll_mle_true": (ll_s if truth=="sizer" else ll_a) if truth in ("sizer","adder") else np.nan,
+                })
+    
+                if args.verbose and (lid % 10 == 0):
+                    print(f"lineage {lid}: pred={pred} log_r={log_r} (ll_s={ll_s:.2f}, ll_a={ll_a:.2f})")
+    
+            print(f"Processed {n_use} lineages from this dataset.")
+    
+        out_df = pd.DataFrame(results)
+        out_df.to_csv(args.out, index=False)
+    
+        acc = None
+        denom = (conf["tp_sizer"] + conf["tp_adder"] + conf["fp_sizer"] + conf["fp_adder"])
+        if denom > 0:
+            acc = (conf["tp_sizer"] + conf["tp_adder"]) / denom
+    
+        summary = {
+            "n_total": conf["n"],
+            "n_scored": int(denom),
+            "accuracy_scored": acc,
+            "tp_sizer": conf["tp_sizer"],
+            "tp_adder": conf["tp_adder"],
+            "fp_sizer": conf["fp_sizer"],
+            "fp_adder": conf["fp_adder"],
+            "undetermined": conf["undetermined"],
+            "notes": "accuracy_scored excludes undetermined cases; increase presample/restarts to reduce undetermined.",
+        }
+    
+        import json
+        with open(args.summary, "w") as f:
+            json.dump(summary, f, indent=2)
+        
+        print(f"Saved per-lineage results to: {args.out}")
+        print(f"Saved summary to: {args.summary}")
+        print("Summary:", summary)
         
     # --- Optional: summary plots ---
     plot_dir = plot_ml_summary_from_csv(args.out, save_dir=None, show=False, dpi=160)
+    
+    plot_per_cell_loglik_distributions(
+        results_csv_path=args.out,
+        datasets=args.datasets,
+        names=args.names,
+        model_sizer=args.model_sizer,
+        scaler_sizer=args.scaler_sizer,
+        model_adder=args.model_adder,
+        scaler_adder=args.scaler_adder,
+        device=args.device,
+        bins=60,
+        include_initial=False,   # explicit (optional; default is True)
+    )
+    
+    plot_per_cell_loglik_distributions_overlay(
+        results_csv_path=args.out,
+        datasets=args.datasets,
+        names=getattr(args, "names", None),
+        model_sizer=args.model_sizer,
+        scaler_sizer=args.scaler_sizer,
+        model_adder=args.model_adder,
+        scaler_adder=args.scaler_adder,
+        device=args.device,
+        dpi=160,
+        bins=80,
+        include_initial=False,
+    )
+    
+    plot_per_cell_loglik_ratio_distributions(
+        results_csv_path=args.out,
+        datasets=args.datasets,
+        names=getattr(args, "names", None),
+        model_sizer=args.model_sizer,
+        scaler_sizer=args.scaler_sizer,
+        model_adder=args.model_adder,
+        scaler_adder=args.scaler_adder,
+        device=args.device,
+        dpi=160,
+        bins=80,
+        include_initial=True,
+    )
+    
+    plot_per_cell_loglik_ratio_distributions_with_dataset_curves(
+        results_csv_path=args.out,
+        datasets=args.datasets,
+        names=getattr(args, "names", None),
+        model_sizer=args.model_sizer,
+        scaler_sizer=args.scaler_sizer,
+        model_adder=args.model_adder,
+        scaler_adder=args.scaler_adder,
+        device=args.device,
+        dpi=160,
+        bins=80,
+        include_initial=True,
+    )
+
+    
     print(f"Saved summary plots to: {plot_dir}")
 
 
-    print(f"Saved per-lineage results to: {args.out}")
-    print(f"Saved summary to: {args.summary}")
-    print("Summary:", summary)
+    
 
 
 if __name__ == "__main__":
