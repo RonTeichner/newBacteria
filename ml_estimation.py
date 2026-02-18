@@ -2513,6 +2513,273 @@ def plot_per_cell_loglik_ratio_distributions_with_dataset_curves(
 
     return save_dir
 
+def plot_theta_u_scatter_pairs_from_csv(
+    csv_path: str,
+    save_dir: str | None = None,
+    show: bool = False,
+    dpi: int = 160,
+    make_pooled: bool = True,
+    make_per_dataset: bool = True,
+    hypotheses: tuple[str, ...] = ("sizer", "adder"),
+    log_tau: bool = True,
+    subsample_per_dataset: int | None = None,
+    subsample_pooled: int | None = 5000,
+) -> str:
+    """
+    Create scatter plots for pairs of theta_u estimates (mu, tau, sigma) from
+    the per-lineage output CSV produced by ml_estimation.py.
+
+    For each hypothesis in `hypotheses`, makes a 1x3 scatter figure:
+      - (mu, tau), (mu, sigma), (tau, sigma)
+
+    In POOLED/:
+      - points are colored by dataset (legend included)
+
+    In each dataset folder:
+      - points are a single color (optional subsampling)
+
+    Expected columns in the CSV (written by ml_estimation.py): [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+      - dataset
+      - mu_hat_sizer, tau_hat_sizer, sigma_hat_sizer
+      - mu_hat_adder, tau_hat_adder, sigma_hat_adder
+    """
+    import os
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+
+    df = pd.read_csv(csv_path)
+
+    if save_dir is None:
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(csv_path)), "summary_plots")
+    os.makedirs(save_dir, exist_ok=True)
+
+    # --- sanity: required columns ---
+    if "dataset" not in df.columns:
+        raise ValueError("CSV must contain a 'dataset' column for pooled coloring.")  # [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+
+    # Helper: safe filename
+    def _safe_name(s: str) -> str:
+        return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+
+    # Helper: coerce to numeric safely
+    def _num(s):
+        return pd.to_numeric(s, errors="coerce")
+
+    # Helper: optional subsample
+    def _maybe_subsample(sub: pd.DataFrame, n: int | None, seed: int = 0) -> pd.DataFrame:
+        if n is None or n <= 0 or len(sub) <= n:
+            return sub
+        return sub.sample(n=n, random_state=seed)
+
+    # Map hypothesis -> column names in CSV
+    colmap = {
+        "sizer": ("mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer"),
+        "adder": ("mu_hat_adder", "tau_hat_adder", "sigma_hat_adder"),
+    }
+
+    # Ensure numeric
+    for hyp in hypotheses:
+        if hyp not in colmap:
+            raise ValueError(f"Unknown hypothesis '{hyp}'. Expected one of {list(colmap.keys())}.")
+        mu_c, tau_c, sig_c = colmap[hyp]
+        missing = [c for c in (mu_c, tau_c, sig_c) if c not in df.columns]
+        if missing:
+            raise ValueError(f"CSV missing columns for hypothesis='{hyp}': {missing}")  # [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        df[mu_c] = _num(df[mu_c])
+        df[tau_c] = _num(df[tau_c])
+        df[sig_c] = _num(df[sig_c])
+
+    # --- core plotting: a single 1x3 panel figure ---
+    def _plot_one_panel(
+        sub: pd.DataFrame,
+        out_dir: str,
+        hyp: str,
+        title_suffix: str = "",
+        color_by_dataset: bool = False,
+        pooled_xlim: dict | None = None,
+        pooled_ylim: dict | None = None,
+        subsample_n: int | None = None,
+    ) -> None:
+        os.makedirs(out_dir, exist_ok=True)
+
+        mu_c, tau_c, sig_c = colmap[hyp]
+
+        # Keep only finite + positive tau/sigma (tau and sigma must be > 0)
+        s = sub.copy()
+        s = s[np.isfinite(s[mu_c]) & np.isfinite(s[tau_c]) & np.isfinite(s[sig_c])]
+        s = s[(s[tau_c] > 0) & (s[sig_c] > 0)]
+
+        s = _maybe_subsample(s, subsample_n, seed=0)
+        if len(s) == 0:
+            return
+
+        # Prepare x/y arrays
+        mu = s[mu_c].to_numpy(dtype=float)
+        tau = s[tau_c].to_numpy(dtype=float)
+        sig = s[sig_c].to_numpy(dtype=float)
+
+        # Optional transform for tau
+        if log_tau:
+            tau_plot = np.log10(tau)
+            tau_label = "log10(tau_hat)"
+        else:
+            tau_plot = tau
+            tau_label = "tau_hat"
+
+        # Colors
+        if color_by_dataset:
+            ds_names = s["dataset"].astype(str).to_numpy()
+            uniq = sorted(set(ds_names))
+            cmap = plt.get_cmap("tab10" if len(uniq) <= 10 else "tab20")
+            color_map = {name: cmap(i % cmap.N) for i, name in enumerate(uniq)}
+            colors = np.array([color_map[d] for d in ds_names], dtype=object)
+        else:
+            colors = None
+
+        fig, axes = plt.subplots(1, 3, figsize=(16.5, 5.1))
+
+        # 1) mu vs tau
+        ax = axes[0]
+        if color_by_dataset:
+            ax.scatter(mu, tau_plot, s=12, alpha=0.45, linewidths=0, c=list(colors))
+        else:
+            ax.scatter(mu, tau_plot, s=12, alpha=0.55, linewidths=0)
+        ax.set_xlabel("mu_hat")
+        ax.set_ylabel(tau_label)
+        ax.set_title(f"{hyp}: (mu, tau){title_suffix}")
+        ax.grid(alpha=0.25, linestyle="--")
+
+        # 2) mu vs sigma
+        ax = axes[1]
+        if color_by_dataset:
+            ax.scatter(mu, sig, s=12, alpha=0.45, linewidths=0, c=list(colors))
+        else:
+            ax.scatter(mu, sig, s=12, alpha=0.55, linewidths=0)
+        ax.set_xlabel("mu_hat")
+        ax.set_ylabel("sigma_hat")
+        ax.set_title(f"{hyp}: (mu, sigma){title_suffix}")
+        ax.grid(alpha=0.25, linestyle="--")
+
+        # 3) tau vs sigma
+        ax = axes[2]
+        if color_by_dataset:
+            ax.scatter(tau_plot, sig, s=12, alpha=0.45, linewidths=0, c=list(colors))
+        else:
+            ax.scatter(tau_plot, sig, s=12, alpha=0.55, linewidths=0)
+        ax.set_xlabel(tau_label)
+        ax.set_ylabel("sigma_hat")
+        ax.set_title(f"{hyp}: (tau, sigma){title_suffix}")
+        ax.grid(alpha=0.25, linestyle="--")
+
+        # Apply pooled limits if provided (helps comparability across per-dataset plots)
+        if pooled_xlim is not None and pooled_ylim is not None:
+            # keys: "mu", "tau", "sigma"
+            # we set per-axes ranges accordingly
+            axes[0].set_xlim(*pooled_xlim["mu"])
+            axes[0].set_ylim(*pooled_ylim["tau"])
+            axes[1].set_xlim(*pooled_xlim["mu"])
+            axes[1].set_ylim(*pooled_ylim["sigma"])
+            axes[2].set_xlim(*pooled_xlim["tau"])
+            axes[2].set_ylim(*pooled_ylim["sigma"])
+
+        # Legend for pooled colored-by-dataset
+        if color_by_dataset:
+            # create dummy handles
+            import matplotlib.lines as mlines
+            uniq = sorted(set(s["dataset"].astype(str)))
+            handles = [mlines.Line2D([], [], color=color_map[name], marker='o', linestyle='None',
+                                    markersize=6, label=name) for name in uniq]
+            # Put legend outside
+            fig.legend(handles=handles, frameon=False, fontsize=8,
+                       bbox_to_anchor=(1.01, 1.0), loc="upper left", ncol=1 if len(uniq) <= 12 else 2)
+
+        fig.tight_layout()
+        out_file = os.path.join(out_dir, f"theta_u_scatter_pairs_{hyp}.png")
+        fig.savefig(out_file, dpi=dpi, bbox_inches="tight" if color_by_dataset else None)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    # --- pooled limits (optional): compute once from pooled data so all datasets use same axes ---
+    pooled_xlim = None
+    pooled_ylim = None
+    if make_pooled:
+        pooled_xlim = {}
+        pooled_ylim = {}
+        # Use pooled data across requested hypotheses to set axis ranges (robust quantiles)
+        def _robust_lim(x, q=(0.01, 0.99), pad_frac=0.03):
+            x = np.asarray(x, dtype=float)
+            x = x[np.isfinite(x)]
+            if x.size == 0:
+                return None
+            lo = float(np.quantile(x, q[0]))
+            hi = float(np.quantile(x, q[1]))
+            if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+                lo, hi = float(np.min(x)), float(np.max(x))
+                if hi <= lo:
+                    hi = lo + 1.0
+            pad = pad_frac * (hi - lo)
+            return (lo - pad, hi + pad)
+
+        # We compute pooled mu/tau/sigma limits per hypothesis and then take union across hypotheses
+        mus = []
+        taus = []
+        sigs = []
+        for hyp in hypotheses:
+            mu_c, tau_c, sig_c = colmap[hyp]
+            ss = df[np.isfinite(df[mu_c]) & np.isfinite(df[tau_c]) & np.isfinite(df[sig_c])].copy()
+            ss = ss[(ss[tau_c] > 0) & (ss[sig_c] > 0)]
+            mus.append(ss[mu_c].to_numpy(dtype=float))
+            t = ss[tau_c].to_numpy(dtype=float)
+            taus.append(np.log10(t) if log_tau else t)
+            sigs.append(ss[sig_c].to_numpy(dtype=float))
+
+        mu_all = np.concatenate(mus) if len(mus) else np.array([])
+        tau_all = np.concatenate(taus) if len(taus) else np.array([])
+        sig_all = np.concatenate(sigs) if len(sigs) else np.array([])
+
+        pooled_xlim["mu"] = _robust_lim(mu_all) or (np.nan, np.nan)
+        pooled_ylim["tau"] = _robust_lim(tau_all) or (np.nan, np.nan)
+        pooled_ylim["sigma"] = _robust_lim(sig_all) or (np.nan, np.nan)
+        # for tau-vs-sigma x-limits:
+        pooled_xlim["tau"] = pooled_ylim["tau"]
+
+    # ---------- POOLED (colored by dataset) ----------
+    if make_pooled:
+        pooled_dir = os.path.join(save_dir, "POOLED")
+        os.makedirs(pooled_dir, exist_ok=True)
+
+        for hyp in hypotheses:
+            _plot_one_panel(
+                df,
+                pooled_dir,
+                hyp=hyp,
+                title_suffix=" — pooled (colored by dataset)",
+                color_by_dataset=True,
+                pooled_xlim=pooled_xlim,
+                pooled_ylim=pooled_ylim,
+                subsample_n=subsample_pooled,
+            )
+
+    # ---------- PER DATASET ----------
+    if make_per_dataset:
+        for ds_name, sub in df.groupby("dataset", sort=True):
+            out_dir = os.path.join(save_dir, _safe_name(ds_name))
+            for hyp in hypotheses:
+                _plot_one_panel(
+                    sub,
+                    out_dir,
+                    hyp=hyp,
+                    title_suffix=f" — {ds_name}",
+                    color_by_dataset=False,
+                    pooled_xlim=pooled_xlim,
+                    pooled_ylim=pooled_ylim,
+                    subsample_n=subsample_per_dataset,
+                )
+
+    return save_dir
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--datasets", nargs="+", required=True, help="Paths to synthetic .pt/.pkl datasets")
@@ -2806,6 +3073,17 @@ def main():
         dpi=160,
         bins=80,
         include_initial=True,
+    )
+    
+    plot_theta_u_scatter_pairs_from_csv(
+        csv_path=args.out,
+        save_dir=None,
+        make_pooled=True,
+        make_per_dataset=True,
+        hypotheses=("sizer", "adder"),
+        log_tau=False,
+        subsample_pooled=8000,
+        subsample_per_dataset=None,
     )
 
     
