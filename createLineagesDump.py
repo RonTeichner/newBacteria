@@ -20,7 +20,7 @@ sigma_eta = 0.05
 
 
 
-nGenerations_all = [20, 100]
+nGenerations_all = [5, 10, 15, 40, 60]
 batch_size = 100
 
 enable_sample_params = True

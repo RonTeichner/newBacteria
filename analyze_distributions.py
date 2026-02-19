@@ -3909,6 +3909,404 @@ def train_mlp_and_plot_gengamma_w1_singleRun(
         "pass_frac_B": float(frac_ok_B),
     }
 
+def plot_nn_fptd_contour_comparison_adder_vs_sizer(
+    *,
+    base_results_dir: str = "distribution_analysis_results",
+    # tau settings -> rows
+    tau_values: tuple = (0.5, 5.0),
+    # fixed mu/sigma per mechanism
+    sizer_mu_sigma: tuple = (1.0, 0.1),
+    adder_mu_sigma: tuple = (0.5, 0.05),
+    # u0 rule
+    u0_equals_mu: bool = True,
+    # grid settings
+    n_alpha: int = 80,
+    n_xb: int = 80,
+    alpha_range: tuple | None = None,
+    xb_range: tuple | None = None,
+    auto_ranges_from_pkl: bool = True,
+    range_quantiles: tuple = (0.01, 0.99),
+    # plotting settings
+    levels: int = 25,
+    cmap: str = "viridis",
+    share_color_scale_per_row: bool = True,
+    save_prefix: str | None = None,   # prefix (without suffix)
+    dpi: int = 160,
+    show: bool = False,
+):
+    """
+    Create THREE 2x2 contour-figures comparing NN-predicted FPTDs between:
+      - Sizer (mu_u=1, sigma_u=0.1)
+      - Adder (mu_u=0.5, sigma_u=0.05)
+    with u0 = mu_u, and tau_u in two rows: tau_values[0], tau_values[1].
+
+    The contour axes are (alpha, xb).
+    Figures:
+      1) mean of predicted FPTD
+      2) variance of predicted FPTD
+      3) CV of predicted FPTD = std/mean
+
+    Assumptions consistent with your training pipeline:
+      - Inputs are 12-dim: [u0, xb, alpha, mu_u, sigma_u, tau_u, log(u0), ..., log(tau_u)].
+      - NN outputs are standardized then inverse-transformed using saved y-scaler;
+        targets are log(a), log(c), log(scale) so that a,c,scale > 0.
+      - Saved files:
+          <base_results_dir>/<mechanism>/mlp_gengamma_predictor.pt
+          <base_results_dir>/<mechanism>/mlp_gengamma_scalers.npz
+    """
+    import os
+    import numpy as np
+    import matplotlib.pyplot as plt
+
+    # torch + scipy are required here
+    try:
+        import torch
+        import torch.nn as nn
+    except Exception as e:
+        raise RuntimeError("PyTorch is required (import torch failed).") from e
+
+    try:
+        from scipy.stats import gengamma as _gengamma
+    except Exception as e:
+        raise RuntimeError("SciPy is required (scipy.stats.gengamma).") from e
+
+    # --------------------- helpers ---------------------
+    def _load_scalers_npz(npz_path: str):
+        z = np.load(npz_path, allow_pickle=True)
+        x_mean = z["x_mean"].astype(float)
+        x_scale = z["x_scale"].astype(float)
+        y_mean = z["y_mean"].astype(float)
+        y_scale = z["y_scale"].astype(float)
+        return x_mean, x_scale, y_mean, y_scale
+
+    class _MLP(nn.Module):
+        def __init__(self, in_dim=12, hidden=(64, 64), dropout=0.0, out_dim=3):
+            super().__init__()
+            layers = []
+            d = in_dim
+            for h in hidden:
+                layers.append(nn.Linear(d, h))
+                layers.append(nn.ReLU())
+                if dropout and dropout > 0:
+                    layers.append(nn.Dropout(dropout))
+                d = h
+            layers.append(nn.Linear(d, out_dim))
+            self.net = nn.Sequential(*layers)
+
+        def forward(self, x):
+            return self.net(x)
+
+    def _load_model(model_path: str):
+        ckpt = torch.load(model_path, map_location="cpu")
+        in_dim = int(ckpt.get("in_dim", 12))
+        hidden = tuple(ckpt.get("hidden_sizes", (64, 64)))
+        dropout = float(ckpt.get("dropout", 0.0))
+        model = _MLP(in_dim=in_dim, hidden=hidden, dropout=dropout, out_dim=3)
+        model.load_state_dict(ckpt["state_dict"])
+        model.eval()
+        return model
+
+    def _extract_alpha_xb_ranges_from_pkl(mechanism: str):
+        """
+        Optional: use cached <mechanism>_trainData.pkl to set alpha/xb ranges from
+        empirical quantiles of params_list.
+        """
+        import pickle
+
+        pkl_name = f"{mechanism.lower()}_trainData.pkl"
+        candidates = [
+            os.path.join(os.getcwd(), pkl_name),
+            os.path.join(base_results_dir, mechanism.lower(), pkl_name),
+            os.path.join(base_results_dir, pkl_name),
+        ]
+        pkl_path = next((p for p in candidates if os.path.exists(p)), None)
+        if pkl_path is None:
+            return None
+
+        with open(pkl_path, "rb") as f:
+            data = pickle.load(f)
+        params_list = data.get("params_list", [])
+        if not params_list:
+            return None
+
+        def _to_scalar(x):
+            try:
+                if hasattr(x, "detach"):
+                    x = x.detach()
+                if hasattr(x, "cpu"):
+                    x = x.cpu()
+                if hasattr(x, "numpy"):
+                    x = x.numpy()
+                x = np.asarray(x).reshape(-1)
+                return float(x[0]) if x.size else np.nan
+            except Exception:
+                return np.nan
+
+        alpha_vals, xb_vals = [], []
+        for p in params_list:
+            if not isinstance(p, dict):
+                continue
+            bar = p.get("barrier", {}) if isinstance(p.get("barrier", {}), dict) else {}
+            a = _to_scalar(bar.get("alpha", np.nan))
+            x = _to_scalar(bar.get("xb", np.nan))
+            if np.isfinite(a):
+                alpha_vals.append(a)
+            if np.isfinite(x) and x > 0:
+                xb_vals.append(x)
+
+        alpha_vals = np.asarray(alpha_vals, float)
+        xb_vals = np.asarray(xb_vals, float)
+        if alpha_vals.size < 10 or xb_vals.size < 10:
+            return None
+
+        qlo, qhi = range_quantiles
+        a_lo, a_hi = np.quantile(alpha_vals, [qlo, qhi])
+        x_lo, x_hi = np.quantile(xb_vals, [qlo, qhi])
+        if not (np.isfinite(a_lo) and np.isfinite(a_hi) and a_hi > a_lo):
+            return None
+        if not (np.isfinite(x_lo) and np.isfinite(x_hi) and x_hi > x_lo):
+            return None
+        return (float(a_lo), float(a_hi)), (float(x_lo), float(x_hi))
+
+    def _build_X12(u0, xb, alpha, mu_u, sigma_u, tau_u, eps=1e-12):
+        raw = np.array([u0, xb, alpha, mu_u, sigma_u, tau_u], dtype=float)
+        log = np.log(np.maximum(raw, eps))
+        return np.concatenate([raw, log], axis=0)
+
+    def _predict_gengamma_params_grid(model, x_mean, x_scale, y_mean, y_scale,
+                                     A_grid, Xb_grid, mu_u, sigma_u, tau_u):
+        eps = 1e-12
+        u0 = mu_u if u0_equals_mu else mu_u
+
+        H, W = A_grid.shape
+        X = np.zeros((H * W, 12), dtype=float)
+        k = 0
+        for i in range(H):
+            for j in range(W):
+                X[k, :] = _build_X12(
+                    u0, Xb_grid[i, j], A_grid[i, j],
+                    mu_u, sigma_u, tau_u, eps=eps
+                )
+                k += 1
+
+        # Standardize like StandardScaler: (X - mean)/scale
+        Xs = (X - x_mean) / np.maximum(x_scale, 1e-12)
+
+        with torch.no_grad():
+            Xt = torch.tensor(Xs, dtype=torch.float32)
+            Yhat_s = model(Xt).cpu().numpy()
+
+        # inverse transform: Y = Y_s * y_scale + y_mean
+        Yhat = Yhat_s * np.maximum(y_scale, 1e-12) + y_mean
+
+        # outputs are log(a), log(c), log(scale)
+        a_hat = np.exp(Yhat[:, 0])
+        c_hat = np.exp(Yhat[:, 1])
+        s_hat = np.exp(Yhat[:, 2])
+
+        return a_hat.reshape(H, W), c_hat.reshape(H, W), s_hat.reshape(H, W)
+
+    def _metric_from_gengamma(a, c, s, which: str):
+        """
+        Scalar summary from gengamma(a,c,scale=s,loc=0).
+        Supports: mean, var/variance, std, cv, median, qXX.
+        """
+        which = str(which).lower()
+        dist = _gengamma(a, c, loc=0.0, scale=s)
+
+        if which == "mean":
+            return dist.mean()
+        if which in ("var", "variance"):
+            return dist.var()
+        if which == "std":
+            return dist.std()
+        if which == "cv":
+            m = dist.mean()
+            v = dist.var()
+            if not (np.isfinite(m) and m > 0 and np.isfinite(v) and v >= 0):
+                return np.nan
+            return np.sqrt(v) / m
+        if which == "median":
+            return dist.ppf(0.5)
+        if which.startswith("q"):
+            q = float(which[1:]) / 100.0
+            return dist.ppf(q)
+
+        raise ValueError(f"Unknown metric='{which}'. Use mean/var/std/cv/median/q10/q90 etc.")
+
+    def _compute_Z(a_grid, c_grid, s_grid, which: str):
+        H, W = a_grid.shape
+        Z = np.full((H, W), np.nan, dtype=float)
+        for i in range(H):
+            for j in range(W):
+                a = float(a_grid[i, j])
+                c = float(c_grid[i, j])
+                s = float(s_grid[i, j])
+                if not (np.isfinite(a) and a > 0 and np.isfinite(c) and c > 0 and np.isfinite(s) and s > 0):
+                    continue
+                try:
+                    Z[i, j] = _metric_from_gengamma(a, c, s, which)
+                except Exception:
+                    Z[i, j] = np.nan
+        return Z
+
+    def _paths_for_mech(mech: str):
+        mech_dir = os.path.join(base_results_dir, mech.lower())
+        model_path = os.path.join(mech_dir, "mlp_gengamma_predictor.pt")
+        scaler_path = os.path.join(mech_dir, "mlp_gengamma_scalers.npz")
+        if not os.path.exists(model_path):
+            raise FileNotFoundError(f"Missing model: {model_path}")
+        if not os.path.exists(scaler_path):
+            raise FileNotFoundError(f"Missing scalers: {scaler_path}")
+        return model_path, scaler_path
+
+    # --------------------- load models/scalers ---------------------
+    model_sizer_path, scaler_sizer_path = _paths_for_mech("sizer")
+    model_adder_path, scaler_adder_path = _paths_for_mech("adder")
+
+    model_sizer = _load_model(model_sizer_path)
+    model_adder = _load_model(model_adder_path)
+
+    xs_mean_s, xs_scale_s, ys_mean_s, ys_scale_s = _load_scalers_npz(scaler_sizer_path)
+    xs_mean_a, xs_scale_a, ys_mean_a, ys_scale_a = _load_scalers_npz(scaler_adder_path)
+
+    # --------------------- set alpha/xb ranges ---------------------
+    if auto_ranges_from_pkl and (alpha_range is None or xb_range is None):
+        r_s = _extract_alpha_xb_ranges_from_pkl("sizer")
+        r_a = _extract_alpha_xb_ranges_from_pkl("adder")
+
+        if r_s is not None and r_a is not None:
+            (a_lo_s, a_hi_s), (x_lo_s, x_hi_s) = r_s
+            (a_lo_a, a_hi_a), (x_lo_a, x_hi_a) = r_a
+            alpha_range = alpha_range or (min(a_lo_s, a_lo_a), max(a_hi_s, a_hi_a))
+            xb_range = xb_range or (min(x_lo_s, x_lo_a), max(x_hi_s, x_hi_a))
+        elif r_s is not None:
+            alpha_range = alpha_range or r_s[0]
+            xb_range = xb_range or r_s[1]
+        elif r_a is not None:
+            alpha_range = alpha_range or r_a[0]
+            xb_range = xb_range or r_a[1]
+
+    # fallbacks
+    if alpha_range is None:
+        alpha_range = (0.0, 0.02)
+    if xb_range is None:
+        xb_range = (0.2, 2.0)
+
+    a_min, a_max = map(float, alpha_range)
+    x_min, x_max = map(float, xb_range)
+
+    alpha_vec = np.linspace(a_min, a_max, n_alpha)
+    xb_vec = np.linspace(x_min, x_max, n_xb)
+
+    # mesh with xb as x-axis, alpha as y-axis
+    Xb_grid, A_grid = np.meshgrid(xb_vec, alpha_vec)
+
+    # fixed params
+    mu_s, sig_s = map(float, sizer_mu_sigma)
+    mu_a, sig_a = map(float, adder_mu_sigma)
+
+    tau_values = tuple(float(t) for t in tau_values)
+    if len(tau_values) != 2:
+        raise ValueError("tau_values must have length 2 (for 2 rows).")
+
+    mechs = ["sizer", "adder"]
+    metrics_to_plot = ["mean", "var", "cv"]  # <-- UPDATED: now includes CV
+
+    # Compute all Z grids for all metrics
+    Z = {(metric, mech, tau): None for metric in metrics_to_plot for mech in mechs for tau in tau_values}
+
+    for tau_u in tau_values:
+        # sizer
+        a_hat_s, c_hat_s, s_hat_s = _predict_gengamma_params_grid(
+            model_sizer, xs_mean_s, xs_scale_s, ys_mean_s, ys_scale_s,
+            A_grid, Xb_grid, mu_s, sig_s, tau_u
+        )
+        for metric in metrics_to_plot:
+            Z[(metric, "sizer", tau_u)] = _compute_Z(a_hat_s, c_hat_s, s_hat_s, metric)
+
+        # adder
+        a_hat_a, c_hat_a, s_hat_a = _predict_gengamma_params_grid(
+            model_adder, xs_mean_a, xs_scale_a, ys_mean_a, ys_scale_a,
+            A_grid, Xb_grid, mu_a, sig_a, tau_u
+        )
+        for metric in metrics_to_plot:
+            Z[(metric, "adder", tau_u)] = _compute_Z(a_hat_a, c_hat_a, s_hat_a, metric)
+
+    # --------------------- plotting helper (one figure per metric) ---------------------
+    def _plot_one_metric(which: str, out_path: str):
+        fig, axes = plt.subplots(2, 2, figsize=(14, 10), sharex=True, sharey=True)
+
+        for r, tau_u in enumerate(tau_values):
+            # share color scale across the two mechanisms for the row (optional)
+            if share_color_scale_per_row:
+                row_vals = []
+                for mech in mechs:
+                    zz = Z[(which, mech, tau_u)]
+                    if zz is not None:
+                        row_vals.append(zz[np.isfinite(zz)])
+                if row_vals:
+                    row_vals = np.concatenate(row_vals)
+                    vmin, vmax = float(np.nanmin(row_vals)), float(np.nanmax(row_vals))
+                else:
+                    vmin, vmax = None, None
+            else:
+                vmin, vmax = None, None
+
+            for c, mech in enumerate(mechs):
+                ax = axes[r, c]
+                zz = Z[(which, mech, tau_u)]
+
+                if vmin is not None and vmax is not None and np.isfinite(vmin) and np.isfinite(vmax) and vmax > vmin:
+                    lvls = np.linspace(vmin, vmax, levels)
+                else:
+                    lvls = levels
+
+                cf = ax.contourf(Xb_grid, A_grid, zz, levels=lvls, cmap=cmap)
+
+                if mech == "sizer":
+                    title_line = f"SIZER | mu_u={mu_s:g}, sigma_u={sig_s:g}"
+                else:
+                    title_line = f"ADDER | mu_u={mu_a:g}, sigma_u={sig_a:g}"
+
+                ax.set_title(
+                    f"{title_line}\n" + r"$\tau_u$" + f"={tau_u:g} | metric={which}",
+                    fontweight="bold"
+                )
+
+                ax.set_xlabel(r"$x_b$")
+                ax.set_ylabel(r"$\alpha$")
+                ax.grid(alpha=0.2)
+
+                cb = fig.colorbar(cf, ax=ax, shrink=0.92)
+                cb.set_label(f"FPTD {which}")
+
+        fig.suptitle(
+            f"NN-predicted FPTD {which} contours vs (alpha, xb)\n"
+            "Rows: tau_u settings | Cols: mechanism | u0=mu_u",
+            fontweight="bold", y=0.98
+        )
+        plt.tight_layout(rect=[0, 0, 1, 0.95])
+        plt.savefig(out_path, dpi=dpi, bbox_inches="tight")
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    # output paths
+    if save_prefix is None:
+        save_prefix = os.path.join(base_results_dir, "nn_fptd_contours_adder_vs_sizer")
+
+    out_paths = {}
+    for metric in metrics_to_plot:
+        out_paths[metric] = f"{save_prefix}_{metric}.png"
+        _plot_one_metric(metric, out_paths[metric])
+
+    print("✓ Saved contour comparison figures:")
+    for k, v in out_paths.items():
+        print(f"  - {k}: {v}")
+
+    return out_paths
+
 def main():
     """Main entry point"""
     parser = argparse.ArgumentParser(
@@ -4011,6 +4409,17 @@ Examples:
     # Generate FPT distribution comparison plot if both mechanisms are being analyzed
     if len(mechanisms) == 2:
         plot_fpt_distribution_comparison_from_FPTs()
+        
+        # Example usage (in main or interactive):
+        plot_nn_fptd_contour_comparison_adder_vs_sizer(
+            #metric="mean",
+            tau_values=(0.5, 5.0),
+            n_alpha=100,
+            n_xb=100,
+            auto_ranges_from_pkl=True,
+            show=False,
+        )
+
     
     # Final summary
     print("\n" + "="*70)
