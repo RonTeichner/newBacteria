@@ -513,7 +513,7 @@ def flatten_sample_to_csv_row(sample_idx, theta_dict, fit_results):
     return row
 
 
-def analyze_mechanism(mechanism, n_samples=100, max_plots=10):
+def analyze_mechanism(mechanism, n_samples=100, max_plots=10, onlyGenGamma=False):
     """
     Analyze distribution fits for a single mechanism
     
@@ -548,7 +548,7 @@ def analyze_mechanism(mechanism, n_samples=100, max_plots=10):
     print(f"\nAnalyzing {n_samples} samples...")
     
     # Initialize fitter
-    fitter = DistributionFitter()
+    fitter = DistributionFitter(onlyGenGamma=onlyGenGamma)
     
     # Storage for results
     all_results = []
@@ -564,7 +564,7 @@ def analyze_mechanism(mechanism, n_samples=100, max_plots=10):
         
         # Fit all distributions
         try:
-            results = fitter.fit_all_distributions(FPTs, include_gmm=True)
+            results = fitter.fit_all_distributions(FPTs, include_gmm=False)
             
             if len(results) > 0:
                 all_results.append({
@@ -4334,7 +4334,12 @@ Examples:
     parser.add_argument('--n_samples', type=int, default=1000,
                        help='Number of samples to analyze (default: 100)')
     parser.add_argument('--max_plots', type=int, default=30,
-                       help='Maximum number of individual plots to generate (default: 10)')
+                       help='Maximum number of individual plots to generate (default: 10)')    
+    parser.add_argument("--onlyGenGamma", action="store_true",
+                    help="Enable fitting only generalized gamma distribution.")
+    parser.add_argument("--forceRecomputeAll", action="store_true",
+                    help="Enable fitting only generalized gamma distribution.")
+
     
     args = parser.parse_args()
     
@@ -4356,11 +4361,11 @@ Examples:
     for mechanism in mechanisms:
         dirs = create_output_directories(mechanism)
         all_csv_file = os.path.join(dirs['mechanism'], 'all_samples_all_distributions.csv')
-        if os.path.exists(all_csv_file):
+        if os.path.exists(all_csv_file) and not args.forceRecomputeAll:
             print(f'{all_csv_file} already exists')
             results[mechanism] = None
         else:
-            result = analyze_mechanism(mechanism, args.n_samples, args.max_plots)
+            result = analyze_mechanism(mechanism, args.n_samples, args.max_plots, args.onlyGenGamma)
             if result is not None:
                 results[mechanism] = result
         
@@ -4372,13 +4377,13 @@ Examples:
         export_csv = export_gengamma_with_log_params(mechanism, dirs)
         
         # 2) Validate the transformation empirically with Wasserstein-1
-        if not(os.path.exists(os.path.join(dirs['mechanism'], 'gengamma_transform_validation.txt'))):
+        if not(os.path.exists(os.path.join(dirs['mechanism'], 'gengamma_transform_validation.txt'))) and not args.forceRecomputeAll:
             validate_gengamma_transform(mechanism, dirs, in_name=os.path.basename(export_csv), n_samples=2000000, seed=0, w1_abs_tol=5e-4, w1_rel_tol=5e-4)
         
         # After export_gengamma_with_log_params(...)
         plot_gengamma_logparams_histograms(mechanism, dirs)
         
-        if not(os.path.exists(os.path.join(dirs['mechanism'], 'sparse_affine_gengamma_w1_two_curves_report.txt'))):
+        if not(os.path.exists(os.path.join(dirs['mechanism'], 'sparse_affine_gengamma_w1_two_curves_report.txt'))) and not args.forceRecomputeAll:
             
             # After export_gengamma_with_log_params(...)
             fit_sparse_affine_relations_lasso_1se(mechanism, dirs)
@@ -4394,7 +4399,7 @@ Examples:
                 max_rows=None      # set e.g. 200 for quick test
             )
         
-        if not(os.path.exists(os.path.join(dirs['mechanism'], 'mlp_gengamma_w1_two_curves_report.txt'))):
+        if not(os.path.exists(os.path.join(dirs['mechanism'], 'mlp_gengamma_w1_two_curves_report.txt'))) and not args.forceRecomputeAll:
             train_mlp_and_plot_gengamma_w1(
                 mechanism, dirs,
                 val_frac=0.2,

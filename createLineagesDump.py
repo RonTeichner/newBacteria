@@ -18,7 +18,7 @@ from time import sleep
 mu_eta = 0.5
 sigma_eta = 0.05
 
-
+outputDir = '/Users/ron.teichner/Library/CloudStorage/OneDrive-Technion/Dropbox/KuheliBacteria/datasets for paper/Synthetic_data/'
 
 nGenerations_all = [25]
 nLineages = 50
@@ -115,7 +115,7 @@ for nGenerations in nGenerations_all:
                             titleStr=f"Complete lineage (gens 1..{nGenerations-1})" + ' ' + mechanismType
                         )
                     
-                filename = 'largeDB_' + mechanismType + '_' + str(nGenerations) + '_generations' + str(nLineages) + '_lineages_repeat_' + str(r) + '.pt'
+                filename = outputDir + 'largeDB_' + mechanismType + '_' + str(nGenerations) + '_generations' + str(nLineages) + '_lineages_repeat_' + str(r) + '.pt'
                 pickle.dump({'observations': observations_all, 'u': u_all, 'ts': ts, 'gt_theta_u_list': gt_theta_u_list}, open(filename, 'wb'))
                     
             

@@ -878,8 +878,8 @@ def draw_param_set_from_csv(
     sub = sub.join(mu_bounds)
     
     # Global min/max across all rows
-    mu_lo_global = sub["mu_lo"].min()
-    mu_hi_global = sub["mu_hi"].max()
+    mu_lo_global = 0.9#sub["mu_lo"].min()
+    mu_hi_global = 1.1#sub["mu_hi"].max()
     
     mu_diff = np.max([np.abs(1-mu_lo_global), np.abs(1-mu_hi_global)])
     mu_lo_global, mu_hi_global = 1-mu_diff, 1+mu_diff
@@ -900,8 +900,8 @@ def draw_param_set_from_csv(
     sub = sub.join(tau_bounds)
     
     # Global min/max across all rows
-    tau_lo_global = sub["tau_lo"].min()
-    tau_hi_global = sub["tau_hi"].max()
+    tau_lo_global = 0.5#sub["tau_lo"].min()
+    tau_hi_global = 8.0#sub["tau_hi"].max()
     tau = tau_lo_global if tau_lo_global == tau_hi_global else float(rng.uniform(tau_lo_global, tau_hi_global))
     
     # sigma from original mechanism row (or also from sizer if you want)
@@ -916,8 +916,8 @@ def draw_param_set_from_csv(
     sub = sub.join(sigma_bounds)
     
     # Global min/max across all rows
-    sigma_lo_global = sub["sigma_lo"].min()
-    sigma_hi_global = sub["sigma_hi"].max()
+    sigma_lo_global = 0.075#sub["sigma_lo"].min()
+    sigma_hi_global = 0.3#sub["sigma_hi"].max()
     sigma = sigma_lo_global if sigma_lo_global == sigma_hi_global else float(rng.uniform(sigma_lo_global, sigma_hi_global))
 
     theta_u = (mu, tau, sigma)

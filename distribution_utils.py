@@ -76,96 +76,107 @@ class DistributionFitter:
     - Gaussian Mixture (2 components)
     """
     
-    def __init__(self):
+    def __init__(self, onlyGenGamma):
         # Define distributions to test
-
-        self.distributions = {
-            # ----------------
-            # 2 free params: (shape(s), scale)  with loc fixed at 0
-            # full tuple returned/used by SciPy: (shape(s), loc, scale)
-            # ----------------
-            "gamma": {
-                "scipy": stats.gamma,
-                "n_free_params": 2,
-                "free_param_names": ["shape", "scale"],
-                "full_param_names": ["shape", "loc", "scale"],
-                "fit_kwargs": {"floc": 0},
-                "bounds": None
-            },
-            "lognorm": {
-                "scipy": stats.lognorm,
-                "n_free_params": 2,
-                "free_param_names": ["sigma", "scale"],
-                "full_param_names": ["sigma", "loc", "scale"],
-                "fit_kwargs": {"floc": 0},
-                "bounds": None
-            },
-            "invgauss": {
-                "scipy": stats.invgauss,
-                "n_free_params": 2,
-                "free_param_names": ["mu", "scale"],
-                "full_param_names": ["mu", "loc", "scale"],
-                "fit_kwargs": {"floc": 0},
-                "bounds": None
-            },
-            "weibull_min": {
-                "scipy": stats.weibull_min,
-                "n_free_params": 2,
-                "free_param_names": ["shape", "scale"],
-                "full_param_names": ["shape", "loc", "scale"],
-                "fit_kwargs": {"floc": 0},
-                "bounds": None
-            },
-        
-            # Added: log-logistic (Fisk)
-            "fisk": {
-                "scipy": stats.fisk,
-                "n_free_params": 2,
-                "free_param_names": ["shape", "scale"],
-                "full_param_names": ["shape", "loc", "scale"],
-                "fit_kwargs": {"floc": 0},
-                "bounds": None
-            },
-        
-            # Added: Birnbaum–Saunders (fatigue life)
-            "fatiguelife": {
-                "scipy": stats.fatiguelife,
-                "n_free_params": 2,
-                "free_param_names": ["shape", "scale"],
-                "full_param_names": ["shape", "loc", "scale"],
-                "fit_kwargs": {"floc": 0},
-                "bounds": None
-            },
-        
-            # ----------------
-            # 3 free params: (two shapes, scale) with loc fixed at 0
-            # full tuple: (shape1, shape2, loc, scale)
-            # ----------------
-            "gengamma": {
-                "scipy": stats.gengamma,
-                "n_free_params": 3,
-                "free_param_names": ["a", "c", "scale"],
-                "full_param_names": ["a", "c", "loc", "scale"],
-                "fit_kwargs": {"floc": 0},
-                "bounds": None
-            },
-            "burr12": {
-                "scipy": stats.burr12,
-                "n_free_params": 3,
-                "free_param_names": ["c", "d", "scale"],
-                "full_param_names": ["c", "d", "loc", "scale"],
-                "fit_kwargs": {"floc": 0},
-                "bounds": None
-            },
-            "geninvgauss": {
-                "scipy": stats.geninvgauss,
-                "n_free_params": 3,
-                "free_param_names": ["p", "b", "scale"],
-                "full_param_names": ["p", "b", "loc", "scale"],
-                "fit_kwargs": {"floc": 0},
-                "bounds": None
+        if onlyGenGamma:
+            self.distributions = {
+                "gengamma": {
+                    "scipy": stats.gengamma,
+                    "n_free_params": 3,
+                    "free_param_names": ["a", "c", "scale"],
+                    "full_param_names": ["a", "c", "loc", "scale"],
+                    "fit_kwargs": {"floc": 0},
+                    "bounds": None
+                }
             }
-        }
+        else:
+            self.distributions = {
+                # ----------------
+                # 2 free params: (shape(s), scale)  with loc fixed at 0
+                # full tuple returned/used by SciPy: (shape(s), loc, scale)
+                # ----------------
+                "gamma": {
+                    "scipy": stats.gamma,
+                    "n_free_params": 2,
+                    "free_param_names": ["shape", "scale"],
+                    "full_param_names": ["shape", "loc", "scale"],
+                    "fit_kwargs": {"floc": 0},
+                    "bounds": None
+                },
+                "lognorm": {
+                    "scipy": stats.lognorm,
+                    "n_free_params": 2,
+                    "free_param_names": ["sigma", "scale"],
+                    "full_param_names": ["sigma", "loc", "scale"],
+                    "fit_kwargs": {"floc": 0},
+                    "bounds": None
+                },
+                "invgauss": {
+                    "scipy": stats.invgauss,
+                    "n_free_params": 2,
+                    "free_param_names": ["mu", "scale"],
+                    "full_param_names": ["mu", "loc", "scale"],
+                    "fit_kwargs": {"floc": 0},
+                    "bounds": None
+                },
+                "weibull_min": {
+                    "scipy": stats.weibull_min,
+                    "n_free_params": 2,
+                    "free_param_names": ["shape", "scale"],
+                    "full_param_names": ["shape", "loc", "scale"],
+                    "fit_kwargs": {"floc": 0},
+                    "bounds": None
+                },
+            
+                # Added: log-logistic (Fisk)
+                "fisk": {
+                    "scipy": stats.fisk,
+                    "n_free_params": 2,
+                    "free_param_names": ["shape", "scale"],
+                    "full_param_names": ["shape", "loc", "scale"],
+                    "fit_kwargs": {"floc": 0},
+                    "bounds": None
+                },
+            
+                # Added: Birnbaum–Saunders (fatigue life)
+                "fatiguelife": {
+                    "scipy": stats.fatiguelife,
+                    "n_free_params": 2,
+                    "free_param_names": ["shape", "scale"],
+                    "full_param_names": ["shape", "loc", "scale"],
+                    "fit_kwargs": {"floc": 0},
+                    "bounds": None
+                },
+            
+                # ----------------
+                # 3 free params: (two shapes, scale) with loc fixed at 0
+                # full tuple: (shape1, shape2, loc, scale)
+                # ----------------
+                "gengamma": {
+                    "scipy": stats.gengamma,
+                    "n_free_params": 3,
+                    "free_param_names": ["a", "c", "scale"],
+                    "full_param_names": ["a", "c", "loc", "scale"],
+                    "fit_kwargs": {"floc": 0},
+                    "bounds": None
+                },
+                "burr12": {
+                    "scipy": stats.burr12,
+                    "n_free_params": 3,
+                    "free_param_names": ["c", "d", "scale"],
+                    "full_param_names": ["c", "d", "loc", "scale"],
+                    "fit_kwargs": {"floc": 0},
+                    "bounds": None
+                },
+                "geninvgauss": {
+                    "scipy": stats.geninvgauss,
+                    "n_free_params": 3,
+                    "free_param_names": ["p", "b", "scale"],
+                    "full_param_names": ["p", "b", "loc", "scale"],
+                    "fit_kwargs": {"floc": 0},
+                    "bounds": None
+                }
+            }
 
 
         
@@ -704,10 +715,15 @@ class DistributionFitter:
                 continue
     
             # Use params_full for SciPy-based metrics
+            
             w1 = self.compute_wasserstein_distance(FPTs, params_full, dist_name)
+
+            # Disable (slow) goodness-of-fit tests:
             ks_stat, p_value = self.compute_ks_statistic(FPTs, params_full, dist_name)
             ad_stat = self.compute_anderson_darling(FPTs, params_full, dist_name)
-    
+            
+            #ks_stat, p_value = np.nan, np.nan
+            #ad_stat = np.nan
             n_free = self.distributions[dist_name]["n_free_params"]
     
             results[dist_name] = {
