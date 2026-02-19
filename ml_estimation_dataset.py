@@ -1227,6 +1227,309 @@ def plot_theta_u_scatter_pairs_dataset_level(
 
     return save_dir
 
+def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
+    results_csv_path: str,
+    datasets: list[str],
+    names: list[str] | None = None,
+    save_dir: str | None = None,
+    dpi: int = 160,
+    tol_abs: float = 1e-12,
+    tol_rel: float = 1e-6,
+    log_tau: bool = False,
+    show: bool = False,
+) -> str:
+    """
+    Dataset-level GT-vs-MLE scatter plots (dimensionless), ONLY for datasets where
+    per-lineage GT θu values are identical across the dataset (within tolerance).
+
+    - Reads dataset-level MLE outputs from results_csv_path (one row per dataset).
+    - For each dataset, loads gt_theta_u_list from the dataset file (.pt/.pkl) and checks:
+        mu_u, tau_u, sigma_u are constant across lineages (within tol_abs/tol_rel).
+      If not constant, that dataset is skipped.
+    - Converts GT to dimensionless using U0 and T0 stored in the CSV row:
+        mu_dim = mu / U0, sigma_dim = sigma / U0, tau_dim = tau / T0.
+    - Compares against MLE estimates (already dimensionless because fit was done on normalized data).
+    - Produces two figures (if applicable):
+        POOLED/gt_vs_hat_theta_u_sizer_dataset_level.png   (datasets whose truth == 'sizer')
+        POOLED/gt_vs_hat_theta_u_adder_dataset_level.png   (datasets whose truth == 'adder')
+
+    Legend:
+      - Legend entries are dataset names (colors fixed per dataset).
+      - One dot per dataset (since results CSV is per dataset).
+
+    Notes:
+      - Requires: results CSV columns 'dataset', 'truth', 'U0', 'T0',
+        and MLE columns mu_hat_sizer/tau_hat_sizer/sigma_hat_sizer and likewise for adder. [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+      - Uses the MLE under the TRUE hypothesis (same “manner” as ml_estimation.py). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+    """
+    import os
+    from pathlib import Path
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    import matplotlib.lines as mlines
+
+    df = pd.read_csv(results_csv_path).copy()
+    if save_dir is None:
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+    os.makedirs(save_dir, exist_ok=True)
+    pooled_dir = os.path.join(save_dir, "POOLED")
+    os.makedirs(pooled_dir, exist_ok=True)
+
+    if names is None:
+        names = [Path(p).name for p in datasets]
+    if len(names) != len(datasets):
+        raise ValueError("--names must have same length as --datasets")
+
+    # Map displayed dataset names -> actual dataset paths
+    path_by_name = {n: p for n, p in zip(names, datasets)}
+
+    # Defensive: ensure dataset column is string
+    if "dataset" not in df.columns:
+        raise ValueError("Results CSV must contain a 'dataset' column.")
+    df["dataset"] = df["dataset"].astype(str)
+
+    # Required columns
+    required_cols = {
+        "dataset", "truth", "U0", "T0",
+        "mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer",
+        "mu_hat_adder", "tau_hat_adder", "sigma_hat_adder",
+    }
+    missing = required_cols - set(df.columns)
+    if missing:
+        raise ValueError(f"Results CSV missing required columns: {sorted(missing)}")
+
+    # One row per dataset (if duplicates exist, keep first)
+    df = df.drop_duplicates(subset=["dataset"], keep="first")
+
+    # Color mapping for legend: per dataset name
+    dataset_names = sorted([d for d in df["dataset"].unique().tolist() if d in path_by_name])
+    n_ds = len(dataset_names)
+    cmap = plt.get_cmap("tab10" if n_ds <= 10 else "tab20")
+    ds_to_color = {name: cmap(i % cmap.N) for i, name in enumerate(dataset_names)}
+
+    # Legend handles (dataset names)
+    legend_handles = [
+        mlines.Line2D([], [], linestyle="None", marker="o", markersize=7,
+                      color=ds_to_color[name], label=name)
+        for name in dataset_names
+    ]
+    # legend columns for readability
+    if n_ds <= 10:
+        legend_ncol = 1
+    elif n_ds <= 20:
+        legend_ncol = 2
+    else:
+        legend_ncol = 3
+
+    def _allclose_constant(arr: np.ndarray) -> bool:
+        """Check whether all finite entries are identical within abs/rel tolerance."""
+        arr = np.asarray(arr, dtype=float)
+        arr = arr[np.isfinite(arr)]
+        if arr.size == 0:
+            return False
+        # use median as reference
+        ref = float(np.median(arr))
+        spread = float(np.max(arr) - np.min(arr))
+        thresh = tol_abs + tol_rel * max(1.0, abs(ref))
+        return spread <= thresh
+
+    def _extract_gt_if_constant(gt_list) -> tuple[float, float, float] | None:
+        """
+        Return (mu_u, tau_u, sigma_u) if each is constant across lineages.
+        Otherwise return None.
+        """
+        if gt_list is None or len(gt_list) == 0:
+            return None
+
+        mu = []
+        tau = []
+        sig = []
+        for entry in gt_list:
+            if not isinstance(entry, dict):
+                continue
+            mu.append(float(entry.get("mu_u", np.nan)))
+            tau.append(float(entry.get("tau_u", np.nan)))
+            sig.append(float(entry.get("sigma_u", np.nan)))
+
+        mu = np.asarray(mu, dtype=float)
+        tau = np.asarray(tau, dtype=float)
+        sig = np.asarray(sig, dtype=float)
+
+        if not (_allclose_constant(mu) and _allclose_constant(tau) and _allclose_constant(sig)):
+            return None
+
+        # robust representative (median)
+        return float(np.nanmedian(mu)), float(np.nanmedian(tau)), float(np.nanmedian(sig))
+
+    # Collect points separately by truth label (same “manner” as lineage script: use MLE under true hyp). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+    data = {
+        "sizer": {"ds": [], "gt_mu": [], "gt_tau": [], "gt_sig": [], "hat_mu": [], "hat_tau": [], "hat_sig": []},
+        "adder": {"ds": [], "gt_mu": [], "gt_tau": [], "gt_sig": [], "hat_mu": [], "hat_tau": [], "hat_sig": []},
+    }
+
+    for _, row in df.iterrows():
+        ds_name = str(row["dataset"])
+        truth = str(row["truth"]).lower().strip()
+        if truth not in ("sizer", "adder"):
+            continue
+        if ds_name not in path_by_name:
+            continue
+
+        ds_path = path_by_name[ds_name]
+
+        # Load GT list from dataset file
+        obs, gt_list, _ids = load_observations_and_gt(ds_path)
+        gt = _extract_gt_if_constant(gt_list)
+        if gt is None:
+            # skip if not constant across lineages
+            continue
+
+        gt_mu_phys, gt_tau_phys, gt_sig_phys = gt
+
+        # Convert GT -> dimensionless using U0, T0 from CSV (same as ml_estimation.py). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        U0 = float(row["U0"])
+        T0 = float(row["T0"])
+        if not (np.isfinite(U0) and np.isfinite(T0) and U0 > 0 and T0 > 0):
+            continue
+
+        gt_mu_dim = gt_mu_phys / U0
+        gt_sig_dim = gt_sig_phys / U0
+        gt_tau_dim = gt_tau_phys / T0
+
+        # MLE estimates are already dimensionless (fit on normalized data). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        if truth == "sizer":
+            hat_mu = float(row["mu_hat_sizer"])
+            hat_tau = float(row["tau_hat_sizer"])
+            hat_sig = float(row["sigma_hat_sizer"])
+        else:
+            hat_mu = float(row["mu_hat_adder"])
+            hat_tau = float(row["tau_hat_adder"])
+            hat_sig = float(row["sigma_hat_adder"])
+
+        # sanity
+        if not (np.isfinite(gt_mu_dim) and np.isfinite(gt_tau_dim) and np.isfinite(gt_sig_dim)):
+            continue
+        if not (np.isfinite(hat_mu) and np.isfinite(hat_tau) and np.isfinite(hat_sig)):
+            continue
+        if hat_tau <= 0 or hat_sig <= 0:
+            continue
+
+        data[truth]["ds"].append(ds_name)
+        data[truth]["gt_mu"].append(gt_mu_dim)
+        data[truth]["gt_tau"].append(gt_tau_dim)
+        data[truth]["gt_sig"].append(gt_sig_dim)
+        data[truth]["hat_mu"].append(hat_mu)
+        data[truth]["hat_tau"].append(hat_tau)
+        data[truth]["hat_sig"].append(hat_sig)
+
+    def _plot_truth(truth: str):
+        ds_list = data[truth]["ds"]
+        if len(ds_list) == 0:
+            return
+
+        gt_mu = np.asarray(data[truth]["gt_mu"], dtype=float)
+        gt_tau = np.asarray(data[truth]["gt_tau"], dtype=float)
+        gt_sig = np.asarray(data[truth]["gt_sig"], dtype=float)
+
+        hat_mu = np.asarray(data[truth]["hat_mu"], dtype=float)
+        hat_tau = np.asarray(data[truth]["hat_tau"], dtype=float)
+        hat_sig = np.asarray(data[truth]["hat_sig"], dtype=float)
+
+        # Optional log axis for tau visualization (still dimensionless)
+        if log_tau:
+            gt_tau_plot = np.log10(np.maximum(gt_tau, 1e-300))
+            hat_tau_plot = np.log10(np.maximum(hat_tau, 1e-300))
+            tau_label = "log10(tau_u) (dimensionless)"
+        else:
+            gt_tau_plot = gt_tau
+            hat_tau_plot = hat_tau
+            tau_label = "tau_u (dimensionless)"
+
+        # Colors per dataset
+        colors = [ds_to_color.get(d, "0.55") for d in ds_list]
+
+        fig, axes = plt.subplots(1, 3, figsize=(16.8, 5.2))
+
+        def _scatter(ax, x, y, title, xlabel, ylabel):
+            ax.scatter(x, y, s=55, alpha=0.78, linewidths=0, c=colors)
+            # 45-degree line
+            m = np.isfinite(x) & np.isfinite(y)
+            if np.any(m):
+                lo = float(min(np.min(x[m]), np.min(y[m])))
+                hi = float(max(np.max(x[m]), np.max(y[m])))
+                if hi <= lo:
+                    hi = lo + 1.0
+                ax.plot([lo, hi], [lo, hi], "k--", lw=1.0, alpha=0.9)
+                ax.set_xlim(lo, hi)
+                ax.set_ylim(lo, hi)
+            ax.set_title(title)
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(ylabel)
+            ax.grid(alpha=0.25, linestyle="--")
+
+        _scatter(
+            axes[0],
+            gt_mu,
+            hat_mu,
+            f"{truth}: GT vs MLE — mu_u",
+            "GT mu_u (dimensionless)",
+            "MLE mu_u (dimensionless)",
+        )
+        _scatter(
+            axes[1],
+            gt_tau_plot,
+            hat_tau_plot,
+            f"{truth}: GT vs MLE — tau_u",
+            f"GT {tau_label}",
+            f"MLE {tau_label}",
+        )
+        _scatter(
+            axes[2],
+            gt_sig,
+            hat_sig,
+            f"{truth}: GT vs MLE — sigma_u",
+            "GT sigma_u (dimensionless)",
+            "MLE sigma_u (dimensionless)",
+        )
+
+        # Legend with dataset names (only those appearing in this truth group)
+        uniq_group = sorted(set(ds_list), key=lambda x: dataset_names.index(x) if x in dataset_names else 10**9)
+        group_handles = [
+            mlines.Line2D([], [], linestyle="None", marker="o", markersize=7,
+                          color=ds_to_color.get(name, "0.55"), label=name)
+            for name in uniq_group
+        ]
+        fig.legend(
+            handles=group_handles,
+            title="dataset",
+            frameon=False,
+            fontsize=9,
+            title_fontsize=10,
+            ncol=legend_ncol,
+            bbox_to_anchor=(1.01, 1.0),
+            loc="upper left",
+        )
+
+        fig.suptitle(
+            f"Dataset-level GT vs MLE (dimensionless) — truth={truth}\n"
+            f"(only datasets with identical per-lineage GT θu)",
+            fontsize=13,
+        )
+
+        fig.tight_layout(rect=[0, 0.02, 0.84, 0.92])
+        out = os.path.join(pooled_dir, f"gt_vs_hat_theta_u_{truth}_dataset_level.png")
+        fig.savefig(out, dpi=dpi, bbox_inches="tight")
+
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    _plot_truth("sizer")
+    _plot_truth("adder")
+
+    return save_dir
+
 # -----------------------------
 # I/O: load .pt/.pkl datasets
 # -----------------------------
@@ -1888,6 +2191,377 @@ def _try_dataset_gt(gt_theta_u_list, U0, T0):
 
     return (gt_mu, gt_tau, gt_sig, gt_mu_dim, gt_tau_dim, gt_sig_dim)
 
+def plot_loglik_contours_around_mle_per_dataset(
+    results_csv_path: str,
+    datasets: list[str],
+    names: list[str] | None,
+    model_sizer: str,
+    scaler_sizer: str,
+    model_adder: str,
+    scaler_adder: str,
+    device: str = "cpu",
+    save_dir: str | None = None,
+    dpi: int = 160,
+    grid_n: int = 35,
+    frac_mu: float = 0.35,
+    frac_sigma: float = 0.35,
+    frac_tau_log: float = 0.7,   # multiplicative range: tau * exp(±frac_tau_log)
+    alpha_cap: float = 50.0,
+    batch_size: int = 200000,
+    levels: int = 25,
+    plot_delta_ll: bool = True,  # plot LL - LL(MLE) for readability
+) -> str:
+    """
+    For EACH dataset (no pooled figure), create contour maps of the dataset log-likelihood
+    around the MLE, separately for each mechanism (sizer/adderr).
+
+    Each mechanism figure is 1x3 subplots:
+      1) vary (mu, tau), fix sigma at MLE
+      2) vary (mu, sigma), fix tau at MLE
+      3) vary (tau, sigma), fix mu at MLE
+
+    The likelihood is computed using the same surrogate-based generalized-gamma FPT likelihood:
+      ll = sum_lineages [ ll0 + sum_k log f_FPT(Tk | features(theta_u)) ]  [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+
+    Saves:
+      <save_dir>/<dataset_name>/loglik_contours_sizer.png
+      <save_dir>/<dataset_name>/loglik_contours_adder.png
+
+    Notes:
+      - Uses theta_hat_{hyp} from results_csv_path, which are dimensionless (fit on normalized data). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+      - Evaluates loglik on a grid; this can be compute-heavy for large datasets.
+        Reduce grid_n (e.g., 25) if needed.
+    """
+    import os
+    from pathlib import Path
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+
+    # --------- Load results CSV (one row per dataset expected) ---------
+    df = pd.read_csv(results_csv_path).copy()
+    if save_dir is None:
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+    os.makedirs(save_dir, exist_ok=True)
+
+    # dataset naming / path mapping
+    if names is None:
+        names = [Path(p).name for p in datasets]
+    if len(names) != len(datasets):
+        raise ValueError("--names must have the same length as --datasets.")
+    path_by_name = {n: p for n, p in zip(names, datasets)}
+
+    # required columns
+    need = {
+        "dataset",
+        "mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer",
+        "mu_hat_adder", "tau_hat_adder", "sigma_hat_adder",
+    }
+    missing = need - set(df.columns)
+    if missing:
+        raise ValueError(f"Results CSV missing required columns: {sorted(missing)}")
+
+    df["dataset"] = df["dataset"].astype(str)
+    # keep first if duplicates
+    df = df.drop_duplicates(subset=["dataset"], keep="first")
+
+    # --------- Load surrogates once ---------
+    sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
+    sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
+    dev = torch.device(device)
+    dtype = torch.get_default_dtype()
+
+    # --------- Helpers: build "dataset stats" for fast LL evaluation ---------
+    def _dataset_stats(lineages: list[dict], hyp: str):
+        """
+        Precompute tensors that are independent of theta_u, so we can evaluate LL(theta_u)
+        without re-looping lineages each time.
+
+        Returns a dict with:
+          y0s (L,), Tk (M,), u0_prev (M,), xb_k (M,), alpha_k (M,)
+        where M is total number of cycles contributing FPT terms across all lineages.
+        """
+        y0_list = []
+        Tk_all = []
+        u0_all = []
+        xb_all = []
+        alpha_all = []
+
+        for lin in lineages:
+            xb = lin["xb"]; xd = lin["xd"]; T = lin["T"]; alpha = lin["alpha"]; delta = lin["delta"]
+
+            y0 = xd[0] if hyp == "sizer" else delta[0]
+            y0_list.append(y0)
+
+            # FPT terms start at k=1
+            if xb.numel() >= 2:
+                u0_prev = xd[:-1] if hyp == "sizer" else delta[:-1]
+                xb_k = xb[1:]
+                alpha_k = alpha[1:]
+                Tk = T[1:]
+                Tk_all.append(Tk)
+                u0_all.append(u0_prev)
+                xb_all.append(xb_k)
+                alpha_all.append(alpha_k)
+
+        if len(y0_list) == 0:
+            return None
+
+        y0s = torch.stack(y0_list)
+
+        if len(Tk_all) == 0:
+            Tk = torch.empty((0,), device=dev, dtype=dtype)
+            u0_prev = torch.empty((0,), device=dev, dtype=dtype)
+            xb_k = torch.empty((0,), device=dev, dtype=dtype)
+            alpha_k = torch.empty((0,), device=dev, dtype=dtype)
+        else:
+            Tk = torch.cat(Tk_all, dim=0)
+            u0_prev = torch.cat(u0_all, dim=0)
+            xb_k = torch.cat(xb_all, dim=0)
+            alpha_k = torch.cat(alpha_all, dim=0)
+
+        return {"y0s": y0s, "Tk": Tk, "u0_prev": u0_prev, "xb_k": xb_k, "alpha_k": alpha_k}
+
+    def _loglik_from_stats(theta: tuple[float, float, float], hyp: str, stats: dict, surrogate: SurrogateGengamma):
+        """
+        Compute dataset log-likelihood given precomputed stats.
+        Mirrors the surrogate likelihood construction in your scripts. [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        """
+        mu, tau, sig = theta
+        mu_t = torch.tensor(float(mu), device=dev, dtype=dtype)
+        tau_t = torch.tensor(float(tau), device=dev, dtype=dtype)
+        sig_t = torch.tensor(float(sig), device=dev, dtype=dtype)
+
+        y0s = stats["y0s"]
+        ll0 = torch.sum(normal_logpdf(y0s, mu_t, sig_t))
+
+        Tk = stats["Tk"]
+        if Tk.numel() == 0:
+            ll = ll0
+            return float(ll.detach().cpu())
+
+        u0_prev = stats["u0_prev"]
+        xb_k = stats["xb_k"]
+        alpha_k = stats["alpha_k"]
+
+        eps = 1e-12
+        # Features: raw + logs (12 dims), same as your likelihood code. [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        feats = torch.stack(
+            [
+                u0_prev,
+                xb_k,
+                alpha_k,
+                mu_t.expand_as(u0_prev),
+                sig_t.expand_as(u0_prev),
+                tau_t.expand_as(u0_prev),
+                torch.log(torch.clamp(u0_prev, min=eps)),
+                torch.log(torch.clamp(xb_k, min=eps)),
+                torch.log(torch.clamp(alpha_k, min=eps)),
+                torch.log(torch.clamp(mu_t.expand_as(u0_prev), min=eps)),
+                torch.log(torch.clamp(sig_t.expand_as(u0_prev), min=eps)),
+                torch.log(torch.clamp(tau_t.expand_as(u0_prev), min=eps)),
+            ],
+            dim=1,
+        )
+
+        ll_fpt_sum = torch.tensor(0.0, device=dev, dtype=dtype)
+        M = feats.shape[0]
+
+        with torch.no_grad():
+            for start in range(0, M, int(batch_size)):
+                end = min(M, start + int(batch_size))
+                feats_b = feats[start:end]
+                Tk_b = Tk[start:end]
+
+                Xs = (feats_b - surrogate.x_mean) / surrogate.x_scale
+                Yhat_s = surrogate.model(Xs)
+                Yhat = Yhat_s * surrogate.y_scale + surrogate.y_mean
+
+                log_a = torch.clamp(Yhat[:, 0], -12.0, 12.0)
+                log_c = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+                log_scale = torch.clamp(Yhat[:, 2], -12.0, 12.0)
+
+                a = torch.exp(log_a)
+                c = torch.exp(log_c)
+                scale = torch.exp(log_scale)
+
+                ll_fpt = gengamma_logpdf(Tk_b, a, c, scale)
+                ll_fpt_sum = ll_fpt_sum + torch.sum(ll_fpt)
+
+        ll = ll0 + ll_fpt_sum
+        ll = torch.where(torch.isfinite(ll), ll, torch.tensor(-1e30, device=dev, dtype=dtype))
+        return float(ll.detach().cpu())
+
+    # --------- Grid constructors around MLE ---------
+    def _lin_grid(center: float, frac: float, floor: float = 1e-6):
+        c = max(float(center), floor)
+        lo = max(c * (1.0 - frac), floor)
+        hi = max(c * (1.0 + frac), lo * 1.01)
+        return np.linspace(lo, hi, int(grid_n))
+
+    def _tau_grid(center: float, frac_log: float, floor: float = 1e-6):
+        c = max(float(center), floor)
+        lo = max(c * np.exp(-frac_log), floor)
+        hi = max(c * np.exp(+frac_log), lo * 1.01)
+        # log-spaced is more natural for time-scales
+        return np.exp(np.linspace(np.log(lo), np.log(hi), int(grid_n)))
+
+    # --------- Plot one mechanism figure ---------
+    def _plot_mech(ds_name: str, hyp: str, stats: dict, theta_hat: tuple[float, float, float], out_path: str):
+        mu0, tau0, sig0 = theta_hat
+        # Baseline LL at MLE
+        ll0 = _loglik_from_stats(theta_hat, hyp, stats, sur_sizer if hyp == "sizer" else sur_adder)
+
+        # Parameter grids
+        mu_grid = _lin_grid(mu0, frac_mu, floor=1e-6)
+        sig_grid = _lin_grid(sig0, frac_sigma, floor=1e-6)
+        tau_grid = _tau_grid(tau0, frac_tau_log, floor=1e-6)
+
+        # Evaluate LL on 2D grid
+        def eval_grid(xvals, yvals, mode: str):
+            """
+            mode indicates which two params vary:
+              'mu_tau' with sigma fixed
+              'mu_sig' with tau fixed
+              'tau_sig' with mu fixed
+            Returns X, Y, Z (grid_n x grid_n).
+            """
+            X, Y = np.meshgrid(xvals, yvals, indexing="xy")
+            Z = np.zeros_like(X, dtype=float)
+
+            # Iterate (simple + robust)
+            for i in range(X.shape[0]):
+                for j in range(X.shape[1]):
+                    if mode == "mu_tau":
+                        th = (X[i, j], Y[i, j], sig0)
+                    elif mode == "mu_sig":
+                        th = (X[i, j], tau0, Y[i, j])
+                    elif mode == "tau_sig":
+                        th = (mu0, X[i, j], Y[i, j])
+                    else:
+                        raise ValueError("bad mode")
+
+                    Z[i, j] = _loglik_from_stats(th, hyp, stats, sur_sizer if hyp == "sizer" else sur_adder)
+
+            if plot_delta_ll:
+                Z = Z - ll0
+            return X, Y, Z
+
+        # Make figure
+        fig, axes = plt.subplots(1, 3, figsize=(17.2, 5.2), constrained_layout=True)
+
+        # 1) (mu, tau), sigma fixed
+        X, Y, Z = eval_grid(mu_grid, tau_grid, "mu_tau")
+        cs = axes[0].contourf(X, Y, Z, levels=levels)
+        axes[0].plot([mu0], [tau0], "k*", ms=10, label="MLE")
+        axes[0].set_xlabel("mu_u (dimensionless)")
+        axes[0].set_ylabel("tau_u (dimensionless)")
+        axes[0].set_title(f"(mu, tau) vary; sigma={sig0:.3g}")
+        axes[0].grid(alpha=0.25, linestyle="--")
+
+        # 2) (mu, sigma), tau fixed
+        X, Y, Z = eval_grid(mu_grid, sig_grid, "mu_sig")
+        cs2 = axes[1].contourf(X, Y, Z, levels=levels)
+        axes[1].plot([mu0], [sig0], "k*", ms=10, label="MLE")
+        axes[1].set_xlabel("mu_u (dimensionless)")
+        axes[1].set_ylabel("sigma_u (dimensionless)")
+        axes[1].set_title(f"(mu, sigma) vary; tau={tau0:.3g}")
+        axes[1].grid(alpha=0.25, linestyle="--")
+
+        # 3) (tau, sigma), mu fixed
+        X, Y, Z = eval_grid(tau_grid, sig_grid, "tau_sig")
+        cs3 = axes[2].contourf(X, Y, Z, levels=levels)
+        axes[2].plot([tau0], [sig0], "k*", ms=10, label="MLE")
+        axes[2].set_xlabel("tau_u (dimensionless)")
+        axes[2].set_ylabel("sigma_u (dimensionless)")
+        axes[2].set_title(f"(tau, sigma) vary; mu={mu0:.3g}")
+        axes[2].grid(alpha=0.25, linestyle="--")
+
+        # One colorbar shared (use the first contourf)
+        cbar = fig.colorbar(cs, ax=axes.ravel().tolist(), fraction=0.022, pad=0.02)
+        cbar.set_label("Δ log-likelihood (LL - LL_MLE)" if plot_delta_ll else "log-likelihood")
+
+        # Legend
+        for ax in axes:
+            ax.legend(frameon=False, loc="best")
+
+        fig.suptitle(f"{ds_name} — {hyp} log-likelihood contours around MLE", fontsize=13)
+        #fig.tight_layout(rect=[0, 0.02, 1, 0.92])
+        fig.savefig(out_path, dpi=dpi)
+        plt.close(fig)
+
+    # --------- Iterate datasets (NO pooled output) ---------
+    for ds_name in names:
+        if ds_name not in path_by_name:
+            continue
+
+        # Find row
+        row = df[df["dataset"] == str(ds_name)]
+        if len(row) == 0:
+            continue
+        row = row.iloc[0]
+
+        # Load dataset and normalize (dimensionless), then build lineage tensors
+        ds_path = path_by_name[ds_name]
+        obs, _gt, _ids = load_observations_and_gt(ds_path)
+        obs_n, U0, T0 = normalize_dataset(obs)
+
+        lineages = []
+        for i in range(obs_n.shape[0]):
+            lin = lineage_tensors(obs_n[i], device=dev, alpha_cap=float(alpha_cap))
+            if lin:
+                lineages.append(lin)
+        if len(lineages) == 0:
+            continue
+
+        # Precompute stats per mechanism
+        stats_s = _dataset_stats(lineages, "sizer")
+        stats_a = _dataset_stats(lineages, "adder")
+        if stats_s is None or stats_a is None:
+            continue
+
+        # MLE theta for each mechanism (dimensionless)
+        mu_s = float(row["mu_hat_sizer"])
+        tau_s = float(row["tau_hat_sizer"])
+        sig_s = float(row["sigma_hat_sizer"])
+
+        mu_a = float(row["mu_hat_adder"])
+        tau_a = float(row["tau_hat_adder"])
+        sig_a = float(row["sigma_hat_adder"])
+
+        ok_s = np.isfinite(mu_s) and np.isfinite(tau_s) and np.isfinite(sig_s) and tau_s > 0 and sig_s > 0 and mu_s > 0
+        ok_a = np.isfinite(mu_a) and np.isfinite(tau_a) and np.isfinite(sig_a) and tau_a > 0 and sig_a > 0 and mu_a > 0
+        if not ok_s and not ok_a:
+            continue
+
+        # Output folder per dataset (NOT pooled)
+        def _safe_name(s: str) -> str:
+            return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+        out_dir = os.path.join(save_dir, _safe_name(ds_name))
+        os.makedirs(out_dir, exist_ok=True)
+
+        # Plot sizer mechanism likelihood contours around its MLE
+        if ok_s:
+            _plot_mech(
+                ds_name=ds_name,
+                hyp="sizer",
+                stats=stats_s,
+                theta_hat=(mu_s, tau_s, sig_s),
+                out_path=os.path.join(out_dir, "loglik_contours_sizer.png"),
+            )
+
+        # Plot adder mechanism likelihood contours around its MLE
+        if ok_a:
+            _plot_mech(
+                ds_name=ds_name,
+                hyp="adder",
+                stats=stats_a,
+                theta_hat=(mu_a, tau_a, sig_a),
+                out_path=os.path.join(out_dir, "loglik_contours_adder.png"),
+            )
+
+    return save_dir
+
 
 # -----------------------------
 # Main driver
@@ -2187,6 +2861,33 @@ def main():
         dpi=160,
         show=False,
     )
+    
+    plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
+        results_csv_path=args.out,
+        datasets=args.datasets,
+        names=args.names,
+        dpi=160,
+        tol_abs=1e-12,
+        tol_rel=1e-6,
+        log_tau=False,
+        show=False,
+    )
+    
+    plot_loglik_contours_around_mle_per_dataset(
+        results_csv_path=args.out,
+        datasets=args.datasets,
+        names=args.names,
+        model_sizer=args.model_sizer,
+        scaler_sizer=args.scaler_sizer,
+        model_adder=args.model_adder,
+        scaler_adder=args.scaler_adder,
+        device=args.device,
+        grid_n=30,          # start smaller if compute is heavy
+        levels=25,
+        alpha_cap=args.alpha_cap,
+        batch_size=200000,
+    )
+
     print(f"Saved dataset-level summary plots to: {plot_dir}")
 
 

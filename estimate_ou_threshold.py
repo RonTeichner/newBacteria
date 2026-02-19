@@ -2822,23 +2822,14 @@ def parse_args() -> argparse.Namespace:
                  "/Users/ron.teichner/Library/CloudStorage/OneDrive-Technion/Dropbox/KuheliBacteria/datasets for paper/Tanouchi/Tanouchi 25/Tanouchi_ts_25.csv_with_f_orig.csv",
                  "/Users/ron.teichner/Library/CloudStorage/OneDrive-Technion/Dropbox/KuheliBacteria/datasets for paper/Tanouchi/Tanouchi 27/Tanouchi_ts_27.csv_with_f_orig.csv",
                  "/Users/ron.teichner/Library/CloudStorage/OneDrive-Technion/Dropbox/KuheliBacteria/datasets for paper/Tanouchi/Tanouchi 37/Tanouchi_ts_37.csv_with_f_orig.csv",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_adder_tau_200_lineages.pt",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_adder_tau_40_lineages.pt",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_adder_tau_2_lineages.pt",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_tau_200_lineages.pt",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_tau_40_lineages.pt",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_tau_2_lineages.pt",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_adder_100_generations100_lineages.pt",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_100_generations100_lineages.pt",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_adder_20_generations100_lineages.pt",
-                 "/Users/ron.teichner/Projects/newBacteria/largeDB_sizer_20_generations100_lineages.pt"],
+                 ],
         help="Paths to input .csv or pickled .pt/.pkl files (default: %(default)s)"
     )
     
     ap.add_argument(
         "--names",
         nargs="+",
-        default=["Sassi poor", "Sassi rich", "Salman lambda LB", "Salman MG1655", "Tanouchi 25", "Tanouchi 27", "Tanouchi 37", "s_adder_t200", "s_adder_t40", "s_adder_t2", "s_sizer_t200", "s_sizer_t40", "s_sizer_t2", "s_adder_100gen_mixed", "s_sizer_100gen_mixed", "s_adder_20gen_mixed", "s_sizer_20gen_mixed"],
+        default=["Sassi poor", "Sassi rich", "Salman lambda LB", "Salman MG1655", "Tanouchi 25", "Tanouchi 27", "Tanouchi 37"],
         help="Dataset names aligned with --paths (default: %(default)s)"
     )
     

@@ -865,17 +865,60 @@ def draw_param_set_from_csv(
             hat = abs(hat) if np.isfinite(hat) else 1.0
         return hat, hat, "hat"
 
+
+    # Compute (mu_lo, mu_hi, mu_src) for every row in `sub`
+    mu_bounds = sub.apply(
+        lambda r: _choose_bounds_from_row(r, "mu", pos_only=False),
+        axis=1,
+        result_type="expand"
+    )
+    mu_bounds.columns = ["mu_lo", "mu_hi", "mu_src"]
+    
+    # Attach bounds back to sub if you want to inspect later
+    sub = sub.join(mu_bounds)
+    
+    # Global min/max across all rows
+    mu_lo_global = sub["mu_lo"].min()
+    mu_hi_global = sub["mu_hi"].max()
+    
+    mu_diff = np.max([np.abs(1-mu_lo_global), np.abs(1-mu_hi_global)])
+    mu_lo_global, mu_hi_global = 1-mu_diff, 1+mu_diff
+
     # mu from original mechanism row
-    mu_lo, mu_hi, mu_src = _choose_bounds_from_row(row, "mu", pos_only=False)
-    mu = mu_lo if mu_lo == mu_hi else float(rng.uniform(mu_lo, mu_hi))
+    #mu_lo, mu_hi, mu_src = _choose_bounds_from_row(row, "mu", pos_only=False)
+    mu = mu_lo_global if mu_lo_global == mu_hi_global else float(rng.uniform(mu_lo_global, mu_hi_global))
     
     # tau from row_for_tau (sizer row if mechanism==adder)
-    tau_lo, tau_hi, tau_src = _choose_bounds_from_row(row_for_tau, "tau", pos_only=True)
-    tau = tau_lo if tau_lo == tau_hi else float(np.exp(rng.uniform(np.log(tau_lo), np.log(tau_hi))))
+    tau_bounds = sub.apply(
+        lambda r: _choose_bounds_from_row(r, "tau", pos_only=True),
+        axis=1,
+        result_type="expand"
+    )
+    tau_bounds.columns = ["tau_lo", "tau_hi", "tau_src"]
+    
+    # Attach bounds back to sub if you want to inspect later
+    sub = sub.join(tau_bounds)
+    
+    # Global min/max across all rows
+    tau_lo_global = sub["tau_lo"].min()
+    tau_hi_global = sub["tau_hi"].max()
+    tau = tau_lo_global if tau_lo_global == tau_hi_global else float(rng.uniform(tau_lo_global, tau_hi_global))
     
     # sigma from original mechanism row (or also from sizer if you want)
-    sig_lo, sig_hi, sig_src = _choose_bounds_from_row(row, "sigma", pos_only=True)
-    sigma = sig_lo if sig_lo == sig_hi else float(np.exp(rng.uniform(np.log(sig_lo), np.log(sig_hi))))
+    sigma_bounds = sub.apply(
+        lambda r: _choose_bounds_from_row(r, "sigma", pos_only=True),
+        axis=1,
+        result_type="expand"
+    )
+    sigma_bounds.columns = ["sigma_lo", "sigma_hi", "sigma_src"]
+    
+    # Attach bounds back to sub if you want to inspect later
+    sub = sub.join(sigma_bounds)
+    
+    # Global min/max across all rows
+    sigma_lo_global = sub["sigma_lo"].min()
+    sigma_hi_global = sub["sigma_hi"].max()
+    sigma = sigma_lo_global if sigma_lo_global == sigma_hi_global else float(rng.uniform(sigma_lo_global, sigma_hi_global))
 
     theta_u = (mu, tau, sigma)
 
@@ -938,10 +981,7 @@ def draw_param_set_from_csv(
         "xb": xb,
         "alpha": alpha,
         "gamma_shape": k_hat,
-        "gamma_scale": th_hat,
-        "mu_source": mu_src,
-        "tau_source": tau_src,
-        "sigma_source": sig_src,
+        "gamma_scale": th_hat
     }
     for k in ("U0", "T0", "units"):
         if k in row.index:
