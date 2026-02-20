@@ -3039,6 +3039,134 @@ def train_mlp_and_plot_gengamma_w1(
     }
 
 
+def plot_w1_from_val_predictions(
+    mechanism: str,
+    dirs: dict,
+    *,
+    val_predictions_name: str = "mlp_gengamma_val_predictions.csv",
+    n_samples: int = 100_000,
+    use_true_vs_true: bool = False,
+    plot_name: str = "mlp_gengamma_w1_val_analysis.png",
+) -> dict:
+    """
+    Load the validation predictions CSV produced by train_mlp_and_plot_gengamma_w1,
+    compute the Wasserstein-1 distance distribution between true and NN-predicted
+    generalized gamma distributions, and plot the results.
+
+    Parameters
+    ----------
+    mechanism : str
+        Mechanism name (e.g. 'sizer' or 'adder').
+    dirs : dict
+        Directory dict as returned by create_output_directories.
+    val_predictions_name : str
+        Filename of the validation predictions CSV inside dirs['mechanism'].
+    n_samples : int
+        Number of random samples to draw per distribution pair for W1 estimation.
+    use_true_vs_true : bool
+        If True, compare two independent samples from the true distribution
+        (noise-floor / Monte Carlo sampling noise calibration).
+        If False (default), compare true vs NN-predicted.
+    plot_name : str
+        Filename for the output plot inside dirs['mechanism'].
+
+    Returns
+    -------
+    dict with keys: mechanism, plot_path, use_true_vs_true, n_samples,
+                    n_valid, n_skipped, w1_mean, w1_median, w1_q95, w1_values.
+    """
+    import scipy.stats
+
+    mechanism = str(mechanism).lower()
+    out_dir = dirs["mechanism"]
+    csv_path = os.path.join(out_dir, val_predictions_name)
+
+    if not os.path.exists(csv_path):
+        raise FileNotFoundError(f"Validation predictions CSV not found: {csv_path}")
+
+    df = pd.read_csv(csv_path)
+
+    w1_values = []
+    n_skipped = 0
+
+    for _, row in tqdm(df.iterrows(), total=len(df), desc=f"W1 val ({mechanism})"):
+        try:
+            a = float(row["a"])
+            c = float(row["c"])
+            scale = float(row["scale"])
+
+            samples_1 = scipy.stats.gengamma.rvs(a, c, scale=scale, size=n_samples)
+
+            if use_true_vs_true:
+                samples_2 = scipy.stats.gengamma.rvs(a, c, scale=scale, size=n_samples)
+            else:
+                a_pred = float(row["a_pred"])
+                c_pred = float(row["c_pred"])
+                scale_pred = float(row["scale_pred"])
+                samples_2 = scipy.stats.gengamma.rvs(a_pred, c_pred, scale=scale_pred, size=n_samples)
+
+            w1 = float(np.mean(np.abs(np.sort(samples_1) - np.sort(samples_2))))
+            w1_values.append(w1)
+        except Exception:
+            n_skipped += 1
+
+    w1_arr = np.array(w1_values, dtype=float)
+    n_valid = len(w1_arr)
+
+    w1_mean = float(np.mean(w1_arr)) if n_valid > 0 else float("nan")
+    w1_median = float(np.median(w1_arr)) if n_valid > 0 else float("nan")
+    w1_q95 = float(np.percentile(w1_arr, 95)) if n_valid > 0 else float("nan")
+
+    # ---- Plot ----
+    mode_label = "true vs true (noise floor)" if use_true_vs_true else "true vs predicted"
+    mech_upper = mechanism.upper()
+    title = f"{mech_upper} \u2014 W1: {mode_label}"
+
+    fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(12, 5))
+
+    if n_valid > 0:
+        ax_pdf.hist(w1_arr, bins="auto", density=True, label=f"n={n_valid}")
+    ax_pdf.set_xlabel("Wasserstein-1 distance (W1)")
+    ax_pdf.set_ylabel("Density")
+    ax_pdf.set_title("PDF")
+    ax_pdf.grid(True)
+    ax_pdf.legend()
+
+    if n_valid > 0:
+        sorted_w1 = np.sort(w1_arr)
+        cdf_y = np.arange(1, n_valid + 1) / n_valid
+        ax_cdf.plot(sorted_w1, cdf_y, label=f"n={n_valid}")
+    ax_cdf.set_xlabel("Wasserstein-1 distance (W1)")
+    ax_cdf.set_ylabel("Cumulative probability")
+    ax_cdf.set_ylim([0, 1.02])
+    ax_cdf.set_title("CDF")
+    ax_cdf.grid(True)
+    ax_cdf.legend()
+
+    fig.suptitle(title, fontweight="bold")
+    plt.tight_layout()
+
+    plot_path = os.path.join(out_dir, plot_name)
+    plt.savefig(plot_path, dpi=150)
+    plt.close(fig)
+
+    print(f"✓ Saved W1 val analysis plot: {plot_path}")
+    print(f"  n_valid={n_valid}, n_skipped={n_skipped}, w1_mean={w1_mean:.4g}, w1_median={w1_median:.4g}, w1_q95={w1_q95:.4g}")
+
+    return {
+        "mechanism": mechanism,
+        "plot_path": plot_path,
+        "use_true_vs_true": use_true_vs_true,
+        "n_samples": n_samples,
+        "n_valid": n_valid,
+        "n_skipped": n_skipped,
+        "w1_mean": w1_mean,
+        "w1_median": w1_median,
+        "w1_q95": w1_q95,
+        "w1_values": w1_arr,
+    }
+
+
 def plot_nn_fptd_contour_comparison_adder_vs_sizer(
     *,
     base_results_dir: str = "distribution_analysis_results",
@@ -3543,6 +3671,12 @@ Examples:
                 max_epochs=900,
                 patience=2000,
             )
+
+        val_pred_csv = os.path.join(dirs['mechanism'], 'mlp_gengamma_val_predictions.csv')
+        if os.path.exists(val_pred_csv):
+            plot_w1_from_val_predictions(mechanism, dirs)
+            plot_w1_from_val_predictions(mechanism, dirs, use_true_vs_true=True,
+                                         plot_name="mlp_gengamma_w1_val_noise_floor.png")
 
             
     # Generate FPT distribution comparison plot if both mechanisms are being analyzed
