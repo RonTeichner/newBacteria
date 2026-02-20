@@ -258,10 +258,10 @@ class FPTDDataset(Dataset):
 
         if datasetType == "validation":
             self.cache_filename = f"{mechanismType}_validationData.pkl"
-            self.datasetSize = 1000
+            self.datasetSize = 20000
         elif datasetType == "train":
             self.cache_filename = f"{mechanismType}_trainData.pkl"
-            self.datasetSize = 1000
+            self.datasetSize = 20000
         else:
             raise ValueError("datasetType must be 'train' or 'validation'")
 
