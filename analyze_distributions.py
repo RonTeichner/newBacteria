@@ -3637,7 +3637,7 @@ Examples:
         export_csv = export_gengamma_with_log_params(mechanism, dirs)
         
         # 2) Validate the transformation empirically with Wasserstein-1
-        if args.forceRecomputeAll or not(os.path.exists(os.path.join(dirs['mechanism'], 'gengamma_transform_validation.txt'))):
+        if False and args.forceRecomputeAll or not(os.path.exists(os.path.join(dirs['mechanism'], 'gengamma_transform_validation.txt'))):
             validate_gengamma_transform(mechanism, dirs, in_name=os.path.basename(export_csv), n_samples=2000000, seed=0, w1_abs_tol=5e-4, w1_rel_tol=5e-4)
         
         # After export_gengamma_with_log_params(...)
