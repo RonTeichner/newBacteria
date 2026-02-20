@@ -2972,7 +2972,7 @@ def train_mlp_and_plot_gengamma_w1(
                 va_n += xb.shape[0]
 
         val_loss = va_sum / max(1, va_n)
-        print(f"epoch = {epoch}, val_loss = {val_loss:.6g}")
+        #print(f"epoch = {epoch}, val_loss = {val_loss:.6g}")
 
         if val_loss < best_val - 1e-6:
             best_val = val_loss
