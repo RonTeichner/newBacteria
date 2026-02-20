@@ -1289,7 +1289,12 @@ def rand_FTPD(csv_path, batch_size, mechanismType, sdeRes):
         minT = observations_adder[:,:,3].min()
         FTPs = observations_adder[:,:,3]
         
-    assert np.abs((np.diff(bin_edges)*hist).sum() - 1) < 1e-3, f'hist.sum()-1 = {(np.diff(bin_edges)*hist).sum()-1}'
+    #assert np.abs((np.diff(bin_edges)*hist).sum() - 1) < 1e-3, f'hist.sum()-1 = {(np.diff(bin_edges)*hist).sum()-1}'
+    hist_integral = (np.diff(bin_edges) * hist).sum()
+    if not np.isfinite(hist_integral) or np.abs(hist_integral - 1) >= 1e-3:
+        # Return a sentinel: obtained_minT = np.inf so the wrapper will retry
+        print(f"[WARN] rand_FTPD: invalid histogram (integral={hist_integral}), signaling retry")
+        return params, hist, np.inf, FTPs
     
     return params, hist, minT, FTPs
     
