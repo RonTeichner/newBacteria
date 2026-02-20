@@ -2794,10 +2794,8 @@ def train_mlp_and_plot_gengamma_w1(
     dirs: dict,
     *,
     in_name: str = "gengamma_with_logparams.csv",
-    pkl_name: str = None,                      # default: f"{mechanism}_trainData.pkl"
     # --- Training setup
     val_frac: float = 0.2,
-    #seed: int = 0,
     batch_size: int = 128,
     max_epochs: int = 500,
     patience: int = 30,
@@ -2805,41 +2803,25 @@ def train_mlp_and_plot_gengamma_w1(
     weight_decay: float = 1e-5,
     hidden_sizes: tuple = (64, 64),
     dropout: float = 0.0,
-    # --- W1 evaluation setup (on validation split by default)
-    eval_split: str = "val",                   # "val" or "all"
-    n_samples_mc: int = 20000,                 # MC size for gengamma-vs-gengamma W1 (curve A)
-    empirical_n: int = 100000,                 # empirical sample size from PKL for W1 (curve B)
-    w1_abs_tol: float = 5e-4,
-    w1_rel_tol: float = 5e-4,
     # --- Numerical safety
     eps: float = 1e-12,
     # --- Outputs
     model_out_name: str = "mlp_gengamma_predictor.pt",
     scalers_out_name: str = "mlp_gengamma_scalers.npz",
-    loss_plot_name: str = "mlp_training_curves.png",
-    w1_plot_name: str = "mlp_gengamma_w1_two_curves.png",
-    w1_report_name: str = "mlp_gengamma_w1_two_curves_report.txt",
+    val_predictions_out_name: str = "mlp_gengamma_val_predictions.csv",
 ) -> dict:
     """
-    Multi-start training version (20 runs) that picks the best NN by tail W1 performance.
-
-    - Trains 20 MLPs with different Torch init seeds (but same train/val split).
-    - Computes W1 curves on eval_split:
-        (A) W1(true gengamma a/c/scale vs predicted gengamma a/c/scale)
-        (B) W1(empirical FPT samples from PKL vs predicted gengamma a/c/scale)
-    - Selects the best run by minimizing q95(W1_B) (tail failures).
-      Tie-breakers: q95(W1_A), mean(W1_B), -pass_frac_B.
-    - Saves only the best run's model/scalers/plots/report to the standard filenames.
+    Trains a single MLP to perform MSE regression on generalized gamma parameters
+    (log a, log c, log scale).  Saves model checkpoint, scalers, and a validation
+    predictions CSV.  No W1 evaluation, no plots, no multi-start logic.
 
     NOTE: This implementation assumes your CSV contains:
       gengamma_param_a, gengamma_param_c, gengamma_param_scale
     and trains on log(a), log(c), log(scale) to enforce positivity.
     """
     import os
-    import pickle
     import numpy as np
     import pandas as pd
-    import matplotlib.pyplot as plt
 
     # sklearn for scalers/split
     try:
@@ -2856,23 +2838,7 @@ def train_mlp_and_plot_gengamma_w1(
     except Exception as e:
         raise RuntimeError("PyTorch is required for this function (torch).") from e
 
-    # SciPy for gengamma
-    try:
-        from scipy.stats import gengamma as _gengamma
-    except Exception as e:
-        raise RuntimeError("SciPy is required for W1 evaluation: scipy.stats.gengamma.") from e
-
-    # optional progress bar
-    try:
-        from tqdm import tqdm
-        _tqdm = tqdm
-    except Exception:
-        def _tqdm(x, **kwargs): return x
-
-    # ------------------------ Config for multi-start ------------------------
-    seed = int.from_bytes(os.urandom(4), "little") 
-    N_RUNS = 1
-    mechanism_lower = str(mechanism).lower()
+    seed = int.from_bytes(os.urandom(4), "little")
     out_dir = dirs["mechanism"]
     os.makedirs(out_dir, exist_ok=True)
 
@@ -2880,35 +2846,13 @@ def train_mlp_and_plot_gengamma_w1(
     if not os.path.exists(in_csv):
         raise FileNotFoundError(f"Missing input CSV: {in_csv}")
 
-    if pkl_name is None:
-        pkl_name = f"{mechanism_lower}_trainData.pkl"
-    pkl_path = pkl_name if os.path.isabs(pkl_name) else os.path.join(os.getcwd(), pkl_name)
-    if not os.path.exists(pkl_path):
-        raise FileNotFoundError(f"Missing PKL file: {pkl_path}")
-
     # ------------------------ Load data ------------------------
     df = pd.read_csv(in_csv)
-    
-    # ------------------------ Optional filter by precomputed W1 distance ------------------------
-    max_w1_train: float = 0.006
-    if "gengamma_w1_distance" not in df.columns:
-        raise ValueError(f"'gengamma_w1_distance' column is required to filter training rows, but not found in {in_csv}.")
-    
-    w1_col = pd.to_numeric(df["gengamma_w1_distance"], errors="coerce").to_numpy(dtype=float)
-    keep_w1 = np.isfinite(w1_col) & (w1_col <= max_w1_train)
-    
-    before = len(df)
-    df = df.loc[keep_w1].copy()
-    after = len(df)
-    print(f"[W1 filter] kept {after}/{before} rows with gengamma_w1_distance <= {max_w1_train}")
 
     base_cols = ["u0", "xb", "alpha", "mu_u", "sigma_u", "tau_u"]
     true_cols = ["gengamma_param_a", "gengamma_param_c", "gengamma_param_scale"]
 
-    if "sample_idx" not in df.columns:
-        raise ValueError(f"'sample_idx' column is required in {in_csv}.")
-
-    missing = [c for c in base_cols + true_cols + ["sample_idx"] if c not in df.columns]
+    missing = [c for c in base_cols + true_cols if c not in df.columns]
     if missing:
         raise ValueError(f"Missing required columns in {in_csv}: {missing}")
 
@@ -2920,16 +2864,15 @@ def train_mlp_and_plot_gengamma_w1(
     a_true = pd.to_numeric(df["gengamma_param_a"], errors="coerce").to_numpy(dtype=float)
     c_true = pd.to_numeric(df["gengamma_param_c"], errors="coerce").to_numpy(dtype=float)
     s_true = pd.to_numeric(df["gengamma_param_scale"], errors="coerce").to_numpy(dtype=float)
-    sample_idx = pd.to_numeric(df["sample_idx"], errors="coerce").to_numpy(dtype=float)
 
-    valid = np.all(np.isfinite(X), axis=1) & np.isfinite(a_true) & np.isfinite(c_true) & np.isfinite(s_true) & np.isfinite(sample_idx)
+    valid = np.all(np.isfinite(X), axis=1) & np.isfinite(a_true) & np.isfinite(c_true) & np.isfinite(s_true)
     valid &= (a_true > 0) & (c_true > 0) & (s_true > 0)
 
+    df_valid = df.loc[valid].reset_index(drop=True)
     X = X[valid]
     a_true = a_true[valid]
     c_true = c_true[valid]
     s_true = s_true[valid]
-    sample_idx = sample_idx[valid].astype(int)
 
     if X.shape[0] < 50:
         raise ValueError(f"Too few valid rows after filtering: n={X.shape[0]}")
@@ -2937,25 +2880,20 @@ def train_mlp_and_plot_gengamma_w1(
     # Targets in log-space to enforce positivity
     Y = np.stack([np.log(a_true), np.log(c_true), np.log(s_true)], axis=1)
 
-    # ------------------------ Train/Val split (fixed across runs) ------------------------
+    # ------------------------ Train/Val split ------------------------
     idx_all = np.arange(X.shape[0])
     idx_tr, idx_va = train_test_split(idx_all, test_size=val_frac, random_state=seed, shuffle=True)
 
-    # scalers (fit once on the fixed training split, reused across runs)
+    # Scalers fit on training split
     x_scaler = StandardScaler()
     y_scaler = StandardScaler()
     Xtr = x_scaler.fit_transform(X[idx_tr])
     Xva = x_scaler.transform(X[idx_va])
     Ytr = y_scaler.fit_transform(Y[idx_tr])
     Yva = y_scaler.transform(Y[idx_va])
-    
 
     # torch tensors
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    
-    y_mean_t  = torch.tensor(y_scaler.mean_,  dtype=torch.float32, device=device)   # shape (3,)
-    y_scale_t = torch.tensor(y_scaler.scale_, dtype=torch.float32, device=device)   # shape (3,)
-
 
     Xtr_t = torch.tensor(Xtr, dtype=torch.float32)
     Ytr_t = torch.tensor(Ytr, dtype=torch.float32)
@@ -2966,17 +2904,15 @@ def train_mlp_and_plot_gengamma_w1(
     class MLP3HeadDeep(nn.Module):
         def __init__(self, in_dim=12, hidden=(64, 64), head_hidden=32, dropout=0.0, out_dim=3):
             super().__init__()
-            # trunk
             layers = []
             d = in_dim
             for h in hidden:
-                #layers += [nn.Linear(d, h), nn.LeakyReLU()]
                 layers += [nn.Linear(d, h), nn.BatchNorm1d(h), nn.LeakyReLU()]
                 if dropout and dropout > 0:
                     layers.append(nn.Dropout(dropout))
                 d = h
             self.trunk = nn.Sequential(*layers)
-    
+
             def head():
                 return nn.Sequential(
                     nn.Linear(d, head_hidden),
@@ -2984,366 +2920,81 @@ def train_mlp_and_plot_gengamma_w1(
                     nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
                     nn.Linear(head_hidden, 1),
                 )
-    
+
             self.head_a = head()
             self.head_c = head()
             self.head_s = head()
-    
+
         def forward(self, x):
             z = self.trunk(x)
             return torch.cat([self.head_a(z), self.head_c(z), self.head_s(z)], dim=-1)
-    
-    
 
-    # ------------------------ Helpers for W1 ------------------------
-    if getattr(_gengamma, "shapes", "") != "a, c":
-        raise RuntimeError(f"Unexpected scipy.stats.gengamma.shapes={_gengamma.shapes} (expected 'a, c').")
+    # ------------------------ Training ------------------------
+    train_loader = DataLoader(
+        TensorDataset(Xtr_t, Ytr_t),
+        batch_size=batch_size, shuffle=True, drop_last=False,
+    )
+    val_loader = DataLoader(
+        TensorDataset(Xva_t, Yva_t),
+        batch_size=batch_size, shuffle=False, drop_last=False,
+    )
 
-    def _w1(x, y):
-        x = np.sort(np.asarray(x, float))
-        y = np.sort(np.asarray(y, float))
-        n = min(len(x), len(y))
-        if n == 0:
-            return np.nan
-        return float(np.mean(np.abs(x[:n] - y[:n])))
-
-    def _q(arr, p):
-        arr = np.asarray(arr, float)
-        return float(np.quantile(arr, p)) if arr.size else float("nan")
-
-    # ------------------------ Load PKL empirical samples ------------------------
-    with open(pkl_path, "rb") as f:
-        pkl_data = pickle.load(f)
-    FTPs_list = pkl_data.get("FTPs_list", None)
-    if FTPs_list is None:
-        raise ValueError(f"PKL {pkl_path} does not contain 'FTPs_list'.")
-
-    # eval index set
-    if str(eval_split).lower() == "all":
-        eval_idx = idx_all
-    else:
-        eval_idx = idx_va
-
-    a_true_eval = a_true[eval_idx]
-    c_true_eval = c_true[eval_idx]
-    s_true_eval = s_true[eval_idx]
-    si_eval = sample_idx[eval_idx]
-
-    # ------------------------ One run: train + eval W1 ------------------------
-    def _train_one(init_seed: int):
-        # reproducibility for init & training order
-        
-        loss_param = torch.nn.SmoothL1Loss(beta=0.5)
-        lambda_param = 0.0
-
-        
-        np.random.seed(init_seed)
-        torch.manual_seed(init_seed)
-        if torch.cuda.is_available():
-            torch.cuda.manual_seed_all(init_seed)
-
-        # DataLoader generator to make shuffling deterministic
-        g = torch.Generator()
-        g.manual_seed(init_seed)
-
-        train_loader = DataLoader(
-            TensorDataset(Xtr_t, Ytr_t),
-            batch_size=batch_size, shuffle=True, drop_last=False,
-            generator=g
-        )
-        val_loader = DataLoader(
-            TensorDataset(Xva_t, Yva_t),
-            batch_size=batch_size, shuffle=False, drop_last=False
-        )
-
-        model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, dropout=dropout, out_dim=3).to(device)
-        opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
-        steps_per_epoch = len(train_loader)
-
-        scheduler = torch.optim.lr_scheduler.OneCycleLR(
-            opt,
-            max_lr=lr,                 # lr becomes your PEAK LR
-            epochs=max_epochs,
-            steps_per_epoch=steps_per_epoch,
-            pct_start=0.05,             # 10% warmup, 90% anneal
-            anneal_strategy="cos",     # cosine decay after peak
-            div_factor=25.0,           # initial_lr = max_lr/div_factor
-            final_div_factor=1e4,      # final_lr = initial_lr/final_div_factor
-        )
-        #loss_fn = nn.MSELoss()
-        loss_fn = nn.SmoothL1Loss(beta=0.5)
-
-        best_val = float("inf")
-        best_state = None
-        best_epoch = -1
-        wait = 0
-        train_losses = []
-        val_losses = []
-
-        for epoch in range(1, max_epochs + 1):
-            model.train()
-            tr_sum = 0.0
-            tr_n = 0
-
-            for xb, yb in train_loader:
-                xb = xb.to(device)
-                yb = yb.to(device)
-                opt.zero_grad()
-                pred = model(xb)
-                
-                # pred_scaled is 'pred' output of model (standardized)
-                log_params_pred = pred * y_scale_t + y_mean_t          # (B,3) in original log space
-                a_pred = torch.exp(log_params_pred[:, 0])
-                c_pred = torch.exp(log_params_pred[:, 1])
-                s_pred = torch.exp(log_params_pred[:, 2])
-                
-                # Ground truth: yb is standardized targets; convert back too
-                log_params_true = yb * y_scale_t + y_mean_t
-                a_true = torch.exp(log_params_true[:, 0])
-                c_true = torch.exp(log_params_true[:, 1])
-                s_true = torch.exp(log_params_true[:, 2])
-                
-                # KL batch loss: KL(true || pred)
-                kl_vals = kl_gengamma_scipy_params(a_true, c_true, s_true, a_pred, c_pred, s_pred)
-                kl_loss = kl_vals.mean()
-                
-                # Param loss (your existing loss in standardized space, e.g. SmoothL1)
-                param_loss = loss_param(pred, yb)
-                
-                loss = lambda_param * param_loss + (1.0 - lambda_param) * kl_loss
-                
-                #loss = loss_fn(pred, yb)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                opt.step()
-                scheduler.step()
-                tr_sum += float(loss.item()) * xb.shape[0]
-                tr_n += xb.shape[0]
-
-            train_loss = tr_sum / max(1, tr_n)
-
-            model.eval()
-            va_sum = 0.0
-            va_n = 0
-            with torch.no_grad():
-                for xb, yb in val_loader:
-                    xb = xb.to(device)
-                    yb = yb.to(device)
-                    pred = model(xb)
-                    
-                    log_params_pred = pred * y_scale_t + y_mean_t          # (B,3) in original log space
-                    a_pred = torch.exp(log_params_pred[:, 0])
-                    c_pred = torch.exp(log_params_pred[:, 1])
-                    s_pred = torch.exp(log_params_pred[:, 2])
-                    
-                    # Ground truth: yb is standardized targets; convert back too
-                    log_params_true = yb * y_scale_t + y_mean_t
-                    a_true = torch.exp(log_params_true[:, 0])
-                    c_true = torch.exp(log_params_true[:, 1])
-                    s_true = torch.exp(log_params_true[:, 2])
-                    
-                    # KL batch loss: KL(true || pred)
-                    kl_vals = kl_gengamma_scipy_params(a_true, c_true, s_true, a_pred, c_pred, s_pred)
-                    kl_loss = kl_vals.mean()
-                    
-                    # Param loss (your existing loss in standardized space, e.g. SmoothL1)
-                    param_loss = loss_param(pred, yb)
-                    
-                    loss = lambda_param * param_loss + (1.0 - lambda_param) * kl_loss
-                    
-                    
-                    va_sum += float(loss.item()) * xb.shape[0]
-                    va_n += xb.shape[0]
-
-            val_loss = va_sum / max(1, va_n)
-
-            
-
-            lr_current = opt.param_groups[0]["lr"]
-            print(f"epoch = {epoch}, val_loss = {val_loss:.6g}, lr = {lr_current:.3e}")
-
-            train_losses.append(train_loss)
-            val_losses.append(val_loss)
-
-            if val_loss < best_val - 1e-6:
-                best_val = val_loss
-                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-                best_epoch = epoch
-                wait = 0
-            else:
-                wait += 1
-                if wait >= patience:
-                    break
-
-        if best_state is not None:
-            model.load_state_dict(best_state)
-
-        # ---- W1 evaluation (expensive, as requested) ----
-        model.eval()
-        with torch.no_grad():
-            X_eval_scaled = x_scaler.transform(X[eval_idx])
-            X_eval_t = torch.tensor(X_eval_scaled, dtype=torch.float32).to(device)
-            Yhat_scaled = model(X_eval_t).cpu().numpy()
-
-        Yhat = y_scaler.inverse_transform(Yhat_scaled)  # [log_a, log_c, log_scale]
-        a_hat = np.exp(Yhat[:, 0])
-        c_hat = np.exp(Yhat[:, 1])
-        s_hat = np.exp(Yhat[:, 2])
-
-        w1_true_pred = []
-        w1_emp_pred = []
-        w1_true_pred_rel = []
-        w1_emp_pred_rel = []
-        bad_rows = 0
-
-        # Per-row deterministic RNG (so runs are comparable even if some rows fail)
-        for j in range(len(eval_idx)):
-            try:
-                # fixed per-row seed for deterministic sampling
-                rng_row = np.random.default_rng(seed + 1000003 * j)
-
-                # A) true vs predicted gengamma (MC)
-                xA = _gengamma.rvs(
-                    a_true_eval[j], c_true_eval[j],
-                    scale=s_true_eval[j], loc=0.0,
-                    size=n_samples_mc, random_state=rng_row
-                )
-                xB = _gengamma.rvs(
-                    a_hat[j], c_hat[j],
-                    scale=s_hat[j], loc=0.0,
-                    size=n_samples_mc, random_state=rng_row
-                )
-                w1A = _w1(xA, xB)
-                medA = float(np.median(xA))
-                denomA = medA if medA > 0 else (float(np.mean(xA)) + 1e-12)
-                w1A_rel = w1A / denomA
-
-                # B) empirical vs predicted
-                si = int(si_eval[j])
-                if si < 0 or si >= len(FTPs_list):
-                    bad_rows += 1
-                    continue
-
-                emp = FTPs_list[si]
-                if hasattr(emp, "detach"): emp = emp.detach()
-                if hasattr(emp, "cpu"): emp = emp.cpu()
-                if hasattr(emp, "numpy"): emp = emp.numpy()
-                emp = np.asarray(emp, dtype=float).reshape(-1)
-                emp = emp[np.isfinite(emp) & (emp > 0)]
-                if emp.size == 0:
-                    bad_rows += 1
-                    continue
-
-                if emp.size >= empirical_n:
-                    emp_samp = rng_row.choice(emp, size=empirical_n, replace=False)
-                    m = empirical_n
-                else:
-                    emp_samp = rng_row.choice(emp, size=empirical_n, replace=True)
-                    m = empirical_n
-
-                xB2 = _gengamma.rvs(
-                    a_hat[j], c_hat[j],
-                    scale=s_hat[j], loc=0.0,
-                    size=m, random_state=rng_row
-                )
-                w1B = _w1(emp_samp, xB2)
-                medE = float(np.median(emp_samp))
-                denomE = medE if medE > 0 else (float(np.mean(emp_samp)) + 1e-12)
-                w1B_rel = w1B / denomE
-
-                w1_true_pred.append(w1A)
-                w1_true_pred_rel.append(w1A_rel)
-                w1_emp_pred.append(w1B)
-                w1_emp_pred_rel.append(w1B_rel)
-
-            except Exception:
-                bad_rows += 1
-                continue
-
-        w1A_arr = np.asarray(w1_true_pred, dtype=float)
-        w1B_arr = np.asarray(w1_emp_pred, dtype=float)
-        w1Ar_arr = np.asarray(w1_true_pred_rel, dtype=float)
-        w1Br_arr = np.asarray(w1_emp_pred_rel, dtype=float)
-
-        passA = (w1A_arr <= w1_abs_tol) | (w1Ar_arr <= w1_rel_tol)
-        passB = (w1B_arr <= w1_abs_tol) | (w1Br_arr <= w1_rel_tol)
-
-        metrics = {
-            "init_seed": int(init_seed),
-            "best_epoch": int(best_epoch),
-            "best_val_loss": float(best_val),
-            "epochs_ran": int(len(train_losses)),
-            "bad_rows": int(bad_rows),
-            "n_valid_w1_A": int(w1A_arr.size),
-            "n_valid_w1_B": int(w1B_arr.size),
-            "w1_A_mean": float(w1A_arr.mean()) if w1A_arr.size else float("nan"),
-            "w1_B_mean": float(w1B_arr.mean()) if w1B_arr.size else float("nan"),           
-            "w1_A_median": float(np.median(w1A_arr)) if w1A_arr.size else float("nan"),
-            "w1_B_median": float(np.median(w1B_arr)) if w1B_arr.size else float("nan"),
-            "w1_A_q95": _q(w1A_arr, 0.95),
-            "w1_B_q95": _q(w1B_arr, 0.95),
-            "pass_frac_A": float(np.mean(passA)) if w1A_arr.size else 0.0,
-            "pass_frac_B": float(np.mean(passB)) if w1B_arr.size else 0.0,
-        }
-
-        # Score for selection: tail of curve B (primary), then tail of curve A
-        # Lower is better. If arrays are empty, treat as +inf.
-        #score = (
-        #    metrics["w1_B_q95"] if np.isfinite(metrics["w1_B_q95"]) else float("inf"),
-        #    metrics["w1_A_q95"] if np.isfinite(metrics["w1_A_q95"]) else float("inf"),
-        #    metrics["w1_B_mean"] if np.isfinite(metrics["w1_B_mean"]) else float("inf"),
-        #    -metrics["pass_frac_B"]
-        #)
-        score = (
-            metrics["w1_B_median"] if np.isfinite(metrics["w1_B_median"]) else float("inf"),
-            metrics["w1_A_median"] if np.isfinite(metrics["w1_A_median"]) else float("inf"),
-            metrics["w1_B_mean"] if np.isfinite(metrics["w1_B_mean"]) else float("inf"),
-            -metrics["pass_frac_B"]
-        )
-        #score = metrics["best_val_loss"]
-
-        return {
-            "model_state": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
-            "train_losses": train_losses,
-            "val_losses": val_losses,
-            "w1A": w1A_arr,
-            "w1B": w1B_arr,
-            "w1Ar": w1Ar_arr,
-            "w1Br": w1Br_arr,
-            "metrics": metrics,
-            "score": score,
-        }
-
-    # ------------------------ Run many trainings and select best ------------------------
-    all_runs = []
-    best_run = None
-
-    for k in _tqdm(range(N_RUNS), desc=f"Training {N_RUNS} runs ({mechanism_lower})"):
-        init_seed = seed + k  # different init/training seed each run, fixed split seed
-        out = _train_one(init_seed)
-        all_runs.append(out)
-
-        if best_run is None or out["score"] < best_run["score"]:
-            best_run = out
-
-    if best_run is None:
-        raise RuntimeError("No successful training run completed.")
-
-    # ------------------------ Save best model + scalers ------------------------
-    best_state = best_run["model_state"]
-    best_metrics = best_run["metrics"]
-
-    # Recreate model object and load best state for saving
     model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, dropout=dropout, out_dim=3).to(device)
-    model.load_state_dict(best_state)
+    opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    loss_fn = nn.MSELoss()
 
+    best_val = float("inf")
+    best_state = None
+    best_epoch = -1
+    wait = 0
+
+    for epoch in range(1, max_epochs + 1):
+        model.train()
+        tr_sum = 0.0
+        tr_n = 0
+        for xb, yb in train_loader:
+            xb, yb = xb.to(device), yb.to(device)
+            opt.zero_grad()
+            loss = loss_fn(model(xb), yb)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            tr_sum += float(loss.item()) * xb.shape[0]
+            tr_n += xb.shape[0]
+
+        model.eval()
+        va_sum = 0.0
+        va_n = 0
+        with torch.no_grad():
+            for xb, yb in val_loader:
+                xb, yb = xb.to(device), yb.to(device)
+                va_sum += float(loss_fn(model(xb), yb).item()) * xb.shape[0]
+                va_n += xb.shape[0]
+
+        val_loss = va_sum / max(1, va_n)
+        print(f"epoch = {epoch}, val_loss = {val_loss:.6g}")
+
+        if val_loss < best_val - 1e-6:
+            best_val = val_loss
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best_epoch = epoch
+            wait = 0
+        else:
+            wait += 1
+            if wait >= patience:
+                break
+
+    if best_state is not None:
+        model.load_state_dict(best_state)
+
+    # ------------------------ Save model + scalers ------------------------
     model_path = os.path.join(out_dir, model_out_name)
-    torch.save({"state_dict": model.state_dict(),
-                "in_dim": int(X.shape[1]),
-                "hidden_sizes": tuple(hidden_sizes),
-                "dropout": float(dropout),
-                "best_init_seed": int(best_metrics["init_seed"]),
-                "split_seed": int(seed)}, model_path)
+    torch.save({
+        "state_dict": model.state_dict(),
+        "in_dim": int(X.shape[1]),
+        "hidden_sizes": tuple(hidden_sizes),
+        "dropout": float(dropout),
+    }, model_path)
 
     scaler_path = os.path.join(out_dir, scalers_out_name)
     np.savez(
@@ -3352,139 +3003,39 @@ def train_mlp_and_plot_gengamma_w1(
         y_mean=y_scaler.mean_, y_scale=y_scaler.scale_,
         feature_names=np.array(base_cols + [f"log_{c}" for c in base_cols], dtype=object),
         target_names=np.array(["log_a", "log_c", "log_scale"], dtype=object),
-        best_init_seed=np.array(int(best_metrics["init_seed"])),
-        split_seed=np.array(int(seed)),
     )
 
-    # ------------------------ Plot training curves (best run) ------------------------
-    fig = plt.figure(figsize=(7, 4))
-    plt.plot(best_run["train_losses"], label="train")
-    plt.plot(best_run["val_losses"], label="val")
-    plt.xlabel("Epoch")
-    plt.ylabel("MSE loss (standardized targets)")
-    plt.title(f"MLP training — {mechanism.upper()} (best init_seed={best_metrics['init_seed']}, best epoch={best_metrics['best_epoch']})")
-    plt.grid(alpha=0.3)
-    plt.legend()
-    plt.tight_layout()
-    loss_plot_path = os.path.join(out_dir, loss_plot_name)
-    plt.savefig(loss_plot_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    # ------------------------ Validation predictions CSV ------------------------
+    model.eval()
+    with torch.no_grad():
+        Yhat_scaled = model(Xva_t.to(device)).cpu().numpy()
+    Yhat = y_scaler.inverse_transform(Yhat_scaled)  # [log_a, log_c, log_scale]
+    a_pred = np.exp(Yhat[:, 0])
+    c_pred = np.exp(Yhat[:, 1])
+    s_pred = np.exp(Yhat[:, 2])
 
-    # ------------------------ Plot W1 two curves (best run) ------------------------
-    w1A = best_run["w1A"]
-    w1B = best_run["w1B"]
+    val_df = df_valid.iloc[idx_va][base_cols].copy().reset_index(drop=True)
+    val_df["a"] = a_true[idx_va]
+    val_df["c"] = c_true[idx_va]
+    val_df["scale"] = s_true[idx_va]
+    val_df["a_pred"] = a_pred
+    val_df["c_pred"] = c_pred
+    val_df["scale_pred"] = s_pred
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+    val_pred_path = os.path.join(out_dir, val_predictions_out_name)
+    val_df.to_csv(val_pred_path, index=False)
 
-    if w1A.size:
-        ax1.hist(w1A, bins="auto", density=True, alpha=0.45, color="tab:blue",
-                 edgecolor="black", linewidth=0.5, label="W1: true gengamma vs NN-predicted gengamma")
-    if w1B.size:
-        ax1.hist(w1B, bins="auto", density=True, alpha=0.45, color="tab:orange",
-                 edgecolor="black", linewidth=0.5, label=f"W1: empirical FPT (n={empirical_n}) vs NN-predicted gengamma")
+    print(f"✓ Saved model:            {model_path}")
+    print(f"✓ Saved scalers:          {scaler_path}")
+    print(f"✓ Saved val predictions:  {val_pred_path}")
 
-    ax1.set_xlabel("Wasserstein-1 distance (W1)")
-    ax1.set_ylabel("Density")
-    ax1.set_title(f"W1 distributions (overlay) — split={eval_split}")
-    ax1.grid(alpha=0.3)
-    ax1.legend(loc="best", fontsize=9)
-    ax1.set_xlim([0, 0.1])
-
-    if w1A.size:
-        xs = np.sort(w1A); ys = np.arange(1, xs.size + 1) / xs.size
-        ax2.plot(xs, ys, color="tab:blue", lw=2, label="ECDF: true vs NN-predicted")
-    if w1B.size:
-        xs = np.sort(w1B); ys = np.arange(1, xs.size + 1) / xs.size
-        ax2.plot(xs, ys, color="tab:orange", lw=2, label="ECDF: empirical vs NN-predicted")
-
-    ax2.set_xlabel("Wasserstein-1 distance (W1)")
-    ax2.set_ylabel("Cumulative probability")
-    ax2.set_title("W1 ECDFs (two curves)")
-    ax2.grid(alpha=0.3)
-    ax2.set_ylim([0, 1.02])
-    ax2.set_xlim([0, 0.1])
-    ax2.legend(loc="best", fontsize=9)
-
-    fig.suptitle(f"{mechanism.upper()} — MLP W1 evaluation (two curves) [best of {N_RUNS}]", fontweight="bold", y=1.03)
-    plt.tight_layout()
-
-    w1_plot_path = os.path.join(out_dir, w1_plot_name)
-    plt.savefig(w1_plot_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-
-    # ------------------------ Report (include all runs ranking) ------------------------
-    # Sort runs by the selection score
-    def _fmt(x):
-        return "nan" if (x is None or not np.isfinite(x)) else f"{x:.3e}"
-
-    runs_sorted = sorted(all_runs, key=lambda r: r["score"])
-    report_lines = []
-    report_lines.append(f"MLP W1 evaluation (two curves) — {mechanism.upper()} — BEST OF {N_RUNS}")
-    report_lines.append(f"CSV: {in_csv}")
-    report_lines.append(f"PKL: {pkl_path} (using FTPs_list[sample_idx])")
-    report_lines.append(f"Eval split: {eval_split}  (val_frac={val_frac})")
-    report_lines.append("")
-    #report_lines.append("Selection objective (lexicographic): minimize [q95(W1_B), q95(W1_A), mean(W1_B), -pass_frac_B]")
-    report_lines.append("Selection objective (lexicographic): minimize [median(W1_B), median(W1_A), mean(W1_B), -pass_frac_B]")
-    report_lines.append("")
-
-    report_lines.append("BEST RUN:")
-    report_lines.append(f"  init_seed={best_metrics['init_seed']}, best_epoch={best_metrics['best_epoch']}, best_val_loss={best_metrics['best_val_loss']:.4g}, epochs_ran={best_metrics['epochs_ran']}")
-    report_lines.append(f"  valid W1 A rows={best_metrics['n_valid_w1_A']}, valid W1 B rows={best_metrics['n_valid_w1_B']}, bad_rows={best_metrics['bad_rows']}")
-    report_lines.append(f"  W1_A: mean={_fmt(best_metrics['w1_A_mean'])}, q95={_fmt(best_metrics['w1_A_q95'])}, pass_frac={best_metrics['pass_frac_A']:.3f}")
-    report_lines.append(f"  W1_B: mean={_fmt(best_metrics['w1_B_mean'])}, q95={_fmt(best_metrics['w1_B_q95'])}, pass_frac={best_metrics['pass_frac_B']:.3f}")
-    report_lines.append("")
-    report_lines.append("ALL RUNS (sorted best→worst):")
-    report_lines.append("  rank | init_seed | val_loss | W1_B_q95 | W1_A_q95 | W1_B_mean | pass_frac_B | bad_rows")
-    for rnk, r in enumerate(runs_sorted, start=1):
-        m = r["metrics"]
-        report_lines.append(
-            f"  {rnk:>4d} | {m['init_seed']:>9d} | {m['best_val_loss']:.4g} | "
-            f"{_fmt(m['w1_B_q95']):>8s} | {_fmt(m['w1_A_q95']):>8s} | {_fmt(m['w1_B_mean']):>9s} | "
-            f"{m['pass_frac_B']:.3f} | {m['bad_rows']}"
-        )
-
-    report_lines.append("")
-    report_lines.append("Saved outputs (best run only):")
-    report_lines.append(f"  model:   {model_path}")
-    report_lines.append(f"  scalers: {scaler_path}")
-    report_lines.append(f"  loss:    {loss_plot_path}")
-    report_lines.append(f"  w1plot:  {w1_plot_path}")
-
-    report_path = os.path.join(out_dir, w1_report_name)
-    with open(report_path, "w") as f:
-        f.write("\n".join(report_lines) + "\n")
-
-    print(f"✓ BEST OF {N_RUNS} (init_seed={best_metrics['init_seed']})")
-    print(f"✓ Saved model:       {model_path}")
-    print(f"✓ Saved scalers:     {scaler_path}")
-    print(f"✓ Saved loss plot:   {loss_plot_path}")
-    print(f"✓ Saved W1 plot:     {w1_plot_path}")
-    print(f"✓ Saved W1 report:   {report_path}")
-
-    # Return (compatible keys + extras)
     return {
         "mechanism": mechanism,
         "model_path": model_path,
         "scalers_path": scaler_path,
-        "loss_plot_path": loss_plot_path,
-        "w1_plot_path": w1_plot_path,
-        "w1_report_path": report_path,
-        "best_epoch": int(best_metrics["best_epoch"]),
-        "best_val_loss": float(best_metrics["best_val_loss"]),
-        "n_eval_rows": int(len(eval_idx)),
-        "n_valid_w1_A": int(best_metrics["n_valid_w1_A"]),
-        "n_valid_w1_B": int(best_metrics["n_valid_w1_B"]),
-        "w1_A_mean": float(best_metrics["w1_A_mean"]) if np.isfinite(best_metrics["w1_A_mean"]) else np.nan,
-        "w1_B_mean": float(best_metrics["w1_B_mean"]) if np.isfinite(best_metrics["w1_B_mean"]) else np.nan,
-        "pass_frac_A": float(best_metrics["pass_frac_A"]),
-        "pass_frac_B": float(best_metrics["pass_frac_B"]),
-        # extras
-        "best_init_seed": int(best_metrics["init_seed"]),
-        "selection_objective": "minimize [q95(W1_B), q95(W1_A), mean(W1_B), -pass_frac_B]",
-        "w1_A_q95": float(best_metrics["w1_A_q95"]),
-        "w1_B_q95": float(best_metrics["w1_B_q95"]),
-        "n_runs": int(N_RUNS),
+        "val_predictions_path": val_pred_path,
+        "best_epoch": int(best_epoch),
+        "best_val_loss": float(best_val),
     }
 
 
@@ -3980,7 +3531,7 @@ Examples:
                 max_rows=None      # set e.g. 200 for quick test
             )
         
-        if args.forceRecomputeAll or args.forceMLPtrain or not(os.path.exists(os.path.join(dirs['mechanism'], 'mlp_gengamma_w1_two_curves_report.txt'))):
+        if args.forceRecomputeAll or args.forceMLPtrain or not(os.path.exists(os.path.join(dirs['mechanism'], 'mlp_gengamma_predictor.pt'))):
             train_mlp_and_plot_gengamma_w1(
                 mechanism, dirs,
                 val_frac=0.2,
@@ -3990,10 +3541,7 @@ Examples:
                 dropout=0.02,
                 batch_size=64,
                 max_epochs=900,
-                patience=2000,          # early stop patience (not scheduler)
-                eval_split="val",
-                n_samples_mc=20000,
-                empirical_n=300000,    # temporarily reduce to speed iterations
+                patience=2000,
             )
 
             
