@@ -299,7 +299,7 @@ class FPTDDataset(Dataset):
         self.maxT = np.max([self.maxT_sizer, self.maxT_adder])
         self.minT = 0.2
 
-        chunk_size = 64  # checkpoint every 64 samples
+        chunk_size = 1024#64  # checkpoint every 64 samples
 
         if not os.path.isfile(self.cache_filename):
             params_list, hist_list, FTPs_list = [], [], []
