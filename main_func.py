@@ -299,11 +299,25 @@ class FPTDDataset(Dataset):
         self.maxT = np.max([self.maxT_sizer, self.maxT_adder])
         self.minT = 0.2
 
+        chunk_size = 64  # checkpoint every 64 samples
+
         if not os.path.isfile(self.cache_filename):
             params_list, hist_list, FTPs_list = [], [], []
-            chunk_size = 64  # checkpoint every 64 samples
+            start_i = 0
+        else:
+            with open(self.cache_filename, "rb") as f:
+                existing = pickle.load(f)
+            params_list = existing["params_list"]
+            hist_list = existing["hist_list"]
+            FTPs_list = existing["FTPs_list"]
+            if len(params_list) < self.datasetSize:
+                print(f"{datasetType}: resuming — loaded {len(params_list)}/{self.datasetSize}, generating {self.datasetSize - len(params_list)} more...")
+                start_i = len(params_list)
+            else:
+                start_i = self.datasetSize
 
-            for i in range(self.datasetSize):
+        if start_i < self.datasetSize:
+            for i in range(start_i, self.datasetSize):
                 if i % 25 == 0:
                     print(f"{datasetType}: generating {i}/{self.datasetSize}")
 
@@ -316,8 +330,9 @@ class FPTDDataset(Dataset):
                 hist_list.append(torch.tensor(hist, dtype=torch.float))
                 FTPs_list.append(FTPs)
 
-                # checkpoint safely
-                if (i + 1) % chunk_size == 0 or (i + 1) == self.datasetSize:
+                # checkpoint safely (count new samples only)
+                new_count = i - start_i + 1
+                if new_count % chunk_size == 0 or new_count == (self.datasetSize - start_i):
                     tmp = self.cache_filename + ".tmp"
                     with open(tmp, "wb") as f:
                         pickle.dump({"params_list": params_list, "hist_list": hist_list, 'FTPs_list': FTPs_list}, f)
