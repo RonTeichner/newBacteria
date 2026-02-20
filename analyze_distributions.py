@@ -2731,6 +2731,64 @@ def validate_sparse_affine_gengamma_w1(
         "report_path": out_report,
     }
 
+import torch
+
+def kl_gengamma_scipy_params(
+    a1, c1, s1,     # "true" SciPy gengamma params: a, c, scale
+    a2, c2, s2,     # "pred" SciPy gengamma params: a, c, scale
+    eps=1e-12
+):
+    """
+    KL( GG1 || GG2 ) for SciPy's gengamma(a, c, scale=s), assuming c>0.
+    Returns tensor of shape broadcastable to inputs.
+
+    Uses mapping to Stacy generalized gamma:
+        p = c
+        d = a*c
+        scale = s
+    and closed form KL from Bauckhage (2014).  [1](https://www.mathway.com/Calculator/integral-calculator)[2](https://stm1.bookpi.org/index.php/amacs-v3/article/view/510)
+    """
+
+    # Ensure positivity (and avoid NaNs)
+    a1 = torch.clamp(a1, min=eps)
+    c1 = torch.clamp(c1, min=eps)
+    s1 = torch.clamp(s1, min=eps)
+    a2 = torch.clamp(a2, min=eps)
+    c2 = torch.clamp(c2, min=eps)
+    s2 = torch.clamp(s2, min=eps)
+
+    # Map SciPy -> Stacy
+    p1 = c1
+    d1 = a1 * c1
+    A1 = s1
+
+    p2 = c2
+    d2 = a2 * c2
+    A2 = s2
+
+    # Useful terms
+    # term0 = log( p1 * A2^d2 * Gamma(d2/p2) / (p2 * A1^d1 * Gamma(d1/p1)) )
+    # Use log-space:
+    term0 = (
+        torch.log(p1) - torch.log(p2)
+        + d2 * torch.log(A2) - d1 * torch.log(A1)
+        + torch.special.gammaln(d2 / p2) - torch.special.gammaln(d1 / p1)
+    )
+
+    # term1 = (d1 - d2) * ( log(A1) + (1/p1) * psi(d1/p1) )
+    term1 = (d1 - d2) * (torch.log(A1) + (1.0 / p1) * torch.digamma(d1 / p1))
+
+    # term2 = Gamma((d1+p2)/p1) / Gamma(d1/p1) * (A1/A2)^p2
+    # Do ratio in log-space for stability:
+    log_ratio = torch.special.gammaln((d1 + p2) / p1) - torch.special.gammaln(d1 / p1)
+    term2 = torch.exp(log_ratio + p2 * (torch.log(A1) - torch.log(A2)))
+
+    # term3 = - d1/p1
+    term3 = -(d1 / p1)
+
+    return term0 + term1 + term2 + term3
+
+
 def train_mlp_and_plot_gengamma_w1(
     mechanism: str,
     dirs: dict,
@@ -2739,7 +2797,7 @@ def train_mlp_and_plot_gengamma_w1(
     pkl_name: str = None,                      # default: f"{mechanism}_trainData.pkl"
     # --- Training setup
     val_frac: float = 0.2,
-    seed: int = 0,
+    #seed: int = 0,
     batch_size: int = 128,
     max_epochs: int = 500,
     patience: int = 30,
@@ -2812,7 +2870,8 @@ def train_mlp_and_plot_gengamma_w1(
         def _tqdm(x, **kwargs): return x
 
     # ------------------------ Config for multi-start ------------------------
-    N_RUNS = 20
+    seed = int.from_bytes(os.urandom(4), "little") 
+    N_RUNS = 1
     mechanism_lower = str(mechanism).lower()
     out_dir = dirs["mechanism"]
     os.makedirs(out_dir, exist_ok=True)
@@ -2829,6 +2888,19 @@ def train_mlp_and_plot_gengamma_w1(
 
     # ------------------------ Load data ------------------------
     df = pd.read_csv(in_csv)
+    
+    # ------------------------ Optional filter by precomputed W1 distance ------------------------
+    max_w1_train: float = 0.006
+    if "gengamma_w1_distance" not in df.columns:
+        raise ValueError(f"'gengamma_w1_distance' column is required to filter training rows, but not found in {in_csv}.")
+    
+    w1_col = pd.to_numeric(df["gengamma_w1_distance"], errors="coerce").to_numpy(dtype=float)
+    keep_w1 = np.isfinite(w1_col) & (w1_col <= max_w1_train)
+    
+    before = len(df)
+    df = df.loc[keep_w1].copy()
+    after = len(df)
+    print(f"[W1 filter] kept {after}/{before} rows with gengamma_w1_distance <= {max_w1_train}")
 
     base_cols = ["u0", "xb", "alpha", "mu_u", "sigma_u", "tau_u"]
     true_cols = ["gengamma_param_a", "gengamma_param_c", "gengamma_param_scale"]
@@ -2876,31 +2948,52 @@ def train_mlp_and_plot_gengamma_w1(
     Xva = x_scaler.transform(X[idx_va])
     Ytr = y_scaler.fit_transform(Y[idx_tr])
     Yva = y_scaler.transform(Y[idx_va])
+    
 
     # torch tensors
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    
+    y_mean_t  = torch.tensor(y_scaler.mean_,  dtype=torch.float32, device=device)   # shape (3,)
+    y_scale_t = torch.tensor(y_scaler.scale_, dtype=torch.float32, device=device)   # shape (3,)
+
+
     Xtr_t = torch.tensor(Xtr, dtype=torch.float32)
     Ytr_t = torch.tensor(Ytr, dtype=torch.float32)
     Xva_t = torch.tensor(Xva, dtype=torch.float32)
     Yva_t = torch.tensor(Yva, dtype=torch.float32)
 
     # ------------------------ Model ------------------------
-    class MLP(nn.Module):
-        def __init__(self, in_dim=12, hidden=(64, 64), dropout=0.0, out_dim=3):
+    class MLP3HeadDeep(nn.Module):
+        def __init__(self, in_dim=12, hidden=(64, 64), head_hidden=32, dropout=0.0, out_dim=3):
             super().__init__()
+            # trunk
             layers = []
             d = in_dim
             for h in hidden:
-                layers.append(nn.Linear(d, h))
-                layers.append(nn.ReLU())
+                #layers += [nn.Linear(d, h), nn.LeakyReLU()]
+                layers += [nn.Linear(d, h), nn.BatchNorm1d(h), nn.LeakyReLU()]
                 if dropout and dropout > 0:
                     layers.append(nn.Dropout(dropout))
                 d = h
-            layers.append(nn.Linear(d, out_dim))
-            self.net = nn.Sequential(*layers)
-
+            self.trunk = nn.Sequential(*layers)
+    
+            def head():
+                return nn.Sequential(
+                    nn.Linear(d, head_hidden),
+                    nn.LeakyReLU(),
+                    nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
+                    nn.Linear(head_hidden, 1),
+                )
+    
+            self.head_a = head()
+            self.head_c = head()
+            self.head_s = head()
+    
         def forward(self, x):
-            return self.net(x)
+            z = self.trunk(x)
+            return torch.cat([self.head_a(z), self.head_c(z), self.head_s(z)], dim=-1)
+    
+    
 
     # ------------------------ Helpers for W1 ------------------------
     if getattr(_gengamma, "shapes", "") != "a, c":
@@ -2939,6 +3032,11 @@ def train_mlp_and_plot_gengamma_w1(
     # ------------------------ One run: train + eval W1 ------------------------
     def _train_one(init_seed: int):
         # reproducibility for init & training order
+        
+        loss_param = torch.nn.SmoothL1Loss(beta=0.5)
+        lambda_param = 0.0
+
+        
         np.random.seed(init_seed)
         torch.manual_seed(init_seed)
         if torch.cuda.is_available():
@@ -2958,9 +3056,22 @@ def train_mlp_and_plot_gengamma_w1(
             batch_size=batch_size, shuffle=False, drop_last=False
         )
 
-        model = MLP(in_dim=X.shape[1], hidden=hidden_sizes, dropout=dropout, out_dim=3).to(device)
+        model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, dropout=dropout, out_dim=3).to(device)
         opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
-        loss_fn = nn.MSELoss()
+        steps_per_epoch = len(train_loader)
+
+        scheduler = torch.optim.lr_scheduler.OneCycleLR(
+            opt,
+            max_lr=lr,                 # lr becomes your PEAK LR
+            epochs=max_epochs,
+            steps_per_epoch=steps_per_epoch,
+            pct_start=0.05,             # 10% warmup, 90% anneal
+            anneal_strategy="cos",     # cosine decay after peak
+            div_factor=25.0,           # initial_lr = max_lr/div_factor
+            final_div_factor=1e4,      # final_lr = initial_lr/final_div_factor
+        )
+        #loss_fn = nn.MSELoss()
+        loss_fn = nn.SmoothL1Loss(beta=0.5)
 
         best_val = float("inf")
         best_state = None
@@ -2979,9 +3090,33 @@ def train_mlp_and_plot_gengamma_w1(
                 yb = yb.to(device)
                 opt.zero_grad()
                 pred = model(xb)
-                loss = loss_fn(pred, yb)
+                
+                # pred_scaled is 'pred' output of model (standardized)
+                log_params_pred = pred * y_scale_t + y_mean_t          # (B,3) in original log space
+                a_pred = torch.exp(log_params_pred[:, 0])
+                c_pred = torch.exp(log_params_pred[:, 1])
+                s_pred = torch.exp(log_params_pred[:, 2])
+                
+                # Ground truth: yb is standardized targets; convert back too
+                log_params_true = yb * y_scale_t + y_mean_t
+                a_true = torch.exp(log_params_true[:, 0])
+                c_true = torch.exp(log_params_true[:, 1])
+                s_true = torch.exp(log_params_true[:, 2])
+                
+                # KL batch loss: KL(true || pred)
+                kl_vals = kl_gengamma_scipy_params(a_true, c_true, s_true, a_pred, c_pred, s_pred)
+                kl_loss = kl_vals.mean()
+                
+                # Param loss (your existing loss in standardized space, e.g. SmoothL1)
+                param_loss = loss_param(pred, yb)
+                
+                loss = lambda_param * param_loss + (1.0 - lambda_param) * kl_loss
+                
+                #loss = loss_fn(pred, yb)
                 loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt.step()
+                scheduler.step()
                 tr_sum += float(loss.item()) * xb.shape[0]
                 tr_n += xb.shape[0]
 
@@ -2995,11 +3130,37 @@ def train_mlp_and_plot_gengamma_w1(
                     xb = xb.to(device)
                     yb = yb.to(device)
                     pred = model(xb)
-                    loss = loss_fn(pred, yb)
+                    
+                    log_params_pred = pred * y_scale_t + y_mean_t          # (B,3) in original log space
+                    a_pred = torch.exp(log_params_pred[:, 0])
+                    c_pred = torch.exp(log_params_pred[:, 1])
+                    s_pred = torch.exp(log_params_pred[:, 2])
+                    
+                    # Ground truth: yb is standardized targets; convert back too
+                    log_params_true = yb * y_scale_t + y_mean_t
+                    a_true = torch.exp(log_params_true[:, 0])
+                    c_true = torch.exp(log_params_true[:, 1])
+                    s_true = torch.exp(log_params_true[:, 2])
+                    
+                    # KL batch loss: KL(true || pred)
+                    kl_vals = kl_gengamma_scipy_params(a_true, c_true, s_true, a_pred, c_pred, s_pred)
+                    kl_loss = kl_vals.mean()
+                    
+                    # Param loss (your existing loss in standardized space, e.g. SmoothL1)
+                    param_loss = loss_param(pred, yb)
+                    
+                    loss = lambda_param * param_loss + (1.0 - lambda_param) * kl_loss
+                    
+                    
                     va_sum += float(loss.item()) * xb.shape[0]
                     va_n += xb.shape[0]
 
             val_loss = va_sum / max(1, va_n)
+
+            
+
+            lr_current = opt.param_groups[0]["lr"]
+            print(f"epoch = {epoch}, val_loss = {val_loss:.6g}, lr = {lr_current:.3e}")
 
             train_losses.append(train_loss)
             val_losses.append(val_loss)
@@ -3139,6 +3300,7 @@ def train_mlp_and_plot_gengamma_w1(
             metrics["w1_B_mean"] if np.isfinite(metrics["w1_B_mean"]) else float("inf"),
             -metrics["pass_frac_B"]
         )
+        #score = metrics["best_val_loss"]
 
         return {
             "model_state": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
@@ -3172,7 +3334,7 @@ def train_mlp_and_plot_gengamma_w1(
     best_metrics = best_run["metrics"]
 
     # Recreate model object and load best state for saving
-    model = MLP(in_dim=X.shape[1], hidden=hidden_sizes, dropout=dropout, out_dim=3).to(device)
+    model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, dropout=dropout, out_dim=3).to(device)
     model.load_state_dict(best_state)
 
     model_path = os.path.join(out_dir, model_out_name)
@@ -3226,6 +3388,7 @@ def train_mlp_and_plot_gengamma_w1(
     ax1.set_title(f"W1 distributions (overlay) — split={eval_split}")
     ax1.grid(alpha=0.3)
     ax1.legend(loc="best", fontsize=9)
+    ax1.set_xlim([0, 0.1])
 
     if w1A.size:
         xs = np.sort(w1A); ys = np.arange(1, xs.size + 1) / xs.size
@@ -3239,6 +3402,7 @@ def train_mlp_and_plot_gengamma_w1(
     ax2.set_title("W1 ECDFs (two curves)")
     ax2.grid(alpha=0.3)
     ax2.set_ylim([0, 1.02])
+    ax2.set_xlim([0, 0.1])
     ax2.legend(loc="best", fontsize=9)
 
     fig.suptitle(f"{mechanism.upper()} — MLP W1 evaluation (two curves) [best of {N_RUNS}]", fontweight="bold", y=1.03)
@@ -3323,591 +3487,6 @@ def train_mlp_and_plot_gengamma_w1(
         "n_runs": int(N_RUNS),
     }
 
-def train_mlp_and_plot_gengamma_w1_singleRun(
-    mechanism: str,
-    dirs: dict,
-    *,
-    in_name: str = "gengamma_with_logparams.csv",
-    pkl_name: str = None,                      # default: f"{mechanism}_trainData.pkl"
-    # --- Training setup
-    val_frac: float = 0.2,
-    seed: int = 0,
-    batch_size: int = 128,
-    max_epochs: int = 500,
-    patience: int = 30,
-    lr: float = 1e-3,
-    weight_decay: float = 1e-5,
-    hidden_sizes: tuple = (64, 64),
-    dropout: float = 0.0,
-    # --- W1 evaluation setup (on validation split by default)
-    eval_split: str = "val",                   # "val" or "all"
-    n_samples_mc: int = 20000,                 # MC size for gengamma-vs-gengamma W1 (curve A)
-    empirical_n: int = 100000,                 # empirical sample size from PKL for W1 (curve B)
-    w1_abs_tol: float = 5e-4,
-    w1_rel_tol: float = 5e-4,
-    # --- Numerical safety
-    eps: float = 1e-12,
-    # --- Outputs
-    model_out_name: str = "mlp_gengamma_predictor.pt",
-    scalers_out_name: str = "mlp_gengamma_scalers.npz",
-    loss_plot_name: str = "mlp_training_curves.png",
-    w1_plot_name: str = "mlp_gengamma_w1_two_curves.png",
-    w1_report_name: str = "mlp_gengamma_w1_two_curves_report.txt",
-) -> dict:
-    """
-    Train a small MLP (PyTorch) to predict generalized-gamma interpretable parameters and
-    save a W1 two-curve figure similar to sparse_affine_gengamma_w1_two_curves.png.
-
-    Targets:
-      y1 = gengamma_mu_log
-      y2 = log(gengamma_sigma2_log)   (so sigma2_log_hat = exp(y2_hat) > 0)
-      y3 = log(gengamma_p)            (so p_hat = exp(y3_hat) > 0)
-
-    Inputs:
-      X = [u0, xb, alpha, mu_u, sigma_u, tau_u, log_u0, log_xb, log_alpha, log_mu_u, log_sigma_u, log_tau_u]
-
-    W1 curves on chosen split:
-      (A) W1 between true gengamma (from CSV true params) and predicted gengamma (from NN).
-      (B) W1 between empirical FPT samples from PKL FTPs_list[sample_idx] and predicted gengamma (from NN).
-
-    Returns dict with saved paths and summary stats.
-    """
-    import os
-    import pickle
-    import numpy as np
-    import pandas as pd
-    import matplotlib.pyplot as plt
-
-    # sklearn for scalers/split
-    try:
-        from sklearn.model_selection import train_test_split
-        from sklearn.preprocessing import StandardScaler
-    except Exception as e:
-        raise RuntimeError("scikit-learn is required for this function (StandardScaler, train_test_split).") from e
-
-    # torch for MLP
-    try:
-        import torch
-        import torch.nn as nn
-        from torch.utils.data import TensorDataset, DataLoader
-    except Exception as e:
-        raise RuntimeError("PyTorch is required for this function (torch).") from e
-
-    # SciPy for gengamma + special functions
-    try:
-        from scipy.stats import gengamma as _gengamma
-        from scipy.special import digamma as _digamma, polygamma as _polygamma
-    except Exception as e:
-        raise RuntimeError("SciPy is required for W1 evaluation: scipy.stats.gengamma and scipy.special.") from e
-
-    # optional progress bar
-    try:
-        from tqdm import tqdm
-        _tqdm = tqdm
-    except Exception:
-        def _tqdm(x, **kwargs): return x
-
-    mechanism_lower = str(mechanism).lower()
-    out_dir = dirs["mechanism"]
-    os.makedirs(out_dir, exist_ok=True)
-
-    in_csv = os.path.join(out_dir, in_name)
-    if not os.path.exists(in_csv):
-        raise FileNotFoundError(f"Missing input CSV: {in_csv}")
-
-    if pkl_name is None:
-        pkl_name = f"{mechanism_lower}_trainData.pkl"
-    pkl_path = pkl_name if os.path.isabs(pkl_name) else os.path.join(os.getcwd(), pkl_name)
-    if not os.path.exists(pkl_path):
-        raise FileNotFoundError(f"Missing PKL file: {pkl_path}")
-
-    # ------------------------ Load data ------------------------
-    df = pd.read_csv(in_csv)
-
-    base_cols = ["u0", "xb", "alpha", "mu_u", "sigma_u", "tau_u"]
-    #true_cols = ["gengamma_mu_log", "gengamma_sigma2_log", "gengamma_p"]
-    
-    true_cols = ["gengamma_param_a", "gengamma_param_c", "gengamma_param_scale"]
-
-
-    if "sample_idx" not in df.columns:
-        raise ValueError(f"'sample_idx' column is required in {in_csv}.")
-
-    missing = [c for c in base_cols + true_cols if c not in df.columns]
-    if missing:
-        raise ValueError(f"Missing required columns in {in_csv}: {missing}")
-
-    # raw + log features
-    Xraw = df[base_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
-    Xlog = np.log(np.maximum(Xraw, eps))
-    X = np.concatenate([Xraw, Xlog], axis=1)  # (N, 12)
-
-    # targets: mu_log, log(sigma2_log), log(p)
-    mu_log = pd.to_numeric(df["gengamma_mu_log"], errors="coerce").to_numpy(dtype=float)
-    sig2 = pd.to_numeric(df["gengamma_sigma2_log"], errors="coerce").to_numpy(dtype=float)
-    pval = pd.to_numeric(df["gengamma_p"], errors="coerce").to_numpy(dtype=float)
-    sample_idx = pd.to_numeric(df["sample_idx"], errors="coerce").to_numpy(dtype=float)
-
-    # validity mask
-    valid = np.all(np.isfinite(X), axis=1) & np.isfinite(mu_log) & np.isfinite(sig2) & np.isfinite(pval) & np.isfinite(sample_idx)
-    valid &= (sig2 > 0) & (pval > 0)
-
-    X = X[valid]
-    mu_log = mu_log[valid]
-    sig2 = sig2[valid]
-    pval = pval[valid]
-    sample_idx = sample_idx[valid].astype(int)
-
-    if X.shape[0] < 50:
-        raise ValueError(f"Too few valid rows after filtering: n={X.shape[0]}")
-
-    # build Y in transformed space
-    #y1 = mu_log
-    #y2 = np.log(np.maximum(sig2, eps))
-    #y3 = np.log(np.maximum(pval, eps))
-    #Y = np.stack([y1, y2, y3], axis=1)  # (N, 3)
-    a_true = pd.to_numeric(df["gengamma_param_a"], errors="coerce").to_numpy(dtype=float)
-    c_true = pd.to_numeric(df["gengamma_param_c"], errors="coerce").to_numpy(dtype=float)
-    s_true = pd.to_numeric(df["gengamma_param_scale"], errors="coerce").to_numpy(dtype=float)
-    
-    valid = np.all(np.isfinite(X), axis=1) & np.isfinite(a_true) & np.isfinite(c_true) & np.isfinite(s_true) & np.isfinite(sample_idx)
-    valid &= (a_true > 0) & (c_true > 0) & (s_true > 0)
-    
-    X = X[valid]
-    a_true = a_true[valid]
-    c_true = c_true[valid]
-    s_true = s_true[valid]
-    sample_idx = sample_idx[valid].astype(int)
-    
-    # Targets in log-space to enforce positivity
-    y1 = np.log(a_true)
-    y2 = np.log(c_true)
-    y3 = np.log(s_true)
-    
-    Y = np.stack([y1, y2, y3], axis=1)
-
-    # ------------------------ Train/Val split ------------------------
-    idx_all = np.arange(X.shape[0])
-    idx_tr, idx_va = train_test_split(idx_all, test_size=val_frac, random_state=seed, shuffle=True)
-
-    # scalers
-    x_scaler = StandardScaler()
-    y_scaler = StandardScaler()
-    Xtr = x_scaler.fit_transform(X[idx_tr])
-    Xva = x_scaler.transform(X[idx_va])
-    Ytr = y_scaler.fit_transform(Y[idx_tr])
-    Yva = y_scaler.transform(Y[idx_va])
-
-    # torch tensors
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    Xtr_t = torch.tensor(Xtr, dtype=torch.float32)
-    Ytr_t = torch.tensor(Ytr, dtype=torch.float32)
-    Xva_t = torch.tensor(Xva, dtype=torch.float32)
-    Yva_t = torch.tensor(Yva, dtype=torch.float32)
-
-    train_loader = DataLoader(TensorDataset(Xtr_t, Ytr_t), batch_size=batch_size, shuffle=True, drop_last=False)
-    val_loader = DataLoader(TensorDataset(Xva_t, Yva_t), batch_size=batch_size, shuffle=False, drop_last=False)
-
-    # ------------------------ Model ------------------------
-    class MLP(nn.Module):
-        def __init__(self, in_dim=12, hidden=(64, 64), dropout=0.0, out_dim=3):
-            super().__init__()
-            layers = []
-            d = in_dim
-            for h in hidden:
-                layers.append(nn.Linear(d, h))
-                layers.append(nn.ReLU())
-                if dropout and dropout > 0:
-                    layers.append(nn.Dropout(dropout))
-                d = h
-            layers.append(nn.Linear(d, out_dim))
-            self.net = nn.Sequential(*layers)
-
-        def forward(self, x):
-            return self.net(x)
-
-    model = MLP(in_dim=X.shape[1], hidden=hidden_sizes, dropout=dropout, out_dim=3).to(device)
-    opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
-    loss_fn = nn.MSELoss()
-
-    # ------------------------ Training loop with early stopping ------------------------
-    best_val = float("inf")
-    best_state = None
-    best_epoch = -1
-    wait = 0
-
-    train_losses = []
-    val_losses = []
-
-    for epoch in range(1, max_epochs + 1):
-        model.train()
-        tr_sum = 0.0
-        tr_n = 0
-
-        for xb, yb in train_loader:
-            xb = xb.to(device)
-            yb = yb.to(device)
-            opt.zero_grad()
-            pred = model(xb)
-            loss = loss_fn(pred, yb)
-            loss.backward()
-            opt.step()
-            tr_sum += float(loss.item()) * xb.shape[0]
-            tr_n += xb.shape[0]
-
-        train_loss = tr_sum / max(1, tr_n)
-
-        model.eval()
-        va_sum = 0.0
-        va_n = 0
-        with torch.no_grad():
-            for xb, yb in val_loader:
-                xb = xb.to(device)
-                yb = yb.to(device)
-                pred = model(xb)
-                loss = loss_fn(pred, yb)
-                va_sum += float(loss.item()) * xb.shape[0]
-                va_n += xb.shape[0]
-
-        val_loss = va_sum / max(1, va_n)
-
-        train_losses.append(train_loss)
-        val_losses.append(val_loss)
-
-        # early stopping
-        if val_loss < best_val - 1e-6:
-            best_val = val_loss
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            best_epoch = epoch
-            wait = 0
-        else:
-            wait += 1
-            if wait >= patience:
-                break
-
-    # restore best
-    if best_state is not None:
-        model.load_state_dict(best_state)
-
-    # save model
-    model_path = os.path.join(out_dir, model_out_name)
-    torch.save({"state_dict": model.state_dict(),
-                "in_dim": int(X.shape[1]),
-                "hidden_sizes": tuple(hidden_sizes),
-                "dropout": float(dropout)}, model_path)
-
-    # save scalers (mean/scale)
-    scaler_path = os.path.join(out_dir, scalers_out_name)
-    np.savez(
-        scaler_path,
-        x_mean=x_scaler.mean_, x_scale=x_scaler.scale_,
-        y_mean=y_scaler.mean_, y_scale=y_scaler.scale_,
-        feature_names=np.array(base_cols + [f"log_{c}" for c in base_cols], dtype=object),
-        #target_names=np.array(["mu_log", "log_sigma2_log", "log_p"], dtype=object),
-        target_names=np.array(["log_a", "log_c", "log_scale"], dtype=object),
-    )
-
-    # plot training curves
-    fig = plt.figure(figsize=(7, 4))
-    plt.plot(train_losses, label="train")
-    plt.plot(val_losses, label="val")
-    plt.xlabel("Epoch")
-    plt.ylabel("MSE loss (standardized targets)")
-    plt.title(f"MLP training — {mechanism.upper()} (best epoch={best_epoch}, best val={best_val:.4g})")
-    plt.grid(alpha=0.3)
-    plt.legend()
-    plt.tight_layout()
-    loss_plot_path = os.path.join(out_dir, loss_plot_name)
-    plt.savefig(loss_plot_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-
-    # ------------------------ Helpers for W1 ------------------------
-    # SciPy gengamma sanity
-    if getattr(_gengamma, "shapes", "") != "a, c":
-        raise RuntimeError(f"Unexpected scipy.stats.gengamma.shapes={_gengamma.shapes} (expected 'a, c').")
-
-    def _psi(a): return _digamma(a)
-    def _psi1(a): return _polygamma(1, a)
-
-    def _w1(x, y):
-        x = np.sort(np.asarray(x, float))
-        y = np.sort(np.asarray(y, float))
-        n = min(len(x), len(y))
-        if n == 0:
-            return np.nan
-        return float(np.mean(np.abs(x[:n] - y[:n])))
-
-    def _solve_for_a(target, a_lo=1e-10, a_hi=1e8, tol=1e-12, max_iter=120):
-        target = float(target)
-        if not (np.isfinite(target) and target > 0):
-            raise ValueError(f"Target for trigamma inversion must be positive; got {target}")
-        f_lo = float(_psi1(a_lo) - target)
-        f_hi = float(_psi1(a_hi) - target)
-        guard = 0
-        while f_lo * f_hi > 0 and guard < 60:
-            a_hi *= 2.0
-            f_hi = float(_psi1(a_hi) - target)
-            guard += 1
-        lo, hi = a_lo, a_hi
-        flo = f_lo
-        for _ in range(max_iter):
-            mid = 0.5 * (lo + hi)
-            fm = float(_psi1(mid) - target)
-            if abs(fm) < tol:
-                return float(mid)
-            if flo * fm > 0:
-                lo, flo = mid, fm
-            else:
-                hi = mid
-        return float(0.5 * (lo + hi))
-
-    def _msc_to_acs(mu_log, sigma2_log, p):
-        mu_log = float(mu_log)
-        sigma2_log = float(sigma2_log)
-        p = float(p)
-        if not (np.isfinite(mu_log) and np.isfinite(sigma2_log) and sigma2_log > 0 and np.isfinite(p) and p > 0):
-            raise ValueError("Invalid (mu_log, sigma2_log, p). Need sigma2_log>0 and p>0.")
-        c = 1.0 / (p * p)
-        a = _solve_for_a(sigma2_log * (c * c))
-        scale = float(np.exp(mu_log - _psi(a) / c))
-        if not (np.isfinite(scale) and scale > 0):
-            raise ValueError("Computed scale invalid.")
-        return float(a), float(c), float(scale)
-
-    # ------------------------ Load PKL empirical samples ------------------------
-    with open(pkl_path, "rb") as f:
-        pkl_data = pickle.load(f)
-    FTPs_list = pkl_data.get("FTPs_list", None)
-    if FTPs_list is None:
-        raise ValueError(f"PKL {pkl_path} does not contain 'FTPs_list'.")  # structure documented in your code [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/sparse_affine_lasso_exclusive_equations.txt)
-
-    # which rows to evaluate W1 on
-    if str(eval_split).lower() == "all":
-        eval_idx = idx_all
-    else:
-        eval_idx = idx_va  # default: validation set
-
-    # compute NN predictions on eval set
-    model.eval()
-    with torch.no_grad():
-        X_eval_scaled = x_scaler.transform(X[eval_idx])
-        X_eval_t = torch.tensor(X_eval_scaled, dtype=torch.float32).to(device)
-        Yhat_scaled = model(X_eval_t).cpu().numpy()
-
-    # inverse scale to get [mu_log, log_sigma2_log, log_p]
-    Yhat = y_scaler.inverse_transform(Yhat_scaled)
-    #mu_hat = Yhat[:, 0]
-    #sig2_hat = np.exp(Yhat[:, 1])  # sigma2_log_hat > 0
-    #p_hat = np.exp(Yhat[:, 2])     # p_hat > 0
-    
-    log_a_hat = Yhat[:, 0]
-    log_c_hat = Yhat[:, 1]
-    log_s_hat = Yhat[:, 2]
-    
-    a_hat = np.exp(log_a_hat)
-    c_hat = np.exp(log_c_hat)
-    s_hat = np.exp(log_s_hat)
-
-    # true params on eval set
-    #mu_true = mu_log[eval_idx]
-    #sig2_true = sig2[eval_idx]
-    #p_true = pval[eval_idx]
-    
-    a_true_eval = a_true[eval_idx]
-    c_true_eval = c_true[eval_idx]
-    s_true_eval = s_true[eval_idx]
-
-    si_eval = sample_idx[eval_idx]
-
-    # RNG
-    rng = np.random.default_rng(seed)
-
-    w1_true_pred = []
-    w1_emp_pred = []
-    w1_true_pred_rel = []
-    w1_emp_pred_rel = []
-    bad_rows = 0
-
-    for j in _tqdm(range(len(eval_idx)), desc=f"W1 eval ({mechanism_lower}/{eval_split})"):
-        try:
-            # predicted must be valid
-            #if not (np.isfinite(sig2_hat[j]) and sig2_hat[j] > 0 and np.isfinite(p_hat[j]) and p_hat[j] > 0):
-            #    bad_rows += 1
-            #    continue
-
-            # A) true gengamma vs predicted gengamma (MC)
-            #aA, cA, scA = _msc_to_acs(mu_true[j], sig2_true[j], p_true[j])
-            #aB, cB, scB = _msc_to_acs(mu_hat[j], sig2_hat[j], p_hat[j])
-
-            #xA = _gengamma.rvs(aA, cA, scale=scA, loc=0.0, size=n_samples_mc, random_state=rng)
-            #xB = _gengamma.rvs(aB, cB, scale=scB, loc=0.0, size=n_samples_mc, random_state=rng)
-
-            #w1A = _w1(xA, xB)
-            
-            xA = _gengamma.rvs(a_true_eval[j], c_true_eval[j], scale=s_true_eval[j], loc=0.0, size=n_samples_mc, random_state=rng)
-            xB = _gengamma.rvs(a_hat[j], c_hat[j], scale=s_hat[j], loc=0.0, size=n_samples_mc, random_state=rng)
-            w1A = _w1(xA, xB)
-
-            
-            medA = float(np.median(xA))
-            denomA = medA if medA > 0 else (float(np.mean(xA)) + 1e-12)
-            w1A_rel = w1A / denomA
-
-            # B) empirical FPT vs predicted gengamma
-            si = int(si_eval[j])
-            if si < 0 or si >= len(FTPs_list):
-                bad_rows += 1
-                continue
-
-            emp = FTPs_list[si]
-            if hasattr(emp, "detach"): emp = emp.detach()
-            if hasattr(emp, "cpu"): emp = emp.cpu()
-            if hasattr(emp, "numpy"): emp = emp.numpy()
-            emp = np.asarray(emp, dtype=float).reshape(-1)
-            emp = emp[np.isfinite(emp) & (emp > 0)]
-            if emp.size == 0:
-                bad_rows += 1
-                continue
-
-            if emp.size >= empirical_n:
-                emp_samp = rng.choice(emp, size=empirical_n, replace=False)
-                m = empirical_n
-            else:
-                emp_samp = rng.choice(emp, size=empirical_n, replace=True)
-                m = empirical_n
-
-            #xB2 = _gengamma.rvs(aB, cB, scale=scB, loc=0.0, size=m, random_state=rng)
-
-            #w1B = _w1(emp_samp, xB2)
-            
-            xB2 = _gengamma.rvs(a_hat[j], c_hat[j], scale=s_hat[j], loc=0.0, size=m, random_state=rng)
-            w1B = _w1(emp_samp, xB2)
-            
-            medE = float(np.median(emp_samp))
-            denomE = medE if medE > 0 else (float(np.mean(emp_samp)) + 1e-12)
-            w1B_rel = w1B / denomE
-
-            w1_true_pred.append(w1A)
-            w1_true_pred_rel.append(w1A_rel)
-            w1_emp_pred.append(w1B)
-            w1_emp_pred_rel.append(w1B_rel)
-
-        except Exception:
-            bad_rows += 1
-            continue
-
-    w1A = np.asarray(w1_true_pred, dtype=float)
-    w1B = np.asarray(w1_emp_pred, dtype=float)
-    w1Ar = np.asarray(w1_true_pred_rel, dtype=float)
-    w1Br = np.asarray(w1_emp_pred_rel, dtype=float)
-
-    def _q(arr, p):
-        return float(np.quantile(arr, p)) if arr.size else float("nan")
-
-    passA = (w1A <= w1_abs_tol) | (w1Ar <= w1_rel_tol)
-    passB = (w1B <= w1_abs_tol) | (w1Br <= w1_rel_tol)
-    n_ok_A = int(np.sum(passA)) if w1A.size else 0
-    n_ok_B = int(np.sum(passB)) if w1B.size else 0
-    frac_ok_A = float(n_ok_A / w1A.size) if w1A.size else 0.0
-    frac_ok_B = float(n_ok_B / w1B.size) if w1B.size else 0.0
-
-    # ------------------------ Plot W1 two curves ------------------------
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
-
-    if w1A.size:
-        ax1.hist(w1A, bins="auto", density=True, alpha=0.45, color="tab:blue",
-                 edgecolor="black", linewidth=0.5, label="W1: true gengamma vs NN-predicted gengamma")
-    if w1B.size:
-        ax1.hist(w1B, bins="auto", density=True, alpha=0.45, color="tab:orange",
-                 edgecolor="black", linewidth=0.5, label=f"W1: empirical FPT (n={empirical_n}) vs NN-predicted gengamma")
-
-    ax1.set_xlabel("Wasserstein-1 distance (W1)")
-    ax1.set_ylabel("Density")
-    ax1.set_title(f"W1 distributions (overlay) — split={eval_split}")
-    ax1.grid(alpha=0.3)
-    ax1.legend(loc="best", fontsize=9)
-
-    if w1A.size:
-        xs = np.sort(w1A); ys = np.arange(1, xs.size + 1) / xs.size
-        ax2.plot(xs, ys, color="tab:blue", lw=2, label="ECDF: true vs NN-predicted")
-    if w1B.size:
-        xs = np.sort(w1B); ys = np.arange(1, xs.size + 1) / xs.size
-        ax2.plot(xs, ys, color="tab:orange", lw=2, label="ECDF: empirical vs NN-predicted")
-
-    ax2.set_xlabel("Wasserstein-1 distance (W1)")
-    ax2.set_ylabel("Cumulative probability")
-    ax2.set_title("W1 ECDFs (two curves)")
-    ax2.grid(alpha=0.3)
-    ax2.set_ylim([0, 1.02])
-    ax2.legend(loc="best", fontsize=9)
-
-    fig.suptitle(f"{mechanism.upper()} — MLP W1 evaluation (two curves)", fontweight="bold", y=1.03)
-    plt.tight_layout()
-
-    w1_plot_path = os.path.join(out_dir, w1_plot_name)
-    plt.savefig(w1_plot_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-
-    # ------------------------ Report ------------------------
-    lines = []
-    lines.append(f"MLP W1 evaluation (two curves) — {mechanism.upper()}")
-    lines.append(f"CSV: {in_csv}")
-    lines.append(f"PKL: {pkl_path} (using FTPs_list[sample_idx])")  # pkl structure noted in your code [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/sparse_affine_lasso_exclusive_equations.txt)
-    lines.append(f"Eval split: {eval_split}  (val_frac={val_frac})")
-    lines.append(f"Training: best_epoch={best_epoch}, best_val_loss={best_val:.4g}, epochs_ran={len(train_losses)}")
-    lines.append(f"Rows evaluated: {len(eval_idx)}")
-    lines.append(f"Rows with valid W1 (A): {w1A.size}")
-    lines.append(f"Rows with valid W1 (B): {w1B.size}")
-    lines.append(f"Rows skipped/errors: {bad_rows}")
-    lines.append(f"n_samples_mc (A): {n_samples_mc}")
-    lines.append(f"empirical_n (B): {empirical_n}")
-    lines.append("")
-
-    if w1A.size:
-        lines.append("[A] W1 true gengamma vs NN-predicted gengamma")
-        lines.append(f"W1 abs: mean={w1A.mean():.3e}, median={np.median(w1A):.3e}, q95={_q(w1A,0.95):.3e}, max={w1A.max():.3e}")
-        lines.append(f"W1 rel: mean={w1Ar.mean():.3e}, median={np.median(w1Ar):.3e}, q95={_q(w1Ar,0.95):.3e}, max={w1Ar.max():.3e}")
-        lines.append(f"PASS (W1 <= {w1_abs_tol:g} OR W1_rel <= {w1_rel_tol:g}): {n_ok_A}/{w1A.size} ({100*frac_ok_A:.1f}%)")
-        lines.append("")
-    else:
-        lines.append("[A] No valid rows for true vs NN-predicted.")
-        lines.append("")
-
-    if w1B.size:
-        lines.append("[B] W1 empirical FPT vs NN-predicted gengamma")
-        lines.append(f"W1 abs: mean={w1B.mean():.3e}, median={np.median(w1B):.3e}, q95={_q(w1B,0.95):.3e}, max={w1B.max():.3e}")
-        lines.append(f"W1 rel: mean={w1Br.mean():.3e}, median={np.median(w1Br):.3e}, q95={_q(w1Br,0.95):.3e}, max={w1Br.max():.3e}")
-        lines.append(f"PASS (W1 <= {w1_abs_tol:g} OR W1_rel <= {w1_rel_tol:g}): {n_ok_B}/{w1B.size} ({100*frac_ok_B:.1f}%)")
-    else:
-        lines.append("[B] No valid rows for empirical vs NN-predicted.")
-
-    report_path = os.path.join(out_dir, w1_report_name)
-    with open(report_path, "w") as f:
-        f.write("\n".join(lines) + "\n")
-
-    print(f"✓ Saved model:       {model_path}")
-    print(f"✓ Saved scalers:     {scaler_path}")
-    print(f"✓ Saved loss plot:   {loss_plot_path}")
-    print(f"✓ Saved W1 plot:     {w1_plot_path}")
-    print(f"✓ Saved W1 report:   {report_path}")
-
-    return {
-        "mechanism": mechanism,
-        "model_path": model_path,
-        "scalers_path": scaler_path,
-        "loss_plot_path": loss_plot_path,
-        "w1_plot_path": w1_plot_path,
-        "w1_report_path": report_path,
-        "best_epoch": int(best_epoch),
-        "best_val_loss": float(best_val),
-        "n_eval_rows": int(len(eval_idx)),
-        "n_valid_w1_A": int(w1A.size),
-        "n_valid_w1_B": int(w1B.size),
-        "w1_A_mean": float(w1A.mean()) if w1A.size else np.nan,
-        "w1_B_mean": float(w1B.mean()) if w1B.size else np.nan,
-        "pass_frac_A": float(frac_ok_A),
-        "pass_frac_B": float(frac_ok_B),
-    }
 
 def plot_nn_fptd_contour_comparison_adder_vs_sizer(
     *,
@@ -4339,6 +3918,8 @@ Examples:
                     help="Enable fitting only generalized gamma distribution.")
     parser.add_argument("--forceRecomputeAll", action="store_true",
                     help="Enable fitting only generalized gamma distribution.")
+    parser.add_argument("--forceMLPtrain", action="store_true",
+                    help="Enable fitting only generalized gamma distribution.")
 
     
     args = parser.parse_args()
@@ -4361,7 +3942,7 @@ Examples:
     for mechanism in mechanisms:
         dirs = create_output_directories(mechanism)
         all_csv_file = os.path.join(dirs['mechanism'], 'all_samples_all_distributions.csv')
-        if os.path.exists(all_csv_file) and not args.forceRecomputeAll:
+        if args.forceRecomputeAll or os.path.exists(all_csv_file):
             print(f'{all_csv_file} already exists')
             results[mechanism] = None
         else:
@@ -4377,13 +3958,13 @@ Examples:
         export_csv = export_gengamma_with_log_params(mechanism, dirs)
         
         # 2) Validate the transformation empirically with Wasserstein-1
-        if not(os.path.exists(os.path.join(dirs['mechanism'], 'gengamma_transform_validation.txt'))) and not args.forceRecomputeAll:
+        if args.forceRecomputeAll or not(os.path.exists(os.path.join(dirs['mechanism'], 'gengamma_transform_validation.txt'))):
             validate_gengamma_transform(mechanism, dirs, in_name=os.path.basename(export_csv), n_samples=2000000, seed=0, w1_abs_tol=5e-4, w1_rel_tol=5e-4)
         
         # After export_gengamma_with_log_params(...)
         plot_gengamma_logparams_histograms(mechanism, dirs)
         
-        if not(os.path.exists(os.path.join(dirs['mechanism'], 'sparse_affine_gengamma_w1_two_curves_report.txt'))) and not args.forceRecomputeAll:
+        if args.forceRecomputeAll or not(os.path.exists(os.path.join(dirs['mechanism'], 'sparse_affine_gengamma_w1_two_curves_report.txt'))):
             
             # After export_gengamma_with_log_params(...)
             fit_sparse_affine_relations_lasso_1se(mechanism, dirs)
@@ -4399,17 +3980,22 @@ Examples:
                 max_rows=None      # set e.g. 200 for quick test
             )
         
-        if not(os.path.exists(os.path.join(dirs['mechanism'], 'mlp_gengamma_w1_two_curves_report.txt'))) and not args.forceRecomputeAll:
+        if args.forceRecomputeAll or args.forceMLPtrain or not(os.path.exists(os.path.join(dirs['mechanism'], 'mlp_gengamma_w1_two_curves_report.txt'))):
             train_mlp_and_plot_gengamma_w1(
                 mechanism, dirs,
                 val_frac=0.2,
-                hidden_sizes=(64, 64),
-                lr=1e-3,
-                patience=30,
-                eval_split="val",       # evaluate on held-out validation set
-                n_samples_mc=20000,     # W1 curve A Monte Carlo size
-                empirical_n=2000000,     # W1 curve B empirical sample size
+                hidden_sizes=(128, 128, 64),
+                lr=3e-4,
+                weight_decay=1e-5,
+                dropout=0.02,
+                batch_size=64,
+                max_epochs=900,
+                patience=2000,          # early stop patience (not scheduler)
+                eval_split="val",
+                n_samples_mc=20000,
+                empirical_n=300000,    # temporarily reduce to speed iterations
             )
+
             
     # Generate FPT distribution comparison plot if both mechanisms are being analyzed
     if len(mechanisms) == 2:

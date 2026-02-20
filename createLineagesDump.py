@@ -22,25 +22,25 @@ outputDir = '/Users/ron.teichner/Library/CloudStorage/OneDrive-Technion/Dropbox/
 
 nGenerations_all = [25]
 nLineages = 50
-repeatTimes = 100
+repeatTimes = 40
 
 enable_sample_params = True
 enable_singeSetPerDataset = True
 
 
 for nGenerations in nGenerations_all:
-    for r in range(repeatTimes):
-        if enable_sample_params:
+    if enable_sample_params:
+        
+        csv_path_sizer = '/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/datasets_theta_u_estimates_dimensionless_sizer.csv'
+        csv_path_adder = '/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/datasets_theta_u_estimates_dimensionless_adder.csv'
+        
+        for mechanismType in ['sizer', 'adder']:
+            if mechanismType == 'sizer':
+                csv_path = csv_path_sizer
+            elif mechanismType == 'adder':
+                csv_path = csv_path_adder
             
-            csv_path_sizer = '/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/datasets_theta_u_estimates_dimensionless_sizer.csv'
-            csv_path_adder = '/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/datasets_theta_u_estimates_dimensionless_adder.csv'
-            
-            for mechanismType in ['sizer', 'adder']:
-                if mechanismType == 'sizer':
-                    csv_path = csv_path_sizer
-                elif mechanismType == 'adder':
-                    csv_path = csv_path_adder
-                
+            for r in range(repeatTimes):
                 for b in range(nLineages):
                     if not(enable_singeSetPerDataset) or r==0:
                         sampled_params = draw_param_set_from_csv(csv_path, mechanismType)
@@ -72,18 +72,6 @@ for nGenerations in nGenerations_all:
                         gamma_shape = float(sampled_params["gamma_shape"])
                         gamma_scale = float(sampled_params["gamma_scale"])
                     
-                    rng = np.random.default_rng()
-                    u0 = float(rng.normal(loc=mu_u, scale=max(sigma_u, 1e-12)))
-                    tries = 0
-                    if mechanismType == "sizer":
-                        u0_min_thr = 0.4
-                    else:
-                        u0_min_thr = 0.2
-                    while u0 <= u0_min_thr and tries < 1000:
-                        u0 = float(rng.normal(loc=mu_u, scale=max(sigma_u, 1e-12)))
-                        tries += 1
-                    if u0 <= 0:
-                        u0 = abs(u0) if u0 != 0 else abs(mu_u) if mu_u != 0 else abs(sigma_u)
                     
                         
                     
@@ -117,7 +105,7 @@ for nGenerations in nGenerations_all:
                     
                 filename = outputDir + 'largeDB_' + mechanismType + '_' + str(nGenerations) + '_generations' + str(nLineages) + '_lineages_repeat_' + str(r) + '.pt'
                 pickle.dump({'observations': observations_all, 'u': u_all, 'ts': ts, 'gt_theta_u_list': gt_theta_u_list}, open(filename, 'wb'))
-                    
+                
             
         else:
             noiseLess = False
