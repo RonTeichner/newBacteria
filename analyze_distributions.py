@@ -3323,6 +3323,7 @@ def plot_w1_from_val_predictions(
     ax_pdf.set_ylabel("Density")
     ax_pdf.set_title("PDF")
     ax_pdf.grid(True)
+    ax_pdf.set_xlim([0, 0.2])
     ax_pdf.legend()
 
     if n_valid > 0:
@@ -3336,6 +3337,7 @@ def plot_w1_from_val_predictions(
     ax_cdf.set_xlabel("Wasserstein-1 distance (W1)")
     ax_cdf.set_ylabel("Cumulative probability")
     ax_cdf.set_ylim([0, 1.02])
+    ax_cdf.set_xlim([0, 0.2])
     ax_cdf.set_title("CDF")
     ax_cdf.grid(True)
     ax_cdf.legend()
