@@ -3053,11 +3053,15 @@ def plot_w1_from_val_predictions(
     n_samples: int = 100_000,
     use_true_vs_true: bool = False,
     plot_name: str = "mlp_gengamma_w1_val_analysis.png",
+    equations_name: str = "sparse_affine_lasso_exclusive_equations.txt",
 ) -> dict:
     """
     Load the validation predictions CSV produced by train_mlp_and_plot_gengamma_w1,
     compute the Wasserstein-1 distance distribution between true and NN-predicted
     generalized gamma distributions, and plot the results.
+
+    When use_true_vs_true=False, also overlays the W1 performance of the learned
+    linear regression (from equations_name) on the same subplots.
 
     Parameters
     ----------
@@ -3072,16 +3076,22 @@ def plot_w1_from_val_predictions(
     use_true_vs_true : bool
         If True, compare two independent samples from the true distribution
         (noise-floor / Monte Carlo sampling noise calibration).
-        If False (default), compare true vs NN-predicted.
+        If False (default), compare true vs NN-predicted and overlay linear regression.
     plot_name : str
         Filename for the output plot inside dirs['mechanism'].
+    equations_name : str
+        Filename of the sparse affine Lasso equations inside dirs['mechanism'].
 
     Returns
     -------
     dict with keys: mechanism, plot_path, use_true_vs_true, n_samples,
-                    n_valid, n_skipped, w1_mean, w1_median, w1_q95, w1_values.
+                    n_valid, n_skipped, w1_mean, w1_median, w1_q95, w1_values,
+                    and optionally lr_n_valid, lr_n_skipped, lr_w1_mean,
+                    lr_w1_median, lr_w1_q95, lr_w1_values.
     """
+    import re
     import scipy.stats
+    from scipy.special import digamma as _digamma, polygamma as _polygamma
 
     mechanism = str(mechanism).lower()
     out_dir = dirs["mechanism"]
@@ -3095,6 +3105,10 @@ def plot_w1_from_val_predictions(
     w1_values = []
     n_skipped = 0
 
+    # Per-row true samples are stored so that the same true samples can be reused
+    # for the linear regression comparison.
+    true_samples_cache = []
+
     for _, row in tqdm(df.iterrows(), total=len(df), desc=f"W1 val ({mechanism})"):
         try:
             a = float(row["a"])
@@ -3105,16 +3119,19 @@ def plot_w1_from_val_predictions(
 
             if use_true_vs_true:
                 samples_2 = scipy.stats.gengamma.rvs(a, c, scale=scale, size=n_samples)
+                true_samples_cache.append(None)
             else:
                 a_pred = float(row["a_pred"])
                 c_pred = float(row["c_pred"])
                 scale_pred = float(row["scale_pred"])
                 samples_2 = scipy.stats.gengamma.rvs(a_pred, c_pred, scale=scale_pred, size=n_samples)
+                true_samples_cache.append(samples_1)
 
             w1 = float(np.mean(np.abs(np.sort(samples_1) - np.sort(samples_2))))
             w1_values.append(w1)
         except Exception:
             n_skipped += 1
+            true_samples_cache.append(None)
 
     w1_arr = np.array(w1_values, dtype=float)
     n_valid = len(w1_arr)
@@ -3122,6 +3139,167 @@ def plot_w1_from_val_predictions(
     w1_mean = float(np.mean(w1_arr)) if n_valid > 0 else float("nan")
     w1_median = float(np.median(w1_arr)) if n_valid > 0 else float("nan")
     w1_q95 = float(np.percentile(w1_arr, 95)) if n_valid > 0 else float("nan")
+
+    # ---- Linear regression overlay (only when use_true_vs_true=False) ----
+    w1_lr_arr = None
+    lr_n_valid = 0
+    lr_n_skipped = 0
+
+    if not use_true_vs_true:
+        eq_path = os.path.join(out_dir, equations_name)
+        if not os.path.exists(eq_path):
+            print(f"Warning: equations file not found: {eq_path}. Skipping linear regression overlay.")
+        else:
+            # Helper: digamma and trigamma
+            def _psi(a):
+                return _digamma(a)
+
+            def _psi1(a):
+                return _polygamma(1, a)
+
+            # Invert trigamma: solve psi1(a) = target for a>0
+            def _solve_for_a(target, a_lo=1e-10, a_hi=1e8, tol=1e-12, max_iter=120):
+                target = float(target)
+                if not (np.isfinite(target) and target > 0):
+                    raise ValueError(f"Target for trigamma inversion must be positive; got {target}")
+                f_lo = float(_psi1(a_lo) - target)
+                f_hi = float(_psi1(a_hi) - target)
+                guard = 0
+                while f_lo * f_hi > 0 and guard < 60:
+                    a_hi *= 2.0
+                    f_hi = float(_psi1(a_hi) - target)
+                    guard += 1
+                lo, hi = a_lo, a_hi
+                flo = f_lo
+                for _ in range(max_iter):
+                    mid = 0.5 * (lo + hi)
+                    fm = float(_psi1(mid) - target)
+                    if abs(fm) < tol:
+                        return float(mid)
+                    if flo * fm > 0:
+                        lo, flo = mid, fm
+                    else:
+                        hi = mid
+                return float(0.5 * (lo + hi))
+
+            # Convert (mu_log, sigma2_log, p) -> SciPy gengamma(a, c, scale)
+            def _msc_to_acs(mu_log, sigma2_log, p):
+                mu_log = float(mu_log)
+                sigma2_log = float(sigma2_log)
+                p = float(p)
+                if not (np.isfinite(mu_log) and np.isfinite(sigma2_log) and sigma2_log > 0
+                        and np.isfinite(p) and p > 0):
+                    raise ValueError("Invalid (mu_log, sigma2_log, p). Need sigma2_log>0 and p>0.")
+                c = 1.0 / (p * p)
+                a = _solve_for_a(sigma2_log * (c * c))
+                scale = float(np.exp(mu_log - _psi(a) / c))
+                if not (np.isfinite(scale) and scale > 0):
+                    raise ValueError("Computed scale invalid.")
+                return float(a), float(c), float(scale)
+
+            # Parse equations file into target -> (intercept, {feature: coef})
+            def _parse_equations(txt_path, mechanism_lower):
+                with open(txt_path, "r") as f:
+                    lines = [ln.rstrip("\n") for ln in f]
+                eqs = {}
+                current_mech = None
+                current_target = None
+
+                def norm(s):
+                    return s.replace("\u2212", "-").strip()
+
+                mech_pat = re.compile(
+                    r"^\[(.*?)\]\s*target\s*=\s*([A-Za-z0-9_]+)\s*$", re.IGNORECASE
+                )
+                intercept_pat = re.compile(
+                    r"^([A-Za-z0-9_]+)\s*=\s*([+-]?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)\s*$"
+                )
+                term_pat = re.compile(
+                    r"^([+-])\s*([0-9]*\.?[0-9]+(?:[eE][+-]?\d+)?)\s*\*\s*([A-Za-z0-9_]+)\s*$"
+                )
+                for raw in lines:
+                    s = norm(raw)
+                    if not s:
+                        continue
+                    m = mech_pat.match(s)
+                    if m:
+                        current_mech = m.group(1).strip().lower()
+                        current_target = m.group(2).strip()
+                        continue
+                    if s.lower().startswith("chosen feature-set"):
+                        continue
+                    m2 = intercept_pat.match(s)
+                    if m2:
+                        t = m2.group(1)
+                        b0 = float(m2.group(2))
+                        if current_mech is not None and current_mech != mechanism_lower:
+                            current_target = None
+                            continue
+                        current_target = t
+                        eqs[current_target] = {"intercept": b0, "coefs": {}}
+                        continue
+                    m3 = term_pat.match(s)
+                    if m3 and current_target in eqs:
+                        sign = 1.0 if m3.group(1) == "+" else -1.0
+                        mag = float(m3.group(2))
+                        feat = m3.group(3)
+                        eqs[current_target]["coefs"][feat] = (
+                            eqs[current_target]["coefs"].get(feat, 0.0) + sign * mag
+                        )
+                out = {}
+                for t, d in eqs.items():
+                    out[t] = (float(d["intercept"]), {k: float(v) for k, v in d["coefs"].items()})
+                return out
+
+            try:
+                eqs = _parse_equations(eq_path, mechanism)
+            except Exception as exc:
+                print(f"Warning: failed to parse equations file ({exc}). Skipping linear regression overlay.")
+                eqs = None
+
+            if eqs is not None:
+                base_cols = ["u0", "xb", "alpha", "mu_u", "sigma_u", "tau_u"]
+                eps = 1e-12
+                Xraw = df[base_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+                Xlog = np.log(np.maximum(Xraw, eps))
+                feat_map = {
+                    "u0": Xraw[:, 0], "xb": Xraw[:, 1], "alpha": Xraw[:, 2],
+                    "mu_u": Xraw[:, 3], "sigma_u": Xraw[:, 4], "tau_u": Xraw[:, 5],
+                    "log_u0": Xlog[:, 0], "log_xb": Xlog[:, 1], "log_alpha": Xlog[:, 2],
+                    "log_mu_u": Xlog[:, 3], "log_sigma_u": Xlog[:, 4], "log_tau_u": Xlog[:, 5],
+                }
+
+                lr_w1_values = []
+                for row_idx, (_, row) in enumerate(
+                    tqdm(df.iterrows(), total=len(df), desc=f"W1 LR val ({mechanism})")
+                ):
+                    cached_true = true_samples_cache[row_idx]
+                    if cached_true is None:
+                        lr_n_skipped += 1
+                        continue
+                    try:
+                        pred = {}
+                        for t, (b0, coefs) in eqs.items():
+                            val = b0
+                            for feat, coef in coefs.items():
+                                if feat not in feat_map:
+                                    raise KeyError(f"Unknown feature '{feat}' in equation for {t}.")
+                                val += coef * float(feat_map[feat][row_idx])
+                            pred[t] = float(val)
+
+                        mu_log = pred["gengamma_mu_log"]
+                        sigma2_log = pred["gengamma_sigma2_log"]
+                        p = pred["gengamma_p"]
+
+                        a_lr, c_lr, scale_lr = _msc_to_acs(mu_log, sigma2_log, p)
+                        samples_lr = scipy.stats.gengamma.rvs(a_lr, c_lr, scale=scale_lr, size=n_samples)
+                        w1_lr = float(np.mean(np.abs(np.sort(cached_true) - np.sort(samples_lr))))
+                        lr_w1_values.append(w1_lr)
+                    except Exception:
+                        lr_n_skipped += 1
+
+                w1_lr_arr = np.array(lr_w1_values, dtype=float)
+                lr_n_valid = len(w1_lr_arr)
 
     # ---- Plot ----
     mode_label = "true vs true (noise floor)" if use_true_vs_true else "true vs predicted"
@@ -3131,7 +3309,16 @@ def plot_w1_from_val_predictions(
     fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(12, 5))
 
     if n_valid > 0:
-        ax_pdf.hist(w1_arr, bins="auto", density=True, label=f"n={n_valid}")
+        if w1_lr_arr is not None and lr_n_valid > 0:
+            shared_bins = np.histogram_bin_edges(
+                np.concatenate([w1_arr, w1_lr_arr]), bins="auto"
+            )
+        else:
+            shared_bins = "auto"
+        ax_pdf.hist(w1_arr, bins=shared_bins, density=True, color="tab:blue", label=f"NN (n={n_valid})", alpha=0.7)
+    if w1_lr_arr is not None and lr_n_valid > 0:
+        ax_pdf.hist(w1_lr_arr, bins=shared_bins, density=True, color="tab:orange",
+                    label=f"Linear reg. (n={lr_n_valid})", alpha=0.7)
     ax_pdf.set_xlabel("Wasserstein-1 distance (W1)")
     ax_pdf.set_ylabel("Density")
     ax_pdf.set_title("PDF")
@@ -3141,7 +3328,11 @@ def plot_w1_from_val_predictions(
     if n_valid > 0:
         sorted_w1 = np.sort(w1_arr)
         cdf_y = np.arange(1, n_valid + 1) / n_valid
-        ax_cdf.plot(sorted_w1, cdf_y, label=f"n={n_valid}")
+        ax_cdf.plot(sorted_w1, cdf_y, color="tab:blue", label=f"NN (n={n_valid})")
+    if w1_lr_arr is not None and lr_n_valid > 0:
+        sorted_lr = np.sort(w1_lr_arr)
+        cdf_y_lr = np.arange(1, lr_n_valid + 1) / lr_n_valid
+        ax_cdf.plot(sorted_lr, cdf_y_lr, color="tab:orange", label=f"Linear reg. (n={lr_n_valid})")
     ax_cdf.set_xlabel("Wasserstein-1 distance (W1)")
     ax_cdf.set_ylabel("Cumulative probability")
     ax_cdf.set_ylim([0, 1.02])
@@ -3159,7 +3350,7 @@ def plot_w1_from_val_predictions(
     print(f"✓ Saved W1 val analysis plot: {plot_path}")
     print(f"  n_valid={n_valid}, n_skipped={n_skipped}, w1_mean={w1_mean:.4g}, w1_median={w1_median:.4g}, w1_q95={w1_q95:.4g}")
 
-    return {
+    result = {
         "mechanism": mechanism,
         "plot_path": plot_path,
         "use_true_vs_true": use_true_vs_true,
@@ -3171,6 +3362,16 @@ def plot_w1_from_val_predictions(
         "w1_q95": w1_q95,
         "w1_values": w1_arr,
     }
+
+    if w1_lr_arr is not None:
+        result["lr_n_valid"] = lr_n_valid
+        result["lr_n_skipped"] = lr_n_skipped
+        result["lr_w1_mean"] = float(np.mean(w1_lr_arr)) if lr_n_valid > 0 else float("nan")
+        result["lr_w1_median"] = float(np.median(w1_lr_arr)) if lr_n_valid > 0 else float("nan")
+        result["lr_w1_q95"] = float(np.percentile(w1_lr_arr, 95)) if lr_n_valid > 0 else float("nan")
+        result["lr_w1_values"] = w1_lr_arr
+
+    return result
 
 
 def plot_nn_fptd_contour_comparison_adder_vs_sizer(
