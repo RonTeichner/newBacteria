@@ -1247,27 +1247,31 @@ def plot_fpt_distribution_comparison_from_FPTs(
     stats_text_param = {mech: {} for mech in ["sizer", "adder"]}
 
     def _get_plotted_param(mech: str, key: str):
-        """Return array for plotting, applying adder-specific scaling for u0 and sigma_u."""
+        """Return array for plotting, applying adder-specific scaling for u0, mu_u, and sigma_u."""
         vals = np.asarray(param_samples[mech][key], float)
         vals = vals[np.isfinite(vals)]
         if vals.size == 0:
             return vals
-        if mech == "adder" and key in ("u0", "sigma_u"):
+        if mech == "adder" and key in ("u0", "mu_u", "sigma_u"):
             return 2.0 * vals
         return vals
 
     def _legend_name(mech: str, key: str):
-        """Legend label: mention scaling for adder on u0 and sigma_u."""
+        """Legend label: mention scaling for adder on u0, mu_u, and sigma_u."""
         if mech == "adder" and key == "u0":
             return "Adder (2·u0)"
+        if mech == "adder" and key == "mu_u":
+            return "Adder (2·μu)"
         if mech == "adder" and key == "sigma_u":
             return "Adder (2·σu)"
         return mech.capitalize()
 
     def _axis_label(key: str):
-        """Axis label: reflect scaling in label for u0 and sigma_u panels."""
+        """Axis label: reflect scaling in label for u0, mu_u, and sigma_u panels."""
         if key == "u0":
             return "u0 (sizer) / 2·u0 (adder)"
+        if key == "mu_u":
+            return "mu_u (sizer) / 2·mu_u (adder)"
         if key == "sigma_u":
             return "sigma_u (sizer) / 2·sigma_u (adder)"
         return key
@@ -1388,13 +1392,13 @@ def plot_fpt_distribution_comparison_from_FPTs(
     _param_panel(ax_xb, "xb", r"$x_b$ distribution", logx=bool(param_log_x.get("xb", False)))
     _param_panel(ax_alpha, "alpha", r"$\alpha$ distribution", logx=bool(param_log_x.get("alpha", False)))
     _param_panel(ax_u0, "u0", r"$u_0$ distribution (Adder shown as $2u_0$)", logx=bool(param_log_x.get("u0", False)))
-    _param_panel(ax_mu, "mu_u", r"$\mu_u$ distribution", logx=bool(param_log_x.get("mu_u", False)))
+    _param_panel(ax_mu, "mu_u", r"$\mu_u$ distribution (Adder shown as $2\mu_u$)", logx=bool(param_log_x.get("mu_u", False)))
     _param_panel(ax_sig, "sigma_u", r"$\sigma_u$ distribution (Adder shown as $2\sigma_u$)", logx=bool(param_log_x.get("sigma_u", False)))
     _param_panel(ax_tau, "tau_u", r"$\tau_u$ distribution", logx=bool(param_log_x.get("tau_u", False)))
 
     fig.suptitle(
         "Sizer vs Adder: FPT PDF/CDF + xd + parameter distributions (raw sampling)\n"
-        "Note: Adder plotted with 2·u0 and 2·σu",
+        "Note: Adder plotted with 2·u0, 2·μ_u and 2·σu",
         fontsize=16, fontweight="bold", y=0.995
     )
     plt.tight_layout()
