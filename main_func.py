@@ -1385,7 +1385,7 @@ def createLineages(
     observations = np.zeros((batch_size, int(nGenerations), 4))  # [f, xb, xd, T]
 
     for l in range(batch_size):
-        print(f'lineage {l}')
+        #print(f'lineage {l}')
         single_cs_series = u_np[:, l]  # length len(ts)
         u0_lineage = single_cs_series[0]
 
