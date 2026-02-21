@@ -2395,6 +2395,200 @@ def plot_pooled_dataset_overview(
     return out_path
 
 
+def plot_pooled_dataset_overview_physical(
+    dataset_paths: list,
+    names: list = None,
+    *,
+    out_path: str = "pooled_dataset_overview_physical.png",
+    alpha_cap: float = 50.0,
+    bins: int = 40,
+    clip_quantiles: tuple = (0.01, 0.99),
+    dpi: int = 150,
+) -> str:
+    """
+    Generate a multi-panel overview figure of pooled cell-level data
+    from all datasets, in physical (un-normalized) units.
+
+    Returns the path to the saved figure.
+    """
+    colors = {"sizer": "steelblue", "adder": "darkorange", "unknown": "gray"}
+
+    # Collect pooled data per mechanism
+    pooled = {
+        "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+    }
+
+    n_cells_per_mech = {"sizer": 0, "adder": 0, "unknown": 0}
+
+    if names is None:
+        names = [Path(p).name for p in dataset_paths]
+
+    print("\n" + "=" * 60)
+    print("Pooled dataset overview (physical units) — loading datasets...")
+
+    for ds_path, ds_name in zip(dataset_paths, names):
+        mech = infer_truth_from_name(ds_path)
+        try:
+            obs, gt_theta_u_list, _ids = load_observations_and_gt(ds_path)
+        except Exception as exc:
+            print(f"  [WARN] Skipping {ds_name}: {exc}")
+            continue
+
+        L, G, _ = obs.shape
+
+        # Flatten all cells (across lineages and generations) with validity check
+        all_cells = obs.reshape(-1, 4)  # (L*G, 4)
+        f_col = all_cells[:, 0]
+        xb_col = all_cells[:, 1]
+        xd_col = all_cells[:, 2]
+        T_col = all_cells[:, 3]
+
+        valid = (
+            np.isfinite(T_col) & (T_col > 0) &
+            np.isfinite(xb_col) & (xb_col > 0) &
+            np.isfinite(xd_col) & (xd_col > 0)
+        )
+        T_v = T_col[valid]
+        xb_v = xb_col[valid]
+        xd_v = xd_col[valid]
+        alpha_v = np.log(xd_v / xb_v) / T_v
+        alpha_v = np.clip(alpha_v, 1e-8, alpha_cap)
+
+        pooled[mech]["T"].append(T_v)
+        pooled[mech]["xb"].append(xb_v)
+        pooled[mech]["xd"].append(xd_v)
+        pooled[mech]["alpha"].append(alpha_v)
+        n_cells_per_mech[mech] += int(T_v.size)
+
+        # GT parameters (per lineage, physical units)
+        if gt_theta_u_list is not None:
+            for entry in gt_theta_u_list:
+                if not isinstance(entry, dict):
+                    continue
+                mu_u = entry.get("mu_u", np.nan)
+                sigma_u = entry.get("sigma_u", np.nan)
+                tau_u = entry.get("tau_u", np.nan)
+                mu_u_f = float(mu_u)
+                sigma_u_f = float(sigma_u)
+                tau_u_f = float(tau_u)
+                mu_u_phys = mu_u_f if np.isfinite(mu_u_f) else np.nan
+                sigma_u_phys = sigma_u_f if np.isfinite(sigma_u_f) else np.nan
+                tau_u_phys = tau_u_f if np.isfinite(tau_u_f) else np.nan
+                # For adder: scale by 2 (matching convention from plot_fpt_distribution_comparison_from_FPTs)
+                if mech == "adder":
+                    mu_u_phys = 2.0 * mu_u_phys if np.isfinite(mu_u_phys) else np.nan
+                    sigma_u_phys = 2.0 * sigma_u_phys if np.isfinite(sigma_u_phys) else np.nan
+                pooled[mech]["gt_mu_u"].append(mu_u_phys)
+                pooled[mech]["gt_sigma_u"].append(sigma_u_phys)
+                pooled[mech]["gt_tau_u"].append(tau_u_phys)
+
+        print(f"  Loaded '{ds_name}' [{mech}]: {T_v.size} cells (physical units)")
+
+    print(f"Cells per mechanism: sizer={n_cells_per_mech['sizer']}, adder={n_cells_per_mech['adder']}, unknown={n_cells_per_mech['unknown']}")
+    print("=" * 60)
+
+    # Concatenate pooled arrays
+    for mech in pooled:
+        for key in pooled[mech]:
+            arr_list = pooled[mech][key]
+            if len(arr_list) > 0:
+                pooled[mech][key] = np.concatenate([np.atleast_1d(np.asarray(a, dtype=float)) for a in arr_list])
+            else:
+                pooled[mech][key] = np.array([], dtype=float)
+
+    def _clip(arr, q=clip_quantiles):
+        arr = arr[np.isfinite(arr)]
+        if arr.size < 2:
+            return arr
+        lo, hi = np.quantile(arr, [q[0], q[1]])
+        return np.clip(arr, lo, hi)
+
+    def _stats_label(arr, label):
+        arr = arr[np.isfinite(arr)]
+        if arr.size == 0:
+            return f"{label}: (no data)"
+        return f"{label}: μ={np.mean(arr):.3g}, med={np.median(arr):.3g}, N={arr.size}"
+
+    def _panel(ax, key, title, xlabel, *, mechs=("sizer", "adder"), is_gt=False):
+        has_data = False
+        for mech in mechs:
+            raw = pooled[mech][key]
+            raw = raw[np.isfinite(raw)]
+            if raw.size == 0:
+                continue
+            x = _clip(raw)
+            if x.size == 0:
+                continue
+            has_data = True
+            ax.hist(x, bins=bins, density=True, alpha=0.45,
+                    color=colors[mech], edgecolor="black", linewidth=0.5,
+                    label=mech.capitalize())
+        if not has_data:
+            ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
+        ax.set_title(title, fontsize=11, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=10)
+        ax.set_ylabel("Density", fontsize=10)
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc="best", fontsize=8)
+        # Stats annotations
+        text_y = 0.97
+        for mech in mechs:
+            raw = pooled[mech][key]
+            raw = raw[np.isfinite(raw)]
+            lbl = _stats_label(raw, mech.capitalize())
+            ax.text(0.02, text_y, lbl, transform=ax.transAxes, fontsize=7,
+                    verticalalignment="top",
+                    bbox=dict(boxstyle="round", facecolor=colors[mech], alpha=0.2))
+            text_y -= 0.12
+
+    def _cdf_panel(ax, key, title, xlabel, *, mechs=("sizer", "adder")):
+        for mech in mechs:
+            raw = pooled[mech][key]
+            raw = raw[np.isfinite(raw)]
+            if raw.size == 0:
+                continue
+            x = np.sort(_clip(raw))
+            y = np.arange(1, x.size + 1) / x.size
+            ax.plot(x, y, label=mech.capitalize(), color=colors[mech], linewidth=2)
+        ax.set_title(title, fontsize=11, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=10)
+        ax.set_ylabel("Cumulative Probability", fontsize=10)
+        ax.set_ylim([0, 1.02])
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc="lower right", fontsize=8)
+
+    fig, axes = plt.subplots(3, 3, figsize=(21, 15))
+
+    _panel(axes[0, 0], "T", "T (FPT) — PDF", "T (physical units)")
+    _cdf_panel(axes[0, 1], "T", "T (FPT) — CDF", "T (physical units)")
+    _panel(axes[0, 2], "xd", r"$x_d$ distribution", r"$x_d$ (physical units)")
+    _panel(axes[1, 0], "xb", r"$x_b$ distribution", r"$x_b$ (physical units)")
+    _panel(axes[1, 1], "alpha", r"$\alpha$ distribution", r"$\alpha$ (physical units)")
+    axes[1, 2].axis("off")  # panel (2,3) left empty
+
+    mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"
+    sig_title = r"$\sigma_u$ GT distribution (Adder shown as $2\sigma_u$)"
+    tau_title = r"$\tau_u$ GT distribution"
+    _panel(axes[2, 0], "gt_mu_u", mu_title, r"$\mu_u$ / $2\mu_u$ (physical units)", is_gt=True)
+    _panel(axes[2, 1], "gt_sigma_u", sig_title, r"$\sigma_u$ / $2\sigma_u$ (physical units)", is_gt=True)
+    _panel(axes[2, 2], "gt_tau_u", tau_title, r"$\tau_u$ (physical units)", is_gt=True)
+
+    fig.suptitle(
+        "Pooled Dataset Overview — all values in physical units\n"
+        "GT panels: Adder shown as 2·μ_u and 2·σ_u",
+        fontsize=15, fontweight="bold", y=0.995
+    )
+    plt.tight_layout()
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    plt.savefig(out_path, dpi=dpi, bbox_inches="tight")
+    plt.close()
+    print(f"✓ Saved pooled overview figure (physical units) to: {out_path}")
+    return out_path
+
+
 def plot_loglik_contours_around_mle_per_dataset(
     results_csv_path: str,
     datasets: list[str],
@@ -2831,6 +3025,14 @@ def main():
         dataset_paths=args.datasets,
         names=names,
         out_path=os.path.join(pooled_save_dir, "pooled_dataset_overview.png"),
+        alpha_cap=float(args.alpha_cap),
+    )
+
+    # Physical-units pooled overview plot
+    plot_pooled_dataset_overview_physical(
+        dataset_paths=args.datasets,
+        names=names,
+        out_path=os.path.join(pooled_save_dir, "pooled_dataset_overview_physical.png"),
         alpha_cap=float(args.alpha_cap),
     )
 
