@@ -2939,7 +2939,8 @@ def train_mlp_and_plot_gengamma_w1(
         batch_size=batch_size, shuffle=False, drop_last=False,
     )
 
-    model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, dropout=dropout, out_dim=3).to(device)
+    head_hidden = 32
+    model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, head_hidden=head_hidden, dropout=dropout, out_dim=3).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
     loss_fn = nn.MSELoss()
 
@@ -2994,6 +2995,7 @@ def train_mlp_and_plot_gengamma_w1(
         "in_dim": int(X.shape[1]),
         "hidden_sizes": tuple(hidden_sizes),
         "dropout": float(dropout),
+        "head_hidden": int(head_hidden),
     }, model_path)
 
     scaler_path = os.path.join(out_dir, scalers_out_name)
@@ -3238,28 +3240,40 @@ def plot_nn_fptd_contour_comparison_adder_vs_sizer(
         return x_mean, x_scale, y_mean, y_scale
 
     class _MLP(nn.Module):
-        def __init__(self, in_dim=12, hidden=(64, 64), dropout=0.0, out_dim=3):
+        def __init__(self, in_dim=12, hidden=(64, 64), head_hidden=32, dropout=0.0, out_dim=3):
             super().__init__()
             layers = []
             d = in_dim
             for h in hidden:
-                layers.append(nn.Linear(d, h))
-                layers.append(nn.ReLU())
+                layers += [nn.Linear(d, h), nn.BatchNorm1d(h), nn.LeakyReLU()]
                 if dropout and dropout > 0:
                     layers.append(nn.Dropout(dropout))
                 d = h
-            layers.append(nn.Linear(d, out_dim))
-            self.net = nn.Sequential(*layers)
+            self.trunk = nn.Sequential(*layers)
+
+            def head():
+                return nn.Sequential(
+                    nn.Linear(d, head_hidden),
+                    nn.LeakyReLU(),
+                    nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
+                    nn.Linear(head_hidden, 1),
+                )
+
+            self.head_a = head()
+            self.head_c = head()
+            self.head_s = head()
 
         def forward(self, x):
-            return self.net(x)
+            z = self.trunk(x)
+            return torch.cat([self.head_a(z), self.head_c(z), self.head_s(z)], dim=-1)
 
     def _load_model(model_path: str):
         ckpt = torch.load(model_path, map_location="cpu")
         in_dim = int(ckpt.get("in_dim", 12))
         hidden = tuple(ckpt.get("hidden_sizes", (64, 64)))
         dropout = float(ckpt.get("dropout", 0.0))
-        model = _MLP(in_dim=in_dim, hidden=hidden, dropout=dropout, out_dim=3)
+        head_hidden = int(ckpt.get("head_hidden", 32))
+        model = _MLP(in_dim=in_dim, hidden=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=3)
         model.load_state_dict(ckpt["state_dict"])
         model.eval()
         return model

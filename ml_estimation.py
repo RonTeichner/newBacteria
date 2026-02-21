@@ -1369,21 +1369,32 @@ def normalize_dataset(obs: np.ndarray) -> Tuple[np.ndarray, float, float]:
 # -----------------------------
 
 class MLP(nn.Module):
-    def __init__(self, in_dim: int, hidden_sizes=(64, 64), dropout: float = 0.0, out_dim: int = 3):
+    def __init__(self, in_dim: int, hidden_sizes=(64, 64), head_hidden: int = 32, dropout: float = 0.0, out_dim: int = 3):
         super().__init__()
         layers: List[nn.Module] = []
         d = in_dim
         for h in hidden_sizes:
-            layers.append(nn.Linear(d, h))
-            layers.append(nn.ReLU())
+            layers += [nn.Linear(d, h), nn.BatchNorm1d(h), nn.LeakyReLU()]
             if dropout and dropout > 0:
                 layers.append(nn.Dropout(dropout))
             d = h
-        layers.append(nn.Linear(d, out_dim))
-        self.net = nn.Sequential(*layers)
+        self.trunk = nn.Sequential(*layers)
+
+        def head():
+            return nn.Sequential(
+                nn.Linear(d, head_hidden),
+                nn.LeakyReLU(),
+                nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
+                nn.Linear(head_hidden, 1),
+            )
+
+        self.head_a = head()
+        self.head_c = head()
+        self.head_s = head()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
+        z = self.trunk(x)
+        return torch.cat([self.head_a(z), self.head_c(z), self.head_s(z)], dim=-1)
 
 
 class SurrogateGengamma:
@@ -1399,8 +1410,9 @@ class SurrogateGengamma:
         in_dim = int(ckpt.get("in_dim", 12))
         hidden = tuple(ckpt.get("hidden_sizes", (64, 64)))
         dropout = float(ckpt.get("dropout", 0.0))
+        head_hidden = int(ckpt.get("head_hidden", 32))
 
-        self.model = MLP(in_dim=in_dim, hidden_sizes=hidden, dropout=dropout, out_dim=3)
+        self.model = MLP(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=3)
         self.model.load_state_dict(ckpt["state_dict"], strict=True)
         self.model.to(self.device)
         self.model.eval()
