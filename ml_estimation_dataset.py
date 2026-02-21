@@ -2300,7 +2300,7 @@ def plot_pooled_dataset_overview(
         for key in pooled[mech]:
             arr_list = pooled[mech][key]
             if len(arr_list) > 0:
-                pooled[mech][key] = np.concatenate([np.asarray(a, dtype=float) for a in arr_list])
+                pooled[mech][key] = np.concatenate([np.atleast_1d(np.asarray(a, dtype=float)) for a in arr_list])
             else:
                 pooled[mech][key] = np.array([], dtype=float)
 
