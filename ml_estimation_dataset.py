@@ -3403,7 +3403,32 @@ def main():
             "The existing per-dataset output (--out / --summary) is still produced."
         ),
     )
+    ap.add_argument(
+        "--out-cell-ll-sizer",
+        default=None,
+        help=(
+            "Output CSV for per-cell log-likelihood under sizer MLE theta "
+            "(default: <out_dir>/ml_per_lineage_cell_ll_sizer.csv). "
+            "Only written when --per-lineage is active."
+        ),
+    )
+    ap.add_argument(
+        "--out-cell-ll-adder",
+        default=None,
+        help=(
+            "Output CSV for per-cell log-likelihood under adder MLE theta "
+            "(default: <out_dir>/ml_per_lineage_cell_ll_adder.csv). "
+            "Only written when --per-lineage is active."
+        ),
+    )
     args = ap.parse_args()
+
+    # Compute defaults for per-cell LL output paths (based on --out directory)
+    _out_dir = os.path.dirname(os.path.abspath(args.out))
+    if args.out_cell_ll_sizer is None:
+        args.out_cell_ll_sizer = os.path.join(_out_dir, "ml_per_lineage_cell_ll_sizer.csv")
+    if args.out_cell_ll_adder is None:
+        args.out_cell_ll_adder = os.path.join(_out_dir, "ml_per_lineage_cell_ll_adder.csv")
 
     # Derive display names early (needed before the ML loop)
     if args.names is None:
@@ -3949,6 +3974,107 @@ def main():
                     pl_out, save_dir=pl_global_pooled_dir, show=False, dpi=160,
                     make_pooled=True, make_per_dataset=True,
                 )
+
+        # ---- Per-cell (per-cycle) LL CSVs at each lineage's MLE theta ----
+        # Guard: if either CSV is missing, regenerate both together (they form a coherent pair).
+        if not os.path.exists(args.out_cell_ll_sizer) or not os.path.exists(args.out_cell_ll_adder):
+            if not os.path.exists(pl_out):
+                print(f"[per-cell LL] Skipping: per-lineage results not found at {pl_out}")
+            else:
+                print(f"[per-cell LL] Generating per-cell LL CSVs from {pl_out} ...")
+                pl_df = pd.read_csv(pl_out)
+
+                # Initialize surrogates for per-cell LL evaluation
+                _sur_s = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
+                _sur_a = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
+                _dev_pc = torch.device(args.device)
+
+                # Cache loaded observations per dataset to avoid reloading repeatedly
+                _obs_cache: Dict[str, tuple] = {}
+                for _ds_path, _ds_display in zip(args.datasets, names):
+                    try:
+                        _obs_cache[_ds_display] = load_observations_and_gt(_ds_path)
+                    except Exception as _exc:
+                        print(f"[per-cell LL] Cannot load dataset {_ds_display}: {_exc}")
+
+                sizer_cell_rows: List[dict] = []
+                adder_cell_rows: List[dict] = []
+
+                for _, _row in pl_df.iterrows():
+                    _ds_display = str(_row["dataset"])
+                    if _ds_display not in _obs_cache:
+                        continue
+
+                    _obs, _, _lineage_ids = _obs_cache[_ds_display]
+                    _lid = int(_row["lineage_idx"])
+
+                    _mu_s = float(_row["mu_hat_sizer"])
+                    _tau_s = float(_row["tau_hat_sizer"])
+                    _sig_s = float(_row["sigma_hat_sizer"])
+                    _ok_s = np.isfinite(_mu_s) and np.isfinite(_tau_s) and np.isfinite(_sig_s)
+
+                    _mu_a = float(_row["mu_hat_adder"])
+                    _tau_a = float(_row["tau_hat_adder"])
+                    _sig_a = float(_row["sigma_hat_adder"])
+                    _ok_a = np.isfinite(_mu_a) and np.isfinite(_tau_a) and np.isfinite(_sig_a)
+
+                    if not _ok_s and not _ok_a:
+                        continue
+
+                    if _lid >= _obs.shape[0]:
+                        continue
+
+                    # Re-normalize this lineage independently (same as in the MLE loop)
+                    _obs_lin_slice = _obs[_lid : _lid + 1]
+                    try:
+                        _obs_n_lin, _U0_lin, _T0_lin = normalize_dataset(_obs_lin_slice)
+                    except ValueError:
+                        continue
+                    _lin = lineage_tensors(_obs_n_lin[0], device=_dev_pc, alpha_cap=float(args.alpha_cap))
+                    if not _lin:
+                        continue
+
+                    _lineage_id = int(_row["lineage_id"])
+                    _truth = str(_row["truth"])
+
+                    if _ok_s:
+                        _cs = per_cell_contribs_for_lineage(
+                            "sizer", _lin, _sur_s, _mu_s, _tau_s, _sig_s, include_initial=True
+                        )
+                        for _cell_idx, _ll_val in enumerate(_cs):
+                            sizer_cell_rows.append({
+                                "dataset": _ds_display,
+                                "lineage_id": _lineage_id,
+                                "lineage_idx": _lid,
+                                "cell_idx": _cell_idx,
+                                "truth": _truth,
+                                "U0": _U0_lin,
+                                "T0": _T0_lin,
+                                "ll_cell_sizer": float(_ll_val),
+                            })
+
+                    if _ok_a:
+                        _ca = per_cell_contribs_for_lineage(
+                            "adder", _lin, _sur_a, _mu_a, _tau_a, _sig_a, include_initial=True
+                        )
+                        for _cell_idx, _ll_val in enumerate(_ca):
+                            adder_cell_rows.append({
+                                "dataset": _ds_display,
+                                "lineage_id": _lineage_id,
+                                "lineage_idx": _lid,
+                                "cell_idx": _cell_idx,
+                                "truth": _truth,
+                                "U0": _U0_lin,
+                                "T0": _T0_lin,
+                                "ll_cell_adder": float(_ll_val),
+                            })
+
+                os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_sizer)), exist_ok=True)
+                os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_adder)), exist_ok=True)
+                pd.DataFrame(sizer_cell_rows).to_csv(args.out_cell_ll_sizer, index=False)
+                pd.DataFrame(adder_cell_rows).to_csv(args.out_cell_ll_adder, index=False)
+                print(f"[per-cell LL] Saved sizer CSV: {args.out_cell_ll_sizer} ({len(sizer_cell_rows)} rows)")
+                print(f"[per-cell LL] Saved adder CSV: {args.out_cell_ll_adder} ({len(adder_cell_rows)} rows)")
 
 
 if __name__ == "__main__":
