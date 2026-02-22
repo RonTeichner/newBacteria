@@ -3394,7 +3394,7 @@ def main():
 
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument(
-        "--per-lineage",
+        "--perLineage",
         action="store_true",
         help=(
             "Treat each lineage as an independent dataset: normalize per lineage "
