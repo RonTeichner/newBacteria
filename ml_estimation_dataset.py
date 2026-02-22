@@ -3045,7 +3045,7 @@ def main():
         sur_adder = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
     
         # Hard-coded dimensionless bounds for theta_u optimization
-        # mu_u in [0.9, 1.1], sigma_u in [0.075, 0.3], tau_u in [0.5, 8.0]
+        # mu_u in [0.9, 1.1], tau_u in [0.5, 8.0], sigma_u in [0.075, 0.3]
         bounds_all = {
             "sizer": {"mu": (0.9, 1.1), "tau": (0.5, 8.0), "sigma": (0.075, 0.3)},
             "adder": {"mu": (0.9, 1.1), "tau": (0.5, 8.0), "sigma": (0.075, 0.3)},
