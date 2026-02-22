@@ -25,7 +25,7 @@ Default (per-dataset):
   One joint MLE across all lineages of a dataset to find a shared theta_u.
   Output: one row per dataset in args.out / args.summary.
 
---per-lineage:
+--perLineage:
   Each lineage is treated as an independent dataset: normalization is performed
   per lineage (U0 = median(xd), T0 = median(T) for that lineage only), and a
   separate MLE is solved per lineage.  Results are written to a distinct CSV
@@ -1281,7 +1281,7 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
 ) -> str:
     """
     Dataset-level GT-vs-MLE scatter plots (dimensionless), ONLY for datasets where
-    per-lineage GT θu values are identical across the dataset (within tolerance).
+    perLineage GT θu values are identical across the dataset (within tolerance).
 
     - Reads dataset-level MLE outputs from results_csv_path (one row per dataset).
     - For each dataset, loads gt_theta_u_list from the dataset file (.pt/.pkl) and checks:
@@ -1554,7 +1554,7 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
 
         fig.suptitle(
             f"Dataset-level GT vs MLE (dimensionless) — truth={truth}\n"
-            f"(only datasets with identical per-lineage GT θu)",
+            f"(only datasets with identical perLineage GT θu)",
             fontsize=13,
         )
 
@@ -3409,7 +3409,7 @@ def main():
         help=(
             "Output CSV for per-cell log-likelihood under sizer MLE theta "
             "(default: <out_dir>/ml_per_lineage_cell_ll_sizer.csv). "
-            "Only written when --per-lineage is active."
+            "Only written when --perLineage is active."
         ),
     )
     ap.add_argument(
@@ -3418,7 +3418,7 @@ def main():
         help=(
             "Output CSV for per-cell log-likelihood under adder MLE theta "
             "(default: <out_dir>/ml_per_lineage_cell_ll_adder.csv). "
-            "Only written when --per-lineage is active."
+            "Only written when --perLineage is active."
         ),
     )
     args = ap.parse_args()
@@ -3761,9 +3761,9 @@ def main():
     print(f"Saved dataset-level summary plots to: {plot_dir}")
 
     # ----------------------------------------------------------------
-    # Per-lineage mode (--per-lineage)
+    # Per-lineage mode (--perLineage)
     # ----------------------------------------------------------------
-    if args.per_lineage:
+    if args.perLineage:
         # Distinct output CSV so we don't overwrite per-dataset results
         pl_out = os.path.join(
             os.path.dirname(os.path.abspath(args.out)),
@@ -3784,7 +3784,7 @@ def main():
 
             for ds_path, ds_display in zip(args.datasets, names):
                 truth = infer_truth_from_name(ds_path)
-                print(f"\n=== [per-lineage] Dataset: {ds_path} (truth={truth}) ===")
+                print(f"\n=== [perLineage] Dataset: {ds_path} (truth={truth}) ===")
 
                 obs, gt_theta_u_list, lineage_ids = load_observations_and_gt(ds_path)
                 L, _G, _ = obs.shape
@@ -3795,7 +3795,7 @@ def main():
                 ds_pl_dir = os.path.join(plot_save_dir, ds_safe, "per_lineage")
                 ds_pooled_dir = os.path.join(plot_save_dir, ds_safe, "pooled")
 
-                for lid in tqdm(range(n_use), desc=f"[per-lineage] {Path(ds_path).name}", unit="lin"):
+                for lid in tqdm(range(n_use), desc=f"[perLineage] {Path(ds_path).name}", unit="lin"):
                     # Normalize this lineage independently
                     obs_lin_slice = obs[lid : lid + 1]
                     try:
@@ -3894,7 +3894,7 @@ def main():
                     ds_rows.append(row)
                     all_rows.append(row)
 
-                    # Create per-lineage folder (placeholder; can hold per-lineage artefacts)
+                    # Create perLineage folder (placeholder; can hold perLineage artefacts)
                     lin_dir = os.path.join(ds_pl_dir, f"lineage_{lid}")
                     os.makedirs(lin_dir, exist_ok=True)
 
@@ -3931,7 +3931,7 @@ def main():
                         make_pooled=False, make_per_dataset=False,
                     )
 
-                    print(f"  [{ds_display}] per-lineage results: {len(ds_rows)} lineages -> {ds_csv}")
+                    print(f"  [{ds_display}] perLineage results: {len(ds_rows)} lineages -> {ds_csv}")
 
             # ---- Global pooled output ----
             if all_rows:
@@ -3968,8 +3968,8 @@ def main():
                     make_pooled=True, make_per_dataset=True,
                 )
 
-                print(f"\nSaved per-lineage (per-lineage mode) global results to: {pl_out}")
-                print(f"Saved per-lineage global summary to: {pl_global_summary_path}")
+                print(f"\nSaved perLineage (perLineage mode) global results to: {pl_out}")
+                print(f"Saved perLineage global summary to: {pl_global_summary_path}")
                 print("Global summary:", global_summary)
             else:
                 # Write empty guard file so we don't re-run on next invocation
@@ -3977,7 +3977,7 @@ def main():
                 with open(pl_global_summary_path, "w") as _f:
                     json.dump({"n_lineages_total": 0, "notes": "No valid lineages found."}, _f, indent=2)
         else:
-            print(f"[per-lineage] Skipping MLE (guard file exists): {pl_global_summary_path}")
+            print(f"[perLineage] Skipping MLE (guard file exists): {pl_global_summary_path}")
             if os.path.exists(pl_out):
                 # Re-generate plots from existing CSV
                 plot_ml_summary_from_csv(
@@ -3989,7 +3989,7 @@ def main():
         # Guard: if either CSV is missing, regenerate both together (they form a coherent pair).
         if not os.path.exists(args.out_cell_ll_sizer) or not os.path.exists(args.out_cell_ll_adder):
             if not os.path.exists(pl_out):
-                print(f"[per-cell LL] Skipping: per-lineage results not found at {pl_out}")
+                print(f"[per-cell LL] Skipping: perLineage results not found at {pl_out}")
             else:
                 print(f"[per-cell LL] Generating per-cell LL CSVs from {pl_out} ...")
                 pl_df = pd.read_csv(pl_out)
