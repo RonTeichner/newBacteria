@@ -2813,6 +2813,7 @@ def train_mlp_and_plot_gengamma_w1(
     model_out_name: str = "mlp_gengamma_predictor.pt",
     scalers_out_name: str = "mlp_gengamma_scalers.npz",
     val_predictions_out_name: str = "mlp_gengamma_val_predictions.csv",
+    train_predictions_out_name: str = "mlp_gengamma_train_predictions.csv",
 ) -> dict:
     """
     Trains a single MLP to perform MSE regression on generalized gamma parameters
@@ -3031,15 +3032,37 @@ def train_mlp_and_plot_gengamma_w1(
     val_pred_path = os.path.join(out_dir, val_predictions_out_name)
     val_df.to_csv(val_pred_path, index=False)
 
+    # ------------------------ Training predictions CSV ------------------------
+    model.eval()
+    with torch.no_grad():
+        Yhat_tr_scaled = model(Xtr_t.to(device)).cpu().numpy()
+    Yhat_tr = y_scaler.inverse_transform(Yhat_tr_scaled)  # [log_a, log_c, log_scale]
+    a_pred_tr = np.exp(Yhat_tr[:, 0])
+    c_pred_tr = np.exp(Yhat_tr[:, 1])
+    s_pred_tr = np.exp(Yhat_tr[:, 2])
+
+    train_df = df_valid.iloc[idx_tr][base_cols].copy().reset_index(drop=True)
+    train_df["a"] = a_true[idx_tr]
+    train_df["c"] = c_true[idx_tr]
+    train_df["scale"] = s_true[idx_tr]
+    train_df["a_pred"] = a_pred_tr
+    train_df["c_pred"] = c_pred_tr
+    train_df["scale_pred"] = s_pred_tr
+
+    train_pred_path = os.path.join(out_dir, train_predictions_out_name)
+    train_df.to_csv(train_pred_path, index=False)
+
     print(f"✓ Saved model:            {model_path}")
     print(f"✓ Saved scalers:          {scaler_path}")
     print(f"✓ Saved val predictions:  {val_pred_path}")
+    print(f"✓ Saved train predictions: {train_pred_path}")
 
     return {
         "mechanism": mechanism,
         "model_path": model_path,
         "scalers_path": scaler_path,
         "val_predictions_path": val_pred_path,
+        "train_predictions_path": train_pred_path,
         "best_epoch": int(best_epoch),
         "best_val_loss": float(best_val),
     }
@@ -3050,6 +3073,7 @@ def plot_w1_from_val_predictions(
     dirs: dict,
     *,
     val_predictions_name: str = "mlp_gengamma_val_predictions.csv",
+    train_predictions_name: str = "mlp_gengamma_train_predictions.csv",
     n_samples: int = 100_000,
     use_true_vs_true: bool = False,
     plot_name: str = "mlp_gengamma_w1_val_analysis.png",
@@ -3071,6 +3095,9 @@ def plot_w1_from_val_predictions(
         Directory dict as returned by create_output_directories.
     val_predictions_name : str
         Filename of the validation predictions CSV inside dirs['mechanism'].
+    train_predictions_name : str
+        Filename of the training predictions CSV inside dirs['mechanism'].
+        If the file does not exist, the train curve is skipped gracefully.
     n_samples : int
         Number of random samples to draw per distribution pair for W1 estimation.
     use_true_vs_true : bool
@@ -3087,7 +3114,9 @@ def plot_w1_from_val_predictions(
     dict with keys: mechanism, plot_path, use_true_vs_true, n_samples,
                     n_valid, n_skipped, w1_mean, w1_median, w1_q95, w1_values,
                     and optionally lr_n_valid, lr_n_skipped, lr_w1_mean,
-                    lr_w1_median, lr_w1_q95, lr_w1_values.
+                    lr_w1_median, lr_w1_q95, lr_w1_values,
+                    train_n_valid, train_n_skipped, train_w1_mean,
+                    train_w1_median, train_w1_q95, train_w1_values.
     """
     import re
     import scipy.stats
@@ -3301,6 +3330,39 @@ def plot_w1_from_val_predictions(
                 w1_lr_arr = np.array(lr_w1_values, dtype=float)
                 lr_n_valid = len(w1_lr_arr)
 
+    # ---- Train predictions W1 ----
+    w1_train_arr = None
+    train_n_valid = 0
+    train_n_skipped = 0
+
+    train_csv_path = os.path.join(out_dir, train_predictions_name)
+    if os.path.exists(train_csv_path):
+        df_train = pd.read_csv(train_csv_path)
+        train_w1_values = []
+        for _, row in tqdm(df_train.iterrows(), total=len(df_train), desc=f"W1 train ({mechanism})"):
+            try:
+                a = float(row["a"])
+                c = float(row["c"])
+                scale = float(row["scale"])
+
+                samples_1 = scipy.stats.gengamma.rvs(a, c, scale=scale, size=n_samples)
+
+                if use_true_vs_true:
+                    samples_2 = scipy.stats.gengamma.rvs(a, c, scale=scale, size=n_samples)
+                else:
+                    a_pred = float(row["a_pred"])
+                    c_pred = float(row["c_pred"])
+                    scale_pred = float(row["scale_pred"])
+                    samples_2 = scipy.stats.gengamma.rvs(a_pred, c_pred, scale=scale_pred, size=n_samples)
+
+                w1 = float(np.mean(np.abs(np.sort(samples_1) - np.sort(samples_2))))
+                train_w1_values.append(w1)
+            except Exception:
+                train_n_skipped += 1
+
+        w1_train_arr = np.array(train_w1_values, dtype=float)
+        train_n_valid = len(w1_train_arr)
+
     # ---- Plot ----
     mode_label = "true vs true (noise floor)" if use_true_vs_true else "true vs predicted"
     mech_upper = mechanism.upper()
@@ -3309,16 +3371,24 @@ def plot_w1_from_val_predictions(
     fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(12, 5))
 
     if n_valid > 0:
+        arrays_to_concat = [w1_arr]
         if w1_lr_arr is not None and lr_n_valid > 0:
+            arrays_to_concat.append(w1_lr_arr)
+        if w1_train_arr is not None and train_n_valid > 0:
+            arrays_to_concat.append(w1_train_arr)
+        if len(arrays_to_concat) > 1:
             shared_bins = np.histogram_bin_edges(
-                np.concatenate([w1_arr, w1_lr_arr]), bins="auto"
+                np.concatenate(arrays_to_concat), bins="auto"
             )
         else:
             shared_bins = "auto"
-        ax_pdf.hist(w1_arr, bins=shared_bins, density=True, color="tab:blue", label=f"NN (n={n_valid})", alpha=0.7)
+        ax_pdf.hist(w1_arr, bins=shared_bins, density=True, color="tab:blue", label=f"NN val (n={n_valid})", alpha=0.7)
     if w1_lr_arr is not None and lr_n_valid > 0:
         ax_pdf.hist(w1_lr_arr, bins=shared_bins, density=True, color="tab:orange",
                     label=f"Linear reg. (n={lr_n_valid})", alpha=0.7)
+    if w1_train_arr is not None and train_n_valid > 0:
+        ax_pdf.hist(w1_train_arr, bins=shared_bins, density=True, color="tab:green",
+                    label=f"NN train (n={train_n_valid})", alpha=0.7)
     ax_pdf.set_xlabel("Wasserstein-1 distance (W1)")
     ax_pdf.set_ylabel("Density")
     ax_pdf.set_title("PDF")
@@ -3329,11 +3399,15 @@ def plot_w1_from_val_predictions(
     if n_valid > 0:
         sorted_w1 = np.sort(w1_arr)
         cdf_y = np.arange(1, n_valid + 1) / n_valid
-        ax_cdf.plot(sorted_w1, cdf_y, color="tab:blue", label=f"NN (n={n_valid})")
+        ax_cdf.plot(sorted_w1, cdf_y, color="tab:blue", label=f"NN val (n={n_valid})")
     if w1_lr_arr is not None and lr_n_valid > 0:
         sorted_lr = np.sort(w1_lr_arr)
         cdf_y_lr = np.arange(1, lr_n_valid + 1) / lr_n_valid
         ax_cdf.plot(sorted_lr, cdf_y_lr, color="tab:orange", label=f"Linear reg. (n={lr_n_valid})")
+    if w1_train_arr is not None and train_n_valid > 0:
+        sorted_train = np.sort(w1_train_arr)
+        cdf_y_train = np.arange(1, train_n_valid + 1) / train_n_valid
+        ax_cdf.plot(sorted_train, cdf_y_train, color="tab:green", label=f"NN train (n={train_n_valid})")
     ax_cdf.set_xlabel("Wasserstein-1 distance (W1)")
     ax_cdf.set_ylabel("Cumulative probability")
     ax_cdf.set_ylim([0, 1.02])
@@ -3372,6 +3446,14 @@ def plot_w1_from_val_predictions(
         result["lr_w1_median"] = float(np.median(w1_lr_arr)) if lr_n_valid > 0 else float("nan")
         result["lr_w1_q95"] = float(np.percentile(w1_lr_arr, 95)) if lr_n_valid > 0 else float("nan")
         result["lr_w1_values"] = w1_lr_arr
+
+    if w1_train_arr is not None:
+        result["train_n_valid"] = train_n_valid
+        result["train_n_skipped"] = train_n_skipped
+        result["train_w1_mean"] = float(np.mean(w1_train_arr)) if train_n_valid > 0 else float("nan")
+        result["train_w1_median"] = float(np.median(w1_train_arr)) if train_n_valid > 0 else float("nan")
+        result["train_w1_q95"] = float(np.percentile(w1_train_arr, 95)) if train_n_valid > 0 else float("nan")
+        result["train_w1_values"] = w1_train_arr
 
     return result
 
