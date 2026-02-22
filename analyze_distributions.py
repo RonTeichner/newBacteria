@@ -2794,26 +2794,26 @@ def kl_gengamma_scipy_params(
 
 
 def w1_gengamma_loss(
-    a_true, c_true, s_true,   # (B,) true params — treated as constants
+    a_true, c_true, s_true,   # (B,) true params — treated as constants (detached)
     a_pred, c_pred, s_pred,   # (B,) predicted params — gradients flow through these
-    n_quad=500,
+    n_samples=500,
     eps=1e-12,
 ):
     """
     Differentiable W1 distance between two generalized gamma distributions
-    (SciPy parameterization: gengamma(a, c, scale=s)).
+    using the reparameterization trick.
 
-    W1(F_true, F_pred) = integral_0^inf |F_true(x) - F_pred(x)| dx
+    GenGamma(a, c, s) samples: X = s * Z^(1/c) where Z ~ Gamma(a, 1)
 
-    CDF: F(x; a, c, s) = torch.special.gammainc(a, (x/s)^c)
-
-    Uses per-sample adaptive trapezoidal quadrature on [0, x_max].
-    Returns the mean W1 across the batch.
+    W1 is computed as mean(|sort(x_pred) - sort(x_true)|) per sample pair,
+    then averaged across the batch.
     """
+    # Detach true params — no gradient through these
     a_true = a_true.detach()
     c_true = c_true.detach()
     s_true = s_true.detach()
 
+    # Clamp for numerical safety
     a_true = torch.clamp(a_true, min=eps)
     c_true = torch.clamp(c_true, min=eps)
     s_true = torch.clamp(s_true, min=eps)
@@ -2821,29 +2821,19 @@ def w1_gengamma_loss(
     c_pred = torch.clamp(c_pred, min=eps)
     s_pred = torch.clamp(s_pred, min=eps)
 
-    # Per-sample upper bound derived from the true distribution
-    # x_max = s_true * clamp(a_true + 3*sqrt(a_true), min=1)^(1/c_true)
-    inner = torch.clamp(a_true + 3.0 * torch.sqrt(a_true), min=1.0)
-    x_max = s_true * torch.pow(inner, 1.0 / c_true)  # (B,)
+    # Sample from true generalized gamma (no gradient needed)
+    with torch.no_grad():
+        z_true = torch.distributions.Gamma(a_true, rate=torch.ones_like(a_true)).sample((n_samples,))  # (n_samples, B)
+        x_true = s_true.unsqueeze(0) * z_true.pow(1.0 / c_true.unsqueeze(0))  # (n_samples, B)
+        x_true_sorted = torch.sort(x_true, dim=0).values  # (n_samples, B)
 
-    # Build quadrature grid: (B, n_quad)
-    t = torch.linspace(0.0, 1.0, n_quad, device=a_true.device, dtype=a_true.dtype)  # (n_quad,)
-    # x shape: (B, n_quad)
-    x = x_max.unsqueeze(1) * t.unsqueeze(0)  # (B, n_quad)
+    # Sample from predicted generalized gamma (differentiable via rsample)
+    z_pred = torch.distributions.Gamma(a_pred, rate=torch.ones_like(a_pred)).rsample((n_samples,))  # (n_samples, B)
+    x_pred = s_pred.unsqueeze(0) * z_pred.pow(1.0 / c_pred.unsqueeze(0))  # (n_samples, B)
+    x_pred_sorted = torch.sort(x_pred, dim=0).values  # (n_samples, B)
 
-    # CDF of true distribution (no gradient)
-    u_true = torch.clamp((x / s_true.unsqueeze(1)) ** c_true.unsqueeze(1), max=1e6)
-    F_true = torch.special.gammainc(a_true.unsqueeze(1).expand_as(u_true), u_true)
-
-    # CDF of predicted distribution (gradients flow here)
-    u_pred = torch.clamp((x / s_pred.unsqueeze(1)) ** c_pred.unsqueeze(1), max=1e6)
-    F_pred = torch.special.gammainc(a_pred.unsqueeze(1).expand_as(u_pred), u_pred)
-
-    diff = torch.abs(F_true - F_pred)  # (B, n_quad)
-
-    # Trapezoidal rule: sum (diff_i + diff_{i+1}) / 2 * dx_i
-    dx = x[:, 1:] - x[:, :-1]  # (B, n_quad-1)
-    w1_per_sample = (0.5 * (diff[:, :-1] + diff[:, 1:]) * dx).sum(dim=1)  # (B,)
+    # W1 = mean |sorted_pred - sorted_true| per batch element, then mean over batch
+    w1_per_sample = (x_pred_sorted - x_true_sorted).abs().mean(dim=0)  # (B,)
 
     return w1_per_sample.mean()
 
@@ -2866,7 +2856,7 @@ def train_mlp_and_plot_gengamma_w1(
     phase2_epochs: int = 200,
     phase2_lr: float = 1e-4,
     phase2_patience: int = 50,
-    n_quad: int = 500,
+    n_samples_w1: int = 500,
     w1_alpha: float = 1.0,
     # --- Numerical safety
     eps: float = 1e-12,
@@ -3090,7 +3080,7 @@ def train_mlp_and_plot_gengamma_w1(
                 a_t = torch.exp(y_true[:, 0])
                 c_t = torch.exp(y_true[:, 1])
                 s_t = torch.exp(y_true[:, 2])
-                w1_loss = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_quad=n_quad)
+                w1_loss = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_samples=n_samples_w1)
                 if use_mixed_loss:
                     mse_loss = loss_fn(yhat_scaled, yb)
                     loss = w1_alpha * w1_loss + (1.0 - w1_alpha) * mse_loss
@@ -3115,7 +3105,7 @@ def train_mlp_and_plot_gengamma_w1(
                     a_t = torch.exp(y_true[:, 0])
                     c_t = torch.exp(y_true[:, 1])
                     s_t = torch.exp(y_true[:, 2])
-                    batch_w1 = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_quad=n_quad)
+                    batch_w1 = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_samples=n_samples_w1)
                     va_w1_sum += float(batch_w1.item()) * xb.shape[0]
                     va_w1_n += xb.shape[0]
 
@@ -4124,7 +4114,7 @@ Examples:
                 phase2_epochs=500,
                 phase2_lr=3e-5,
                 phase2_patience=100,
-                n_quad=500,
+                n_samples_w1=500,
                 w1_alpha=1.0,
             )
 
