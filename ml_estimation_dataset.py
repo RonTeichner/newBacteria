@@ -19,6 +19,31 @@ a separate MLE per lineage, it solves ONE MLE per dataset (shared theta_u across
 Outputs are saved with DIFFERENT names and to DIFFERENT folders than ml_estimation.py
 to avoid overwriting lineage-level results.
 
+Modes
+-----
+Default (per-dataset):
+  One joint MLE across all lineages of a dataset to find a shared theta_u.
+  Output: one row per dataset in args.out / args.summary.
+
+--per-lineage:
+  Each lineage is treated as an independent dataset: normalization is performed
+  per lineage (U0 = median(xd), T0 = median(T) for that lineage only), and a
+  separate MLE is solved per lineage.  Results are written to a distinct CSV
+  (ml_per_lineage_results_v2.csv) and to a per_lineage/ subfolder tree:
+
+    <outdirName>/
+    ├── <dataset_1>/
+    │   ├── per_lineage/
+    │   │   ├── lineage_0/   ← placeholder folder per lineage
+    │   │   └── ...
+    │   └── pooled/          ← pooled results for dataset_1
+    ├── <dataset_2>/
+    │   ├── per_lineage/
+    │   └── pooled/
+    └── pooled/              ← global pooled results across all datasets
+
+  The existing per-dataset output (args.out / args.summary) is still produced.
+
 Assumptions:
 - A dataset contains L lineages that are conditionally independent given theta_u.
 - Within each lineage, the log-likelihood is ll = ll0 + sum_k log f_FPT(T_k | features_k, theta_u),
@@ -37,6 +62,7 @@ This script reuses the same:
 #from __future__ import annotations
 
 import argparse
+import json
 import os
 import pickle
 from pathlib import Path
@@ -52,6 +78,14 @@ import torch.nn as nn
 
 # Use float64 for numerical robustness
 torch.set_default_dtype(torch.float64)
+
+
+# ----------------------------------------
+# Module-level helpers
+# ----------------------------------------
+def _safe_name(s: str) -> str:
+    """Return a filesystem-safe version of s (replace non-alphanumeric chars with _)."""
+    return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
 
 
 # -----------------------------
@@ -3359,6 +3393,16 @@ def main():
     ap.add_argument("--batch-size", type=int, default=200000, help="Chunk size for surrogate forward pass (dataset likelihood).")
 
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument(
+        "--per-lineage",
+        action="store_true",
+        help=(
+            "Treat each lineage as an independent dataset: normalize per lineage "
+            "and solve MLE per lineage.  Results are written to a distinct CSV "
+            "(ml_per_lineage_results_v2.csv) under a per_lineage/ subfolder tree. "
+            "The existing per-dataset output (--out / --summary) is still produced."
+        ),
+    )
     args = ap.parse_args()
 
     # Derive display names early (needed before the ML loop)
@@ -3553,7 +3597,6 @@ def main():
             "notes": "Dataset-level scoring excludes 'undetermined' and 'unknown' truth labels.",
         }
     
-        import json
         os.makedirs(os.path.dirname(os.path.abspath(args.summary)), exist_ok=True)
         with open(args.summary, "w") as f:
             json.dump(summary, f, indent=2)
@@ -3691,6 +3734,221 @@ def main():
     )
 
     print(f"Saved dataset-level summary plots to: {plot_dir}")
+
+    # ----------------------------------------------------------------
+    # Per-lineage mode (--per-lineage)
+    # ----------------------------------------------------------------
+    if args.per_lineage:
+        # Distinct output CSV so we don't overwrite per-dataset results
+        pl_out = os.path.join(
+            os.path.dirname(os.path.abspath(args.out)),
+            "ml_per_lineage_results_v2.csv",
+        )
+        # Per-lineage plots live under plot_save_dir / <dataset> / per_lineage|pooled
+        pl_global_pooled_dir = os.path.join(plot_save_dir, "pooled")
+        pl_global_summary_path = os.path.join(pl_global_pooled_dir, "per_lineage_summary.json")
+
+        if not os.path.exists(pl_global_summary_path):
+            rng_pl = np.random.default_rng(args.seed)
+            dev_pl = torch.device(args.device)
+
+            sur_sizer_pl = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
+            sur_adder_pl = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
+
+            all_rows: List[dict] = []
+
+            for ds_path, ds_display in zip(args.datasets, names):
+                truth = infer_truth_from_name(ds_path)
+                print(f"\n=== [per-lineage] Dataset: {ds_path} (truth={truth}) ===")
+
+                obs, gt_theta_u_list, lineage_ids = load_observations_and_gt(ds_path)
+                L, _G, _ = obs.shape
+                n_use = min(L, int(args.max_lineages))
+
+                ds_rows: List[dict] = []
+                ds_safe = _safe_name(ds_display)
+                ds_pl_dir = os.path.join(plot_save_dir, ds_safe, "per_lineage")
+                ds_pooled_dir = os.path.join(plot_save_dir, ds_safe, "pooled")
+
+                for lid in tqdm(range(n_use), desc=f"[per-lineage] {Path(ds_path).name}", unit="lin"):
+                    # Normalize this lineage independently
+                    obs_lin_slice = obs[lid : lid + 1]
+                    try:
+                        obs_n_lin, U0, T0 = normalize_dataset(obs_lin_slice)
+                    except ValueError:
+                        continue
+                    lin_np = obs_n_lin[0]  # shape (G, 4)
+
+                    lin = lineage_tensors(lin_np, device=dev_pl, alpha_cap=float(args.alpha_cap))
+                    if not lin:
+                        continue
+
+                    # Per-lineage MLE (single-element lineage list)
+                    ll_s, th_s = fit_theta_mle_dataset(
+                        [lin], "sizer", sur_sizer_pl, bounds_all["sizer"],
+                        steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                        restarts=args.restarts, presample=args.presample,
+                        presample_topk=args.presample_topk,
+                        rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
+                    )
+                    ll_a, th_a = fit_theta_mle_dataset(
+                        [lin], "adder", sur_adder_pl, bounds_all["adder"],
+                        steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                        restarts=args.restarts, presample=args.presample,
+                        presample_topk=args.presample_topk,
+                        rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
+                    )
+
+                    ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
+                    ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
+
+                    if (not ok_s) and (not ok_a):
+                        pred = "undetermined"
+                        log_r = np.nan
+                    elif ok_s and (not ok_a):
+                        pred = "sizer"
+                        log_r = np.inf
+                    elif ok_a and (not ok_s):
+                        pred = "adder"
+                        log_r = -np.inf
+                    else:
+                        log_r = ll_s - ll_a
+                        pred = "sizer" if log_r > 0 else "adder"
+
+                    # Per-lineage GT
+                    gt_mu = gt_sig = gt_tau = np.nan
+                    gt_mu_dim = gt_sig_dim = gt_tau_dim = np.nan
+                    if gt_theta_u_list is not None:
+                        gt_entry = gt_theta_u_list[lid]
+                        if isinstance(gt_entry, dict):
+                            gt_mu = float(gt_entry.get("mu_u", np.nan))
+                            gt_sig = float(gt_entry.get("sigma_u", np.nan))
+                            gt_tau = float(gt_entry.get("tau_u", np.nan))
+                            if np.isfinite(gt_mu):
+                                gt_mu_dim = gt_mu / U0
+                            if np.isfinite(gt_sig):
+                                gt_sig_dim = gt_sig / U0
+                            if np.isfinite(gt_tau):
+                                gt_tau_dim = gt_tau / T0
+
+                    row = {
+                        "dataset": ds_display,
+                        "lineage_id": int(lineage_ids[lid]),
+                        "lineage_idx": lid,
+                        "truth": truth,
+                        "pred": pred,
+                        "log_r": log_r,
+                        "ll_sizer": ll_s,
+                        "ll_adder": ll_a,
+                        "mu_hat_sizer": (np.nan if th_s is None else th_s[0]),
+                        "tau_hat_sizer": (np.nan if th_s is None else th_s[1]),
+                        "sigma_hat_sizer": (np.nan if th_s is None else th_s[2]),
+                        "mu_hat_adder": (np.nan if th_a is None else th_a[0]),
+                        "tau_hat_adder": (np.nan if th_a is None else th_a[1]),
+                        "sigma_hat_adder": (np.nan if th_a is None else th_a[2]),
+                        "U0": U0,
+                        "T0": T0,
+                        "n_cycles": int(lin["T"].shape[0]),
+                        "gt_mu_u": gt_mu,
+                        "gt_tau_u": gt_tau,
+                        "gt_sigma_u": gt_sig,
+                        "gt_mu_u_dim": gt_mu_dim,
+                        "gt_tau_u_dim": gt_tau_dim,
+                        "gt_sigma_u_dim": gt_sig_dim,
+                    }
+                    ds_rows.append(row)
+                    all_rows.append(row)
+
+                    # Create per-lineage folder (placeholder; can hold per-lineage artefacts)
+                    lin_dir = os.path.join(ds_pl_dir, f"lineage_{lid}")
+                    os.makedirs(lin_dir, exist_ok=True)
+
+                # ---- Per-dataset pooled output ----
+                if ds_rows:
+                    ds_df = pd.DataFrame(ds_rows)
+                    os.makedirs(ds_pooled_dir, exist_ok=True)
+                    ds_csv = os.path.join(ds_pooled_dir, "ml_per_lineage_results.csv")
+                    ds_df.to_csv(ds_csv, index=False)
+
+                    # Confusion stats for this dataset
+                    _conf = {"tp_sizer": 0, "tp_adder": 0, "fp_sizer": 0, "fp_adder": 0}
+                    for _r in ds_rows:
+                        _t, _p = _r["truth"], _r["pred"]
+                        if _t in ("sizer", "adder") and _p in ("sizer", "adder"):
+                            if _p == _t:
+                                _conf["tp_" + _t] += 1
+                            else:
+                                _conf["fp_" + _p] += 1
+                    _denom = sum(_conf.values())
+                    _acc = (_conf["tp_sizer"] + _conf["tp_adder"]) / _denom if _denom > 0 else None
+                    ds_summary = {
+                        "n_lineages": len(ds_rows),
+                        "n_scored": int(_denom),
+                        "accuracy_scored": _acc,
+                        **{k: int(v) for k, v in _conf.items()},
+                    }
+                    with open(os.path.join(ds_pooled_dir, "per_lineage_pooled_summary.json"), "w") as _f:
+                        json.dump(ds_summary, _f, indent=2)
+
+                    # Summary plots for this dataset
+                    plot_ml_summary_from_csv(
+                        ds_csv, save_dir=ds_pooled_dir, show=False, dpi=160,
+                        make_pooled=False, make_per_dataset=False,
+                    )
+
+                    print(f"  [{ds_display}] per-lineage results: {len(ds_rows)} lineages -> {ds_csv}")
+
+            # ---- Global pooled output ----
+            if all_rows:
+                all_df = pd.DataFrame(all_rows)
+                os.makedirs(os.path.dirname(os.path.abspath(pl_out)), exist_ok=True)
+                all_df.to_csv(pl_out, index=False)
+
+                os.makedirs(pl_global_pooled_dir, exist_ok=True)
+
+                # Global confusion
+                _gconf = {"tp_sizer": 0, "tp_adder": 0, "fp_sizer": 0, "fp_adder": 0}
+                for _r in all_rows:
+                    _t, _p = _r["truth"], _r["pred"]
+                    if _t in ("sizer", "adder") and _p in ("sizer", "adder"):
+                        if _p == _t:
+                            _gconf["tp_" + _t] += 1
+                        else:
+                            _gconf["fp_" + _p] += 1
+                _gdenom = sum(_gconf.values())
+                _gacc = (_gconf["tp_sizer"] + _gconf["tp_adder"]) / _gdenom if _gdenom > 0 else None
+                global_summary = {
+                    "n_lineages_total": len(all_rows),
+                    "n_scored": int(_gdenom),
+                    "accuracy_scored": _gacc,
+                    **{k: int(v) for k, v in _gconf.items()},
+                    "notes": f"Per-lineage mode: {len(args.datasets)} dataset(s), {len(all_rows)} lineages total.",
+                }
+                with open(pl_global_summary_path, "w") as _f:
+                    json.dump(global_summary, _f, indent=2)
+
+                # Global summary plots (pooled + per-dataset breakdowns)
+                plot_ml_summary_from_csv(
+                    pl_out, save_dir=pl_global_pooled_dir, show=False, dpi=160,
+                    make_pooled=True, make_per_dataset=True,
+                )
+
+                print(f"\nSaved per-lineage (per-lineage mode) global results to: {pl_out}")
+                print(f"Saved per-lineage global summary to: {pl_global_summary_path}")
+                print("Global summary:", global_summary)
+            else:
+                # Write empty guard file so we don't re-run on next invocation
+                os.makedirs(pl_global_pooled_dir, exist_ok=True)
+                with open(pl_global_summary_path, "w") as _f:
+                    json.dump({"n_lineages_total": 0, "notes": "No valid lineages found."}, _f, indent=2)
+        else:
+            print(f"[per-lineage] Skipping MLE (guard file exists): {pl_global_summary_path}")
+            if os.path.exists(pl_out):
+                # Re-generate plots from existing CSV
+                plot_ml_summary_from_csv(
+                    pl_out, save_dir=pl_global_pooled_dir, show=False, dpi=160,
+                    make_pooled=True, make_per_dataset=True,
+                )
 
 
 if __name__ == "__main__":
