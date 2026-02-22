@@ -4121,9 +4121,9 @@ Examples:
                 max_epochs=900,
                 patience=2000,
                 # Phase 2 (W1 loss)
-                phase2_epochs=200,
-                phase2_lr=1e-4,
-                phase2_patience=50,
+                phase2_epochs=500,
+                phase2_lr=3e-5,
+                phase2_patience=100,
                 n_quad=500,
                 w1_alpha=1.0,
             )
