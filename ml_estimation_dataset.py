@@ -3340,6 +3340,11 @@ def main():
         default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/ml_per_dataset_summary.json",
         help="Output summary JSON (dataset-level).",
     )
+    ap.add_argument(
+        "--outdirName",
+        default="summary_plots_dataset_level",
+        help="Output CSV (dataset-level results).",
+    )
 
     # Optional: batch size for surrogate evaluation inside dataset likelihood
     ap.add_argument("--batch-size", type=int, default=200000, help="Chunk size for surrogate forward pass (dataset likelihood).")
@@ -3356,7 +3361,7 @@ def main():
         names = args.names
 
     # Pooled overview plot (before any ML fitting)
-    pooled_save_dir = os.path.join(os.path.dirname(os.path.abspath(args.out)), "summary_plots_dataset_level", "POOLED")
+    pooled_save_dir = os.path.join(os.path.dirname(os.path.abspath(args.out)), args.outdirName, "POOLED")
     os.makedirs(pooled_save_dir, exist_ok=True)
     plot_pooled_dataset_overview(
         dataset_paths=args.datasets,
