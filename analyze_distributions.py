@@ -3054,12 +3054,13 @@ def train_mlp_and_plot_gengamma_w1(
     phase2_best_val_loss = None
 
     if phase2_epochs > 0:
-        print(f"Phase 2 (W1 loss): starting {phase2_epochs} epochs with lr={phase2_lr}")
+        print(f"Phase 2 (W1 loss): starting {phase2_epochs} epochs with lr={phase2_lr} (cosine annealing to 0)")
 
         y_mean_t = torch.tensor(y_scaler.mean_, dtype=torch.float32).to(device)
         y_scale_t = torch.tensor(y_scaler.scale_, dtype=torch.float32).to(device)
 
         opt2 = torch.optim.Adam(model.parameters(), lr=phase2_lr, weight_decay=weight_decay)
+        scheduler2 = torch.optim.lr_scheduler.CosineAnnealingLR(opt2, T_max=phase2_epochs, eta_min=0)
         p2_best_val = float("inf")
         p2_best_state = None
         p2_wait = 0
@@ -3110,6 +3111,8 @@ def train_mlp_and_plot_gengamma_w1(
                     va_w1_n += xb.shape[0]
 
             val_w1 = va_w1_sum / max(1, va_w1_n)
+
+            scheduler2.step()
 
             if val_w1 < p2_best_val - 1e-6:
                 p2_best_val = val_w1
@@ -4108,12 +4111,12 @@ Examples:
                 weight_decay=1e-5,
                 dropout=0.02,
                 batch_size=64,
-                max_epochs=900,
-                patience=2000,
+                max_epochs=50,
+                patience=20,
                 # Phase 2 (W1 loss)
-                phase2_epochs=500,
-                phase2_lr=3e-5,
-                phase2_patience=100,
+                phase2_epochs=1000,
+                phase2_lr=1e-3,
+                phase2_patience=200,
                 n_samples_w1=500,
                 w1_alpha=1.0,
             )
