@@ -45,6 +45,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import pickle
 from pathlib import Path
@@ -1685,7 +1686,11 @@ def _init_theta_from_values(theta: ThetaParam, bounds: Dict[str, Tuple[float, fl
 def presample_seeds(lin: Dict[str, torch.Tensor], hyp: str, surrogate: SurrogateGengamma,
                     bounds: Dict[str, Tuple[float, float]], rng: np.random.Generator,
                     n_samples: int = 300, topk: int = 10) -> List[Tuple[float, float, float]]:
-    """Randomly sample theta candidates and return top-k feasible seeds by loglik."""
+    """Sample theta candidates on a deterministic grid and return top-k feasible seeds by loglik.
+
+    Always evaluates 27,000 grid points (30×30×30 linear grid over mu, tau, sigma).
+    n_samples and rng are retained for backward compatibility but are not used.
+    """
     mu_lo, mu_hi = bounds["mu"]
     tau_lo, tau_hi = bounds["tau"]
     sig_lo, sig_hi = bounds["sigma"]
@@ -1693,15 +1698,15 @@ def presample_seeds(lin: Dict[str, torch.Tensor], hyp: str, surrogate: Surrogate
     device = lin["xb"].device
     dtype = torch.get_default_dtype()
 
-    cands = []
-    for _ in range(int(n_samples)):
-        mu = float(rng.uniform(mu_lo, mu_hi))
-        tau = float(np.exp(rng.uniform(np.log(tau_lo), np.log(tau_hi))))
-        sig = float(np.exp(rng.uniform(np.log(sig_lo), np.log(sig_hi))))
+    mu_grid = np.linspace(mu_lo, mu_hi, 30)
+    tau_grid = np.linspace(tau_lo, tau_hi, 30)
+    sig_grid = np.linspace(sig_lo, sig_hi, 30)
 
-        mu_t = torch.tensor(mu, device=device, dtype=dtype)
-        tau_t = torch.tensor(tau, device=device, dtype=dtype)
-        sig_t = torch.tensor(sig, device=device, dtype=dtype)
+    cands = []
+    for mu, tau, sig in itertools.product(mu_grid, tau_grid, sig_grid):
+        mu_t = torch.tensor(float(mu), device=device, dtype=dtype)
+        tau_t = torch.tensor(float(tau), device=device, dtype=dtype)
+        sig_t = torch.tensor(float(sig), device=device, dtype=dtype)
 
         with torch.no_grad():
             ll = loglik_lineage((mu_t, tau_t, sig_t), hyp, lin, surrogate)
