@@ -3467,298 +3467,299 @@ def main():
         "adder": {"mu": (0.45, 0.55), "tau": (0.5, 8.0), "sigma": (0.0375, 0.15)},
     }
 
-    if not(os.path.exists(args.summary)):
-        rng = np.random.default_rng(args.seed)
-        dev = torch.device(args.device)
+    if not args.perLineage:
+        if not(os.path.exists(args.summary)):
+            rng = np.random.default_rng(args.seed)
+            dev = torch.device(args.device)
     
-        # Load surrogates
-        sur_sizer = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
-        sur_adder = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
+            # Load surrogates
+            sur_sizer = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
+            sur_adder = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
     
     
-        # Results: one row per dataset
-        rows = []
-        conf = {"tp_sizer": 0, "tp_adder": 0, "fp_sizer": 0, "fp_adder": 0, "n_scored": 0}
+            # Results: one row per dataset
+            rows = []
+            conf = {"tp_sizer": 0, "tp_adder": 0, "fp_sizer": 0, "fp_adder": 0, "n_scored": 0}
     
-        # dataset display names (already computed above)
+            # dataset display names (already computed above)
     
-        for ds_path, ds_display in zip(args.datasets, names):
-            truth = infer_truth_from_name(ds_path)
-            print(f"\n=== Dataset: {ds_path} (truth={truth}) ===")
+            for ds_path, ds_display in zip(args.datasets, names):
+                truth = infer_truth_from_name(ds_path)
+                print(f"\n=== Dataset: {ds_path} (truth={truth}) ===")
     
-            obs, gt_theta_u_list, lineage_ids = load_observations_and_gt(ds_path)
-            obs_n, U0, T0 = normalize_dataset(obs)
-            L, G, _ = obs_n.shape
-            print(f"Loaded obs: lineages={L}, generations(max)={G}. Normalization U0={U0:.4g}, T0={T0:.4g}")
+                obs, gt_theta_u_list, lineage_ids = load_observations_and_gt(ds_path)
+                obs_n, U0, T0 = normalize_dataset(obs)
+                L, G, _ = obs_n.shape
+                print(f"Loaded obs: lineages={L}, generations(max)={G}. Normalization U0={U0:.4g}, T0={T0:.4g}")
     
-            # Build lineage tensors for all valid lineages (or subset up to max-lineages)
-            n_use = min(L, int(args.max_lineages))
-            lineages = []
-            n_skipped = 0
-            for lid in range(n_use):
-                lin_np = obs_n[lid]
-                lin = lineage_tensors(lin_np, device=dev, alpha_cap=float(args.alpha_cap))
-                if not lin:
-                    n_skipped += 1
+                # Build lineage tensors for all valid lineages (or subset up to max-lineages)
+                n_use = min(L, int(args.max_lineages))
+                lineages = []
+                n_skipped = 0
+                for lid in range(n_use):
+                    lin_np = obs_n[lid]
+                    lin = lineage_tensors(lin_np, device=dev, alpha_cap=float(args.alpha_cap))
+                    if not lin:
+                        n_skipped += 1
+                        continue
+                    lineages.append(lin)
+    
+                print(f"Valid lineages used in fit: {len(lineages)} (skipped={n_skipped})")
+                if len(lineages) == 0:
+                    rows.append({
+                        "dataset": ds_display,
+                        "truth": truth,
+                        "pred": "undetermined",
+                        "log_r": np.nan,
+                        "ll_sizer": np.nan,
+                        "ll_adder": np.nan,
+                        "mu_hat_sizer": np.nan,
+                        "tau_hat_sizer": np.nan,
+                        "sigma_hat_sizer": np.nan,
+                        "mu_hat_adder": np.nan,
+                        "tau_hat_adder": np.nan,
+                        "sigma_hat_adder": np.nan,
+                        "U0": U0, "T0": T0,
+                        "n_lineages_total": int(L),
+                        "n_lineages_used": 0,
+                        "n_skipped": int(n_skipped),
+                    })
                     continue
-                lineages.append(lin)
     
-            print(f"Valid lineages used in fit: {len(lineages)} (skipped={n_skipped})")
-            if len(lineages) == 0:
+                # Fit dataset-level MLE for each hypothesis
+                ll_s, th_s = fit_theta_mle_dataset(
+                    lineages, "sizer", sur_sizer, bounds_all["sizer"],
+                    steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                    restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                    rng=rng, verbose=args.verbose, batch_size=int(args.batch_size)
+                )
+    
+                ll_a, th_a = fit_theta_mle_dataset(
+                    lineages, "adder", sur_adder, bounds_all["adder"],
+                    steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                    restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                    rng=rng, verbose=args.verbose, batch_size=int(args.batch_size)
+                )
+    
+                ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
+                ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
+    
+                if (not ok_s) and (not ok_a):
+                    pred = "undetermined"
+                    log_r = np.nan
+                elif ok_s and (not ok_a):
+                    pred = "sizer"
+                    log_r = np.inf
+                elif ok_a and (not ok_s):
+                    pred = "adder"
+                    log_r = -np.inf
+                else:
+                    log_r = ll_s - ll_a
+                    pred = "sizer" if log_r > 0 else "adder"
+    
+                # Update confusion stats (dataset-level)
+                if truth in ("sizer", "adder") and pred in ("sizer", "adder"):
+                    conf["n_scored"] += 1
+                    if pred == truth:
+                        if truth == "sizer":
+                            conf["tp_sizer"] += 1
+                        else:
+                            conf["tp_adder"] += 1
+                    else:
+                        if pred == "sizer":
+                            conf["fp_sizer"] += 1
+                        else:
+                            conf["fp_adder"] += 1
+    
+                # Try to summarize GT if synthetic provides it
+                gt_mu, gt_tau, gt_sig, gt_mu_dim, gt_tau_dim, gt_sig_dim = _try_dataset_gt(gt_theta_u_list, U0, T0)
+    
                 rows.append({
                     "dataset": ds_display,
                     "truth": truth,
-                    "pred": "undetermined",
-                    "log_r": np.nan,
-                    "ll_sizer": np.nan,
-                    "ll_adder": np.nan,
-                    "mu_hat_sizer": np.nan,
-                    "tau_hat_sizer": np.nan,
-                    "sigma_hat_sizer": np.nan,
-                    "mu_hat_adder": np.nan,
-                    "tau_hat_adder": np.nan,
-                    "sigma_hat_adder": np.nan,
-                    "U0": U0, "T0": T0,
+                    "pred": pred,
+                    "log_r": log_r,
+                    "ll_sizer": ll_s,
+                    "ll_adder": ll_a,
+                    "mu_hat_sizer": (np.nan if th_s is None else th_s[0]),
+                    "tau_hat_sizer": (np.nan if th_s is None else th_s[1]),
+                    "sigma_hat_sizer": (np.nan if th_s is None else th_s[2]),
+                    "mu_hat_adder": (np.nan if th_a is None else th_a[0]),
+                    "tau_hat_adder": (np.nan if th_a is None else th_a[1]),
+                    "sigma_hat_adder": (np.nan if th_a is None else th_a[2]),
+                    "U0": U0,
+                    "T0": T0,
                     "n_lineages_total": int(L),
-                    "n_lineages_used": 0,
+                    "n_lineages_used": int(len(lineages)),
                     "n_skipped": int(n_skipped),
+    
+                    # optional GT summaries (mostly for synthetic)
+                    "gt_mu_u": gt_mu,
+                    "gt_tau_u": gt_tau,
+                    "gt_sigma_u": gt_sig,
+                    "gt_mu_u_dim": gt_mu_dim,
+                    "gt_tau_u_dim": gt_tau_dim,
+                    "gt_sigma_u_dim": gt_sig_dim,
                 })
-                continue
     
-            # Fit dataset-level MLE for each hypothesis
-            ll_s, th_s = fit_theta_mle_dataset(
-                lineages, "sizer", sur_sizer, bounds_all["sizer"],
-                steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size)
-            )
+                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}")
     
-            ll_a, th_a = fit_theta_mle_dataset(
-                lineages, "adder", sur_adder, bounds_all["adder"],
-                steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size)
-            )
+            # Write CSV
+            out_df = pd.DataFrame(rows)
+            os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+            out_df.to_csv(args.out, index=False)
     
-            ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
-            ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
+            # Write summary JSON
+            denom = conf["tp_sizer"] + conf["tp_adder"] + conf["fp_sizer"] + conf["fp_adder"]
+            acc = (conf["tp_sizer"] + conf["tp_adder"]) / denom if denom > 0 else None
+            summary = {
+                "n_datasets": int(len(rows)),
+                "n_scored": int(conf["n_scored"]),
+                "accuracy_scored": acc,
+                "tp_sizer": int(conf["tp_sizer"]),
+                "tp_adder": int(conf["tp_adder"]),
+                "fp_sizer": int(conf["fp_sizer"]),
+                "fp_adder": int(conf["fp_adder"]),
+                "notes": "Dataset-level scoring excludes 'undetermined' and 'unknown' truth labels.",
+            }
     
-            if (not ok_s) and (not ok_a):
-                pred = "undetermined"
-                log_r = np.nan
-            elif ok_s and (not ok_a):
-                pred = "sizer"
-                log_r = np.inf
-            elif ok_a and (not ok_s):
-                pred = "adder"
-                log_r = -np.inf
-            else:
-                log_r = ll_s - ll_a
-                pred = "sizer" if log_r > 0 else "adder"
+            os.makedirs(os.path.dirname(os.path.abspath(args.summary)), exist_ok=True)
+            with open(args.summary, "w") as f:
+                json.dump(summary, f, indent=2)
     
-            # Update confusion stats (dataset-level)
-            if truth in ("sizer", "adder") and pred in ("sizer", "adder"):
-                conf["n_scored"] += 1
-                if pred == truth:
-                    if truth == "sizer":
-                        conf["tp_sizer"] += 1
-                    else:
-                        conf["tp_adder"] += 1
-                else:
-                    if pred == "sizer":
-                        conf["fp_sizer"] += 1
-                    else:
-                        conf["fp_adder"] += 1
-    
-            # Try to summarize GT if synthetic provides it
-            gt_mu, gt_tau, gt_sig, gt_mu_dim, gt_tau_dim, gt_sig_dim = _try_dataset_gt(gt_theta_u_list, U0, T0)
-    
-            rows.append({
-                "dataset": ds_display,
-                "truth": truth,
-                "pred": pred,
-                "log_r": log_r,
-                "ll_sizer": ll_s,
-                "ll_adder": ll_a,
-                "mu_hat_sizer": (np.nan if th_s is None else th_s[0]),
-                "tau_hat_sizer": (np.nan if th_s is None else th_s[1]),
-                "sigma_hat_sizer": (np.nan if th_s is None else th_s[2]),
-                "mu_hat_adder": (np.nan if th_a is None else th_a[0]),
-                "tau_hat_adder": (np.nan if th_a is None else th_a[1]),
-                "sigma_hat_adder": (np.nan if th_a is None else th_a[2]),
-                "U0": U0,
-                "T0": T0,
-                "n_lineages_total": int(L),
-                "n_lineages_used": int(len(lineages)),
-                "n_skipped": int(n_skipped),
-    
-                # optional GT summaries (mostly for synthetic)
-                "gt_mu_u": gt_mu,
-                "gt_tau_u": gt_tau,
-                "gt_sigma_u": gt_sig,
-                "gt_mu_u_dim": gt_mu_dim,
-                "gt_tau_u_dim": gt_tau_dim,
-                "gt_sigma_u_dim": gt_sig_dim,
-            })
-    
-            print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}")
-    
-        # Write CSV
-        out_df = pd.DataFrame(rows)
-        os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-        out_df.to_csv(args.out, index=False)
-    
-        # Write summary JSON
-        denom = conf["tp_sizer"] + conf["tp_adder"] + conf["fp_sizer"] + conf["fp_adder"]
-        acc = (conf["tp_sizer"] + conf["tp_adder"]) / denom if denom > 0 else None
-        summary = {
-            "n_datasets": int(len(rows)),
-            "n_scored": int(conf["n_scored"]),
-            "accuracy_scored": acc,
-            "tp_sizer": int(conf["tp_sizer"]),
-            "tp_adder": int(conf["tp_adder"]),
-            "fp_sizer": int(conf["fp_sizer"]),
-            "fp_adder": int(conf["fp_adder"]),
-            "notes": "Dataset-level scoring excludes 'undetermined' and 'unknown' truth labels.",
-        }
-    
-        os.makedirs(os.path.dirname(os.path.abspath(args.summary)), exist_ok=True)
-        with open(args.summary, "w") as f:
-            json.dump(summary, f, indent=2)
-    
-        print(f"\nSaved dataset-level results to: {args.out}")
-        print(f"Saved dataset-level summary to: {args.summary}")
-        print("Summary:", summary)
+            print(f"\nSaved dataset-level results to: {args.out}")
+            print(f"Saved dataset-level summary to: {args.summary}")
+            print("Summary:", summary)
 
-    # Plots (saved to a different folder name than lineage-level)
-    plot_dir = plot_ml_summary_from_csv(args.out, save_dir=plot_save_dir, show=False, dpi=160)
-    # Existing basic summary plots
+        # Plots (saved to a different folder name than lineage-level)
+        plot_dir = plot_ml_summary_from_csv(args.out, save_dir=plot_save_dir, show=False, dpi=160)
+        # Existing basic summary plots
     
 
-    # (5) Per-cell LL distributions (2x2)
-    plot_per_cell_ll_distributions_dataset_level(
-        results_csv_path=args.out,
-        datasets=args.datasets,
-        names=args.names,
-        model_sizer=args.model_sizer,
-        scaler_sizer=args.scaler_sizer,
-        model_adder=args.model_adder,
-        scaler_adder=args.scaler_adder,
-        device=args.device,
-        bins=60,
-        include_initial=False,          # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
-        max_cells_per_dataset=None,
-        alpha_cap=float(args.alpha_cap),
-        save_dir=plot_save_dir,
-    )
+        # (5) Per-cell LL distributions (2x2)
+        plot_per_cell_ll_distributions_dataset_level(
+            results_csv_path=args.out,
+            datasets=args.datasets,
+            names=args.names,
+            model_sizer=args.model_sizer,
+            scaler_sizer=args.scaler_sizer,
+            model_adder=args.model_adder,
+            scaler_adder=args.scaler_adder,
+            device=args.device,
+            bins=60,
+            include_initial=False,          # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+            max_cells_per_dataset=None,
+            alpha_cap=float(args.alpha_cap),
+            save_dir=plot_save_dir,
+        )
 
-    # (6) Overlay LL distributions (1x2)
-    plot_per_cell_ll_overlay_dataset_level(
-        results_csv_path=args.out,
-        datasets=args.datasets,
-        names=args.names,
-        model_sizer=args.model_sizer,
-        scaler_sizer=args.scaler_sizer,
-        model_adder=args.model_adder,
-        scaler_adder=args.scaler_adder,
-        device=args.device,
-        bins=80,
-        include_initial=False,          # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
-        max_cells_per_dataset=None,
-        alpha_cap=float(args.alpha_cap),
-        save_dir=plot_save_dir,
-    )
+        # (6) Overlay LL distributions (1x2)
+        plot_per_cell_ll_overlay_dataset_level(
+            results_csv_path=args.out,
+            datasets=args.datasets,
+            names=args.names,
+            model_sizer=args.model_sizer,
+            scaler_sizer=args.scaler_sizer,
+            model_adder=args.model_adder,
+            scaler_adder=args.scaler_adder,
+            device=args.device,
+            bins=80,
+            include_initial=False,          # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+            max_cells_per_dataset=None,
+            alpha_cap=float(args.alpha_cap),
+            save_dir=plot_save_dir,
+        )
 
-    # (7) Per-cell ratio distributions (1x2)
-    plot_per_cell_ll_ratio_distributions_dataset_level(
-        results_csv_path=args.out,
-        datasets=args.datasets,
-        names=args.names,
-        model_sizer=args.model_sizer,
-        scaler_sizer=args.scaler_sizer,
-        model_adder=args.model_adder,
-        scaler_adder=args.scaler_adder,
-        device=args.device,
-        bins=80,
-        include_initial=True,           # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
-        max_cells_per_dataset=None,
-        alpha_cap=float(args.alpha_cap),
-        save_dir=plot_save_dir,
-    )
+        # (7) Per-cell ratio distributions (1x2)
+        plot_per_cell_ll_ratio_distributions_dataset_level(
+            results_csv_path=args.out,
+            datasets=args.datasets,
+            names=args.names,
+            model_sizer=args.model_sizer,
+            scaler_sizer=args.scaler_sizer,
+            model_adder=args.model_adder,
+            scaler_adder=args.scaler_adder,
+            device=args.device,
+            bins=80,
+            include_initial=True,           # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+            max_cells_per_dataset=None,
+            alpha_cap=float(args.alpha_cap),
+            save_dir=plot_save_dir,
+        )
 
-    # (8) Pooled ratio plot with per-dataset curves
-    plot_per_cell_ll_ratio_with_dataset_curves_dataset_level(
-        results_csv_path=args.out,
-        datasets=args.datasets,
-        names=args.names,
-        model_sizer=args.model_sizer,
-        scaler_sizer=args.scaler_sizer,
-        model_adder=args.model_adder,
-        scaler_adder=args.scaler_adder,
-        device=args.device,
-        bins=80,
-        include_initial=True,           # match lineage-level call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
-        max_cells_per_dataset=None,
-        alpha_cap=float(args.alpha_cap),
-        save_dir=plot_save_dir,
-    )
+        # (8) Pooled ratio plot with per-dataset curves
+        plot_per_cell_ll_ratio_with_dataset_curves_dataset_level(
+            results_csv_path=args.out,
+            datasets=args.datasets,
+            names=args.names,
+            model_sizer=args.model_sizer,
+            scaler_sizer=args.scaler_sizer,
+            model_adder=args.model_adder,
+            scaler_adder=args.scaler_adder,
+            device=args.device,
+            bins=80,
+            include_initial=True,           # match lineage-level call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+            max_cells_per_dataset=None,
+            alpha_cap=float(args.alpha_cap),
+            save_dir=plot_save_dir,
+        )
 
-    # (9) θu scatter-pair plots (across datasets)
-    plot_theta_u_scatter_pairs_dataset_level(
-        results_csv_path=args.out,
-        save_dir=plot_save_dir,
-        log_tau=False,
-        dpi=160,
-        show=False,
-    )
+        # (9) θu scatter-pair plots (across datasets)
+        plot_theta_u_scatter_pairs_dataset_level(
+            results_csv_path=args.out,
+            save_dir=plot_save_dir,
+            log_tau=False,
+            dpi=160,
+            show=False,
+        )
     
-    plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
-        results_csv_path=args.out,
-        datasets=args.datasets,
-        names=args.names,
-        save_dir=plot_save_dir,
-        dpi=160,
-        tol_abs=1e-12,
-        tol_rel=1e-6,
-        log_tau=False,
-        show=False,
-    )
+        plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
+            results_csv_path=args.out,
+            datasets=args.datasets,
+            names=args.names,
+            save_dir=plot_save_dir,
+            dpi=160,
+            tol_abs=1e-12,
+            tol_rel=1e-6,
+            log_tau=False,
+            show=False,
+        )
     
-    plot_loglik_contours_around_mle_per_dataset(
-        results_csv_path=args.out,
-        datasets=args.datasets,
-        names=args.names,
-        model_sizer=args.model_sizer,
-        scaler_sizer=args.scaler_sizer,
-        model_adder=args.model_adder,
-        scaler_adder=args.scaler_adder,
-        device=args.device,
-        grid_n=30,          # start smaller if compute is heavy
-        levels=25,
-        alpha_cap=args.alpha_cap,
-        batch_size=200000,
-        save_dir=plot_save_dir,
-    )
+        plot_loglik_contours_around_mle_per_dataset(
+            results_csv_path=args.out,
+            datasets=args.datasets,
+            names=args.names,
+            model_sizer=args.model_sizer,
+            scaler_sizer=args.scaler_sizer,
+            model_adder=args.model_adder,
+            scaler_adder=args.scaler_adder,
+            device=args.device,
+            grid_n=30,          # start smaller if compute is heavy
+            levels=25,
+            alpha_cap=args.alpha_cap,
+            batch_size=200000,
+            save_dir=plot_save_dir,
+        )
 
-    plot_loglik_contours_full_bounds_per_dataset(
-        results_csv_path=args.out,
-        datasets=args.datasets,
-        names=args.names,
-        model_sizer=args.model_sizer,
-        scaler_sizer=args.scaler_sizer,
-        model_adder=args.model_adder,
-        scaler_adder=args.scaler_adder,
-        device=args.device,
-        grid_n=30,
-        bounds_sizer=bounds_all["sizer"],
-        bounds_adder=bounds_all["adder"],
-        levels=25,
-        alpha_cap=args.alpha_cap,
-        batch_size=200000,
-        save_dir=plot_save_dir,
-    )
+        plot_loglik_contours_full_bounds_per_dataset(
+            results_csv_path=args.out,
+            datasets=args.datasets,
+            names=args.names,
+            model_sizer=args.model_sizer,
+            scaler_sizer=args.scaler_sizer,
+            model_adder=args.model_adder,
+            scaler_adder=args.scaler_adder,
+            device=args.device,
+            grid_n=30,
+            bounds_sizer=bounds_all["sizer"],
+            bounds_adder=bounds_all["adder"],
+            levels=25,
+            alpha_cap=args.alpha_cap,
+            batch_size=200000,
+            save_dir=plot_save_dir,
+        )
 
-    print(f"Saved dataset-level summary plots to: {plot_dir}")
+        print(f"Saved dataset-level summary plots to: {plot_dir}")
 
     # ----------------------------------------------------------------
     # Per-lineage mode (--perLineage)
@@ -3897,6 +3898,190 @@ def main():
                     # Create perLineage folder (placeholder; can hold perLineage artefacts)
                     lin_dir = os.path.join(ds_pl_dir, f"lineage_{lid}")
                     os.makedirs(lin_dir, exist_ok=True)
+                    # Per-lineage plots (skip if both th_s and th_a are None)
+                    if th_s is not None or th_a is not None:
+                        _dpl = 160
+                        _gn = 30
+                        _lvl = 25
+
+                        def _lin_ll_eval(mu, tau, sigma, hyp):
+                            _sur = sur_sizer_pl if hyp == "sizer" else sur_adder_pl
+                            _c = per_cell_contribs_for_lineage(
+                                hyp, lin, _sur, mu, tau, sigma, include_initial=True
+                            )
+                            _v = float(np.sum(_c))
+                            return _v if np.isfinite(_v) else -1e30
+
+                        def _eval_contour_grid(xvals, yvals, mode, hyp, th0):
+                            _mu0, _tau0, _sig0 = th0
+                            _X, _Y = np.meshgrid(xvals, yvals, indexing="xy")
+                            _Z = np.zeros_like(_X, dtype=float)
+                            for _ii in range(_X.shape[0]):
+                                for _jj in range(_X.shape[1]):
+                                    if mode == "mu_tau":
+                                        _th = (_X[_ii, _jj], _Y[_ii, _jj], _sig0)
+                                    elif mode == "mu_sig":
+                                        _th = (_X[_ii, _jj], _tau0, _Y[_ii, _jj])
+                                    else:
+                                        _th = (_mu0, _X[_ii, _jj], _Y[_ii, _jj])
+                                    _Z[_ii, _jj] = _lin_ll_eval(_th[0], _th[1], _th[2], hyp)
+                            _ll_mle = _lin_ll_eval(_mu0, _tau0, _sig0, hyp)
+                            _Z = _Z - _ll_mle
+                            return _X, _Y, _Z
+
+                        def _save_contour_fig(th0, hyp, mu_g, tau_g, sig_g, out_path):
+                            _mu0, _tau0, _sig0 = th0
+                            _fig, _axes = plt.subplots(1, 3, figsize=(17.2, 5.2), constrained_layout=True)
+                            _X, _Y, _Z = _eval_contour_grid(mu_g, tau_g, "mu_tau", hyp, th0)
+                            _cs = _axes[0].contourf(_X, _Y, _Z, levels=_lvl)
+                            _axes[0].plot([_mu0], [_tau0], "k*", ms=10, label="MLE")
+                            _axes[0].set_xlabel("mu_u (dimensionless)")
+                            _axes[0].set_ylabel("tau_u (dimensionless)")
+                            _axes[0].set_title(f"(mu, tau) vary; sigma={_sig0:.3g}")
+                            _axes[0].grid(alpha=0.25, linestyle="--")
+                            _X, _Y, _Z = _eval_contour_grid(mu_g, sig_g, "mu_sig", hyp, th0)
+                            _axes[1].contourf(_X, _Y, _Z, levels=_lvl)
+                            _axes[1].plot([_mu0], [_sig0], "k*", ms=10, label="MLE")
+                            _axes[1].set_xlabel("mu_u (dimensionless)")
+                            _axes[1].set_ylabel("sigma_u (dimensionless)")
+                            _axes[1].set_title(f"(mu, sigma) vary; tau={_tau0:.3g}")
+                            _axes[1].grid(alpha=0.25, linestyle="--")
+                            _X, _Y, _Z = _eval_contour_grid(tau_g, sig_g, "tau_sig", hyp, th0)
+                            _axes[2].contourf(_X, _Y, _Z, levels=_lvl)
+                            _axes[2].plot([_tau0], [_sig0], "k*", ms=10, label="MLE")
+                            _axes[2].set_xlabel("tau_u (dimensionless)")
+                            _axes[2].set_ylabel("sigma_u (dimensionless)")
+                            _axes[2].set_title(f"(tau, sigma) vary; mu={_mu0:.3g}")
+                            _axes[2].grid(alpha=0.25, linestyle="--")
+                            _cbar = _fig.colorbar(_cs, ax=_axes.ravel().tolist(), fraction=0.022, pad=0.02)
+                            _cbar.set_label("Δ log-likelihood (LL - LL_MLE)")
+                            for _ax in _axes:
+                                _ax.legend(frameon=False, loc="best")
+                            _fig.suptitle(
+                                f"{ds_display} lineage_{lid} — {hyp} LL contours", fontsize=13
+                            )
+                            _fig.savefig(out_path, dpi=_dpl)
+                            plt.close(_fig)
+
+                        # A) LL contours around MLE
+                        if ok_s:
+                            _mu0, _tau0, _sig0 = th_s
+                            _frac = 0.35
+                            _mu_g = np.linspace(max(_mu0 * (1 - _frac), 1e-6), _mu0 * (1 + _frac), _gn)
+                            _sig_g = np.linspace(max(_sig0 * (1 - _frac), 1e-6), _sig0 * (1 + _frac), _gn)
+                            _tau_lo = max(_tau0 * np.exp(-0.7), 1e-6)
+                            _tau_hi = _tau0 * np.exp(0.7)
+                            _tau_g = np.exp(np.linspace(np.log(_tau_lo), np.log(_tau_hi), _gn))
+                            _save_contour_fig(
+                                th_s, "sizer", _mu_g, _tau_g, _sig_g,
+                                os.path.join(lin_dir, "loglik_contours_around_mle_sizer.png"),
+                            )
+                        if ok_a:
+                            _mu0, _tau0, _sig0 = th_a
+                            _frac = 0.35
+                            _mu_g = np.linspace(max(_mu0 * (1 - _frac), 1e-6), _mu0 * (1 + _frac), _gn)
+                            _sig_g = np.linspace(max(_sig0 * (1 - _frac), 1e-6), _sig0 * (1 + _frac), _gn)
+                            _tau_lo = max(_tau0 * np.exp(-0.7), 1e-6)
+                            _tau_hi = _tau0 * np.exp(0.7)
+                            _tau_g = np.exp(np.linspace(np.log(_tau_lo), np.log(_tau_hi), _gn))
+                            _save_contour_fig(
+                                th_a, "adder", _mu_g, _tau_g, _sig_g,
+                                os.path.join(lin_dir, "loglik_contours_around_mle_adder.png"),
+                            )
+
+                        # A) LL contours over full bounds
+                        if ok_s:
+                            _b = bounds_all["sizer"]
+                            _mu_g = np.linspace(_b["mu"][0], _b["mu"][1], _gn)
+                            _sig_g = np.linspace(_b["sigma"][0], _b["sigma"][1], _gn)
+                            _tau_g = np.exp(
+                                np.linspace(np.log(_b["tau"][0]), np.log(_b["tau"][1]), _gn)
+                            )
+                            _save_contour_fig(
+                                th_s, "sizer", _mu_g, _tau_g, _sig_g,
+                                os.path.join(lin_dir, "loglik_contours_full_bounds_sizer.png"),
+                            )
+                        if ok_a:
+                            _b = bounds_all["adder"]
+                            _mu_g = np.linspace(_b["mu"][0], _b["mu"][1], _gn)
+                            _sig_g = np.linspace(_b["sigma"][0], _b["sigma"][1], _gn)
+                            _tau_g = np.exp(
+                                np.linspace(np.log(_b["tau"][0]), np.log(_b["tau"][1]), _gn)
+                            )
+                            _save_contour_fig(
+                                th_a, "adder", _mu_g, _tau_g, _sig_g,
+                                os.path.join(lin_dir, "loglik_contours_full_bounds_adder.png"),
+                            )
+
+                        # B) Per-cell LL plots
+                        _ll_s_cells = (
+                            per_cell_contribs_for_lineage(
+                                "sizer", lin, sur_sizer_pl, *th_s, include_initial=True
+                            )
+                            if ok_s else None
+                        )
+                        _ll_a_cells = (
+                            per_cell_contribs_for_lineage(
+                                "adder", lin, sur_adder_pl, *th_a, include_initial=True
+                            )
+                            if ok_a else None
+                        )
+
+                        # per_cell_ll_distributions.png
+                        _fig, _axes = plt.subplots(1, 2, figsize=(12, 4.5), constrained_layout=True)
+                        if _ll_s_cells is not None:
+                            _axes[0].bar(np.arange(len(_ll_s_cells)), _ll_s_cells, color="tab:blue")
+                            _axes[0].set_xlabel("cell_idx")
+                            _axes[0].set_ylabel("ll_cell")
+                            _axes[0].set_title(f"Sizer per-cell LL (lineage_{lid})")
+                            _axes[0].grid(alpha=0.25, axis="y", linestyle="--")
+                        else:
+                            _axes[0].set_title("Sizer (no MLE)")
+                        if _ll_a_cells is not None:
+                            _axes[1].bar(np.arange(len(_ll_a_cells)), _ll_a_cells, color="tab:orange")
+                            _axes[1].set_xlabel("cell_idx")
+                            _axes[1].set_ylabel("ll_cell")
+                            _axes[1].set_title(f"Adder per-cell LL (lineage_{lid})")
+                            _axes[1].grid(alpha=0.25, axis="y", linestyle="--")
+                        else:
+                            _axes[1].set_title("Adder (no MLE)")
+                        _fig.savefig(os.path.join(lin_dir, "per_cell_ll_distributions.png"), dpi=_dpl)
+                        plt.close(_fig)
+
+                        # per_cell_ll_overlay.png
+                        _fig, _ax = plt.subplots(1, 1, figsize=(8, 4.5), constrained_layout=True)
+                        if _ll_s_cells is not None:
+                            _ax.plot(
+                                np.arange(len(_ll_s_cells)), _ll_s_cells,
+                                label="sizer", marker="o", color="tab:blue",
+                            )
+                        if _ll_a_cells is not None:
+                            _ax.plot(
+                                np.arange(len(_ll_a_cells)), _ll_a_cells,
+                                label="adder", marker="s", color="tab:orange",
+                            )
+                        _ax.set_xlabel("cell_idx")
+                        _ax.set_ylabel("ll_cell")
+                        _ax.set_title(f"Per-cell LL overlay (lineage_{lid})")
+                        _ax.legend(frameon=False)
+                        _ax.grid(alpha=0.25, linestyle="--")
+                        _fig.savefig(os.path.join(lin_dir, "per_cell_ll_overlay.png"), dpi=_dpl)
+                        plt.close(_fig)
+
+                        # per_cell_ll_ratio.png
+                        if _ll_s_cells is not None and _ll_a_cells is not None:
+                            _m = min(len(_ll_s_cells), len(_ll_a_cells))
+                            _ratio = _ll_s_cells[:_m] - _ll_a_cells[:_m]
+                            _fig, _ax = plt.subplots(1, 1, figsize=(8, 4.5), constrained_layout=True)
+                            _ax.bar(np.arange(_m), _ratio, color="tab:blue")
+                            _ax.axhline(0, color="black", linewidth=1.0)
+                            _ax.set_xlabel("cell_idx")
+                            _ax.set_ylabel("ll_sizer - ll_adder")
+                            _ax.set_title(f"Per-cell LL ratio (lineage_{lid})")
+                            _ax.grid(alpha=0.25, axis="y", linestyle="--")
+                            _fig.savefig(os.path.join(lin_dir, "per_cell_ll_ratio.png"), dpi=_dpl)
+                            plt.close(_fig)
+
 
                 # ---- Per-dataset pooled output ----
                 if ds_rows:
