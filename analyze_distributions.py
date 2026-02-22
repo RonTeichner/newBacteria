@@ -2793,6 +2793,61 @@ def kl_gengamma_scipy_params(
     return term0 + term1 + term2 + term3
 
 
+def w1_gengamma_loss(
+    a_true, c_true, s_true,   # (B,) true params — treated as constants
+    a_pred, c_pred, s_pred,   # (B,) predicted params — gradients flow through these
+    n_quad=500,
+    eps=1e-12,
+):
+    """
+    Differentiable W1 distance between two generalized gamma distributions
+    (SciPy parameterization: gengamma(a, c, scale=s)).
+
+    W1(F_true, F_pred) = integral_0^inf |F_true(x) - F_pred(x)| dx
+
+    CDF: F(x; a, c, s) = torch.special.gammainc(a, (x/s)^c)
+
+    Uses per-sample adaptive trapezoidal quadrature on [0, x_max].
+    Returns the mean W1 across the batch.
+    """
+    a_true = a_true.detach()
+    c_true = c_true.detach()
+    s_true = s_true.detach()
+
+    a_true = torch.clamp(a_true, min=eps)
+    c_true = torch.clamp(c_true, min=eps)
+    s_true = torch.clamp(s_true, min=eps)
+    a_pred = torch.clamp(a_pred, min=eps)
+    c_pred = torch.clamp(c_pred, min=eps)
+    s_pred = torch.clamp(s_pred, min=eps)
+
+    # Per-sample upper bound derived from the true distribution
+    # x_max = s_true * clamp(a_true + 3*sqrt(a_true), min=1)^(1/c_true)
+    inner = torch.clamp(a_true + 3.0 * torch.sqrt(a_true), min=1.0)
+    x_max = s_true * torch.pow(inner, 1.0 / c_true)  # (B,)
+
+    # Build quadrature grid: (B, n_quad)
+    t = torch.linspace(0.0, 1.0, n_quad, device=a_true.device, dtype=a_true.dtype)  # (n_quad,)
+    # x shape: (B, n_quad)
+    x = x_max.unsqueeze(1) * t.unsqueeze(0)  # (B, n_quad)
+
+    # CDF of true distribution (no gradient)
+    u_true = torch.clamp((x / s_true.unsqueeze(1)) ** c_true.unsqueeze(1), max=1e6)
+    F_true = torch.special.gammainc(a_true.unsqueeze(1).expand_as(u_true), u_true)
+
+    # CDF of predicted distribution (gradients flow here)
+    u_pred = torch.clamp((x / s_pred.unsqueeze(1)) ** c_pred.unsqueeze(1), max=1e6)
+    F_pred = torch.special.gammainc(a_pred.unsqueeze(1).expand_as(u_pred), u_pred)
+
+    diff = torch.abs(F_true - F_pred)  # (B, n_quad)
+
+    # Trapezoidal rule: sum (diff_i + diff_{i+1}) / 2 * dx_i
+    dx = x[:, 1:] - x[:, :-1]  # (B, n_quad-1)
+    w1_per_sample = (0.5 * (diff[:, :-1] + diff[:, 1:]) * dx).sum(dim=1)  # (B,)
+
+    return w1_per_sample.mean()
+
+
 def train_mlp_and_plot_gengamma_w1(
     mechanism: str,
     dirs: dict,
@@ -2807,6 +2862,12 @@ def train_mlp_and_plot_gengamma_w1(
     weight_decay: float = 1e-5,
     hidden_sizes: tuple = (64, 64),
     dropout: float = 0.0,
+    # --- Phase 2 (W1 loss)
+    phase2_epochs: int = 200,
+    phase2_lr: float = 1e-4,
+    phase2_patience: int = 50,
+    n_quad: int = 500,
+    w1_alpha: float = 1.0,
     # --- Numerical safety
     eps: float = 1e-12,
     # --- Outputs
@@ -2993,7 +3054,91 @@ def train_mlp_and_plot_gengamma_w1(
     if best_state is not None:
         model.load_state_dict(best_state)
 
-    # ------------------------ Save model + scalers ------------------------
+    print(
+        f"Phase 1 complete (best_epoch={best_epoch}, best_val_mse={best_val:.6g}). "
+        f"Starting Phase 2 (W1 loss)..."
+    )
+
+    # ------------------------ Phase 2: W1 loss ------------------------
+    phase2_best_epoch = None
+    phase2_best_val_loss = None
+
+    if phase2_epochs > 0:
+        print(f"Phase 2 (W1 loss): starting {phase2_epochs} epochs with lr={phase2_lr}")
+
+        y_mean_t = torch.tensor(y_scaler.mean_, dtype=torch.float32).to(device)
+        y_scale_t = torch.tensor(y_scaler.scale_, dtype=torch.float32).to(device)
+
+        opt2 = torch.optim.Adam(model.parameters(), lr=phase2_lr, weight_decay=weight_decay)
+        p2_best_val = float("inf")
+        p2_best_state = None
+        p2_wait = 0
+        use_mixed_loss = w1_alpha < 1.0
+
+        for epoch2 in range(1, phase2_epochs + 1):
+            model.train()
+            for xb, yb in train_loader:
+                xb, yb = xb.to(device), yb.to(device)
+                opt2.zero_grad()
+                yhat_scaled = model(xb)
+                # Inverse-transform to log-space params
+                yhat = yhat_scaled * y_scale_t + y_mean_t
+                a_p = torch.exp(yhat[:, 0])
+                c_p = torch.exp(yhat[:, 1])
+                s_p = torch.exp(yhat[:, 2])
+                y_true = yb * y_scale_t + y_mean_t
+                a_t = torch.exp(y_true[:, 0])
+                c_t = torch.exp(y_true[:, 1])
+                s_t = torch.exp(y_true[:, 2])
+                w1_loss = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_quad=n_quad)
+                if use_mixed_loss:
+                    mse_loss = loss_fn(yhat_scaled, yb)
+                    loss = w1_alpha * w1_loss + (1.0 - w1_alpha) * mse_loss
+                else:
+                    loss = w1_loss
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt2.step()
+
+            model.eval()
+            va_w1_sum = 0.0
+            va_w1_n = 0
+            with torch.no_grad():
+                for xb, yb in val_loader:
+                    xb, yb = xb.to(device), yb.to(device)
+                    yhat_scaled = model(xb)
+                    yhat = yhat_scaled * y_scale_t + y_mean_t
+                    a_p = torch.exp(yhat[:, 0])
+                    c_p = torch.exp(yhat[:, 1])
+                    s_p = torch.exp(yhat[:, 2])
+                    y_true = yb * y_scale_t + y_mean_t
+                    a_t = torch.exp(y_true[:, 0])
+                    c_t = torch.exp(y_true[:, 1])
+                    s_t = torch.exp(y_true[:, 2])
+                    batch_w1 = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_quad=n_quad)
+                    va_w1_sum += float(batch_w1.item()) * xb.shape[0]
+                    va_w1_n += xb.shape[0]
+
+            val_w1 = va_w1_sum / max(1, va_w1_n)
+
+            if val_w1 < p2_best_val - 1e-6:
+                p2_best_val = val_w1
+                p2_best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                phase2_best_epoch = epoch2
+                phase2_best_val_loss = p2_best_val
+                p2_wait = 0
+            else:
+                p2_wait += 1
+                if p2_wait >= phase2_patience:
+                    break
+
+        if p2_best_state is not None:
+            model.load_state_dict(p2_best_state)
+            phase2_best_val_loss = p2_best_val
+
+        print(f"Phase 2 complete (best_epoch={phase2_best_epoch}, best_val_w1={phase2_best_val_loss:.6g}).")
+
+
     model_path = os.path.join(out_dir, model_out_name)
     torch.save({
         "state_dict": model.state_dict(),
@@ -3065,6 +3210,8 @@ def train_mlp_and_plot_gengamma_w1(
         "train_predictions_path": train_pred_path,
         "best_epoch": int(best_epoch),
         "best_val_loss": float(best_val),
+        "phase2_best_epoch": int(phase2_best_epoch) if phase2_best_epoch is not None else None,
+        "phase2_best_val_loss": float(phase2_best_val_loss) if phase2_best_val_loss is not None else None,
     }
 
 
@@ -3973,6 +4120,12 @@ Examples:
                 batch_size=64,
                 max_epochs=900,
                 patience=2000,
+                # Phase 2 (W1 loss)
+                phase2_epochs=200,
+                phase2_lr=1e-4,
+                phase2_patience=50,
+                n_quad=500,
+                w1_alpha=1.0,
             )
 
         val_pred_csv = os.path.join(dirs['mechanism'], 'mlp_gengamma_val_predictions.csv')
