@@ -1987,6 +1987,49 @@ def _logit(p: float) -> float:
     return float(np.log(p / (1 - p)))
 
 
+class TauSigmaParam(nn.Module):
+    """Unconstrained -> bounded (tau, sigma) parameterization; mu is held fixed externally."""
+
+    def __init__(self, bounds: Dict[str, Tuple[float, float]], device: torch.device):
+        super().__init__()
+        tau_lo, tau_hi = bounds["tau"]
+        sig_lo, sig_hi = bounds["sigma"]
+
+        tau_lo_safe = max(float(tau_lo), 1e-12)
+        sig_lo_safe = max(float(sig_lo), 1e-12)
+        self.log_tau_lo = float(np.log(tau_lo_safe))
+        self.log_tau_hi = float(np.log(max(float(tau_hi), tau_lo_safe * 1.01)))
+        self.log_sig_lo = float(np.log(sig_lo_safe))
+        self.log_sig_hi = float(np.log(max(float(sig_hi), sig_lo_safe * 1.01)))
+
+        dtype = torch.get_default_dtype()
+        self.p_tau = nn.Parameter(torch.tensor(0.0, device=device, dtype=dtype))
+        self.p_sig = nn.Parameter(torch.tensor(0.0, device=device, dtype=dtype))
+
+    def forward(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        s_tau = torch.sigmoid(self.p_tau)
+        s_sig = torch.sigmoid(self.p_sig)
+
+        log_tau = self.log_tau_lo + s_tau * (self.log_tau_hi - self.log_tau_lo)
+        log_sig = self.log_sig_lo + s_sig * (self.log_sig_hi - self.log_sig_lo)
+
+        return torch.exp(log_tau), torch.exp(log_sig)
+
+
+def _init_tau_sigma_from_values(ts: TauSigmaParam, bounds: Dict[str, Tuple[float, float]], tau0: float, sig0: float):
+    tau_lo, tau_hi = bounds["tau"]
+    sig_lo, sig_hi = bounds["sigma"]
+    tau0 = max(tau0, 1e-12)
+    sig0 = max(sig0, 1e-12)
+    log_tau_range = max(np.log(tau_hi) - np.log(tau_lo), 1e-12)
+    log_sig_range = max(np.log(sig_hi) - np.log(sig_lo), 1e-12)
+    s_tau = (np.log(tau0) - np.log(tau_lo)) / log_tau_range
+    s_sig = (np.log(sig0) - np.log(sig_lo)) / log_sig_range
+    with torch.no_grad():
+        ts.p_tau.copy_(torch.tensor(_logit(s_tau), device=ts.p_tau.device, dtype=ts.p_tau.dtype))
+        ts.p_sig.copy_(torch.tensor(_logit(s_sig), device=ts.p_sig.device, dtype=ts.p_sig.dtype))
+
+
 def _init_theta_from_values(theta: ThetaParam, bounds: Dict[str, Tuple[float, float]], mu0: float, tau0: float, sig0: float):
     mu_lo, mu_hi = bounds["mu"]
     tau_lo, tau_hi = bounds["tau"]
@@ -2076,21 +2119,39 @@ def fit_theta_mle_dataset(
     rng: Optional[np.random.Generator] = None,
     verbose: bool = False,
     batch_size: int = 200000,
+    n_outer_rounds: int = 6,
+    grid_points_1d: int = 100,
+    block_adam_steps: int = 200,
+    block_lbfgs_steps: int = 80,
+    final_polish_adam_steps: int = 200,
+    final_polish_lbfgs_steps: int = 100,
 ) -> Tuple[float, Optional[Tuple[float, float, float]]]:
     """
-    Maximize dataset log-likelihood for one dataset and hypothesis.
+    Maximize dataset log-likelihood for one dataset and hypothesis using
+    block coordinate ascent.
+
     Strategy:
       1) presample random candidates -> top-k seeds
-      2) local optimization from several seeds (restarts)
-      3) return best solution
+      2) For each seed, run block coordinate ascent:
+         a. Fix mu -> optimize (tau, sigma) jointly (2D Adam + L-BFGS)
+         b. Fix (tau, sigma) -> grid-search mu (1D exhaustive)
+         c. Fix (mu, tau) -> grid-search sigma (1D exhaustive)
+         Repeat for n_outer_rounds rounds.
+      3) Final joint polish on all 3 params (short Adam + L-BFGS)
+      4) Return best solution across all restarts
     """
     rng = rng if rng is not None else np.random.default_rng()
     device = lineages[0]["xb"].device
+    dtype = torch.get_default_dtype()
 
     # enforce positivity for mu due to log(mu) feature
-    mu_lo, mu_hi = bounds["mu"]
     bounds = dict(bounds)
+    mu_lo, mu_hi = bounds["mu"]
     bounds["mu"] = (max(mu_lo, 1e-6), max(mu_hi, max(mu_lo, 1e-6) * 1.01))
+
+    mu_lo, mu_hi = bounds["mu"]
+    tau_lo, tau_hi = bounds["tau"]
+    sig_lo, sig_hi = bounds["sigma"]
 
     seeds = presample_seeds_dataset(
         lineages, hyp, surrogate, bounds, rng=rng,
@@ -2102,95 +2163,132 @@ def fit_theta_mle_dataset(
 
     restarts = max(1, int(restarts))
     for r in range(restarts):
-        theta = ThetaParam(bounds, device=device, force_mu_positive=True)
-
         if r < len(seeds):
-            mu0, tau0, sig0 = seeds[r]
+            mu_cur, tau_cur, sig_cur = seeds[r]
         else:
-            mu_lo, mu_hi = bounds["mu"]
-            tau_lo, tau_hi = bounds["tau"]
-            sig_lo, sig_hi = bounds["sigma"]
-            mu0 = float(rng.uniform(mu_lo, mu_hi))
-            tau0 = float(np.exp(rng.uniform(np.log(tau_lo), np.log(tau_hi))))
-            sig0 = float(np.exp(rng.uniform(np.log(sig_lo), np.log(sig_hi))))
+            mu_cur = float(rng.uniform(mu_lo, mu_hi))
+            tau_cur = float(np.exp(rng.uniform(np.log(tau_lo), np.log(tau_hi))))
+            sig_cur = float(np.exp(rng.uniform(np.log(sig_lo), np.log(sig_hi))))
 
-        _init_theta_from_values(theta, bounds, mu0, tau0, sig0)
+        # Block coordinate ascent
+        for _outer in range(int(n_outer_rounds)):
+            # ---- Block a: fix mu, optimize (tau, sigma) jointly (2D) ----
+            mu_t = torch.tensor(mu_cur, device=device, dtype=dtype)
+            ts = TauSigmaParam(bounds, device=device)
+            _init_tau_sigma_from_values(ts, bounds, tau_cur, sig_cur)
 
-        opt = torch.optim.Adam(theta.parameters(), lr=lr)
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=int(steps), eta_min=lr * 0.01)
-        for _ in range(int(steps)):
-            opt.zero_grad(set_to_none=True)
-            mu, tau, sig = theta()
-            ll = loglik_dataset((mu, tau, sig), hyp, lineages, surrogate, batch_size=batch_size)
-            loss = -ll
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(theta.parameters(), 5.0)
-            opt.step()
-            scheduler.step()
-
-        if lbfgs_steps > 0:
-            opt2 = torch.optim.LBFGS(theta.parameters(), max_iter=int(lbfgs_steps), line_search_fn="strong_wolfe")
-
-            def closure():
-                opt2.zero_grad(set_to_none=True)
-                mu, tau, sig = theta()
-                ll = loglik_dataset((mu, tau, sig), hyp, lineages, surrogate, batch_size=batch_size)
+            opt_a = torch.optim.Adam(ts.parameters(), lr=lr)
+            sched_a = torch.optim.lr_scheduler.CosineAnnealingLR(
+                opt_a, T_max=max(1, int(block_adam_steps)), eta_min=lr * 0.01
+            )
+            for _ in range(int(block_adam_steps)):
+                opt_a.zero_grad(set_to_none=True)
+                tau_t, sig_t = ts()
+                ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size)
                 (-ll).backward()
-                return -ll
+                torch.nn.utils.clip_grad_norm_(ts.parameters(), 5.0)
+                opt_a.step()
+                sched_a.step()
+
+            if block_lbfgs_steps > 0:
+                opt_a2 = torch.optim.LBFGS(ts.parameters(), max_iter=int(block_lbfgs_steps), line_search_fn="strong_wolfe")
+
+                def _closure_a():
+                    opt_a2.zero_grad(set_to_none=True)
+                    tau_t2, sig_t2 = ts()
+                    ll2 = loglik_dataset((mu_t, tau_t2, sig_t2), hyp, lineages, surrogate, batch_size=batch_size)
+                    (-ll2).backward()
+                    return -ll2
+
+                try:
+                    opt_a2.step(_closure_a)
+                except Exception:
+                    pass
+
+            with torch.no_grad():
+                tau_t, sig_t = ts()
+                tau_cur = float(tau_t.detach().cpu())
+                sig_cur = float(sig_t.detach().cpu())
+
+            # ---- Block b: fix (tau, sigma), grid-search mu (1D) ----
+            tau_t = torch.tensor(tau_cur, device=device, dtype=dtype)
+            sig_t = torch.tensor(sig_cur, device=device, dtype=dtype)
+            mu_vals = torch.linspace(float(mu_lo), float(mu_hi), int(grid_points_1d), device=device, dtype=dtype)
+            best_mu_ll = -float("inf")
+            best_mu = mu_cur
+            with torch.no_grad():
+                for mu_v in mu_vals:
+                    ll_v = loglik_dataset((mu_v, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size)
+                    llv = float(ll_v.detach().cpu())
+                    if np.isfinite(llv) and llv > best_mu_ll:
+                        best_mu_ll = llv
+                        best_mu = float(mu_v.cpu())
+            mu_cur = best_mu
+
+            # ---- Block c: fix (mu, tau), grid-search sigma (1D) ----
+            mu_t = torch.tensor(mu_cur, device=device, dtype=dtype)
+            tau_t = torch.tensor(tau_cur, device=device, dtype=dtype)
+            sig_vals = torch.exp(
+                torch.linspace(
+                    float(np.log(sig_lo)), float(np.log(sig_hi)),
+                    int(grid_points_1d), device=device, dtype=dtype
+                )
+            )
+            best_sig_ll = -float("inf")
+            best_sig = sig_cur
+            with torch.no_grad():
+                for sig_v in sig_vals:
+                    ll_v = loglik_dataset((mu_t, tau_t, sig_v), hyp, lineages, surrogate, batch_size=batch_size)
+                    llv = float(ll_v.detach().cpu())
+                    if np.isfinite(llv) and llv > best_sig_ll:
+                        best_sig_ll = llv
+                        best_sig = float(sig_v.cpu())
+            sig_cur = best_sig
+
+        # ---- Final joint polish: short Adam + L-BFGS on all 3 params ----
+        theta = ThetaParam(bounds, device=device, force_mu_positive=True)
+        _init_theta_from_values(theta, bounds, mu_cur, tau_cur, sig_cur)
+
+        opt_f = torch.optim.Adam(theta.parameters(), lr=lr)
+        sched_f = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt_f, T_max=max(1, int(final_polish_adam_steps)), eta_min=lr * 0.01
+        )
+        for _ in range(int(final_polish_adam_steps)):
+            opt_f.zero_grad(set_to_none=True)
+            mu_t, tau_t, sig_t = theta()
+            ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size)
+            (-ll).backward()
+            torch.nn.utils.clip_grad_norm_(theta.parameters(), 5.0)
+            opt_f.step()
+            sched_f.step()
+
+        if final_polish_lbfgs_steps > 0:
+            opt_f2 = torch.optim.LBFGS(theta.parameters(), max_iter=int(final_polish_lbfgs_steps), line_search_fn="strong_wolfe")
+
+            def _closure_f():
+                opt_f2.zero_grad(set_to_none=True)
+                mu_t2, tau_t2, sig_t2 = theta()
+                ll2 = loglik_dataset((mu_t2, tau_t2, sig_t2), hyp, lineages, surrogate, batch_size=batch_size)
+                (-ll2).backward()
+                return -ll2
 
             try:
-                opt2.step(closure)
+                opt_f2.step(_closure_f)
             except Exception:
                 pass
 
         with torch.no_grad():
-            mu, tau, sig = theta()
-            ll = loglik_dataset((mu, tau, sig), hyp, lineages, surrogate, batch_size=batch_size)
+            mu_t, tau_t, sig_t = theta()
+            ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size)
             llv = float(ll.detach().cpu())
             if np.isfinite(llv) and llv > best_ll:
                 best_ll = llv
-                best_params = (float(mu.detach().cpu()), float(tau.detach().cpu()), float(sig.detach().cpu()))
+                best_params = (float(mu_t.detach().cpu()), float(tau_t.detach().cpu()), float(sig_t.detach().cpu()))
 
         if verbose and best_params is not None:
             print(f" {hyp} restart {r+1}/{restarts}: ll={best_ll:.3f} mu={best_params[0]:.4g} tau={best_params[1]:.4g} sig={best_params[2]:.4g}")
 
-    if best_params is None:
-        return -1e30, None
-
-    # Grid-refinement: evaluate a fine local 3D grid around best_params
-    mu_c, tau_c, sig_c = best_params
-    mu_lo, mu_hi = bounds["mu"]
-    tau_lo, tau_hi = bounds["tau"]
-    sig_lo, sig_hi = bounds["sigma"]
-    n_grid = 21
-    mu_grid = torch.linspace(
-        float(np.clip(mu_c * (1 - 0.15), mu_lo, mu_hi)),
-        float(np.clip(mu_c * (1 + 0.15), mu_lo, mu_hi)),
-        n_grid, device=device,
-    )
-    tau_grid = torch.exp(torch.linspace(
-        float(np.clip(np.log(tau_c) - 0.15, np.log(tau_lo), np.log(tau_hi))),
-        float(np.clip(np.log(tau_c) + 0.15, np.log(tau_lo), np.log(tau_hi))),
-        n_grid, device=device,
-    ))
-    sig_grid = torch.linspace(
-        float(np.clip(sig_c * (1 - 0.15), sig_lo, sig_hi)),
-        float(np.clip(sig_c * (1 + 0.15), sig_lo, sig_hi)),
-        n_grid, device=device,
-    )
-    with torch.no_grad():
-        for mu_v in mu_grid:
-            for tau_v in tau_grid:
-                for sig_v in sig_grid:
-                    ll = loglik_dataset(
-                        (mu_v, tau_v, sig_v), hyp, lineages, surrogate, batch_size=batch_size
-                    )
-                    llv = float(ll.detach().cpu())
-                    if np.isfinite(llv) and llv > best_ll:
-                        best_ll = llv
-                        best_params = (float(mu_v.cpu()), float(tau_v.cpu()), float(sig_v.cpu()))
-
-    return best_ll, best_params
+    return (best_ll if best_params is not None else -1e30), best_params
 
 
 # -----------------------------
@@ -3043,6 +3141,14 @@ def main():
     # Optional: batch size for surrogate evaluation inside dataset likelihood
     ap.add_argument("--batch-size", type=int, default=200000, help="Chunk size for surrogate forward pass (dataset likelihood).")
 
+    # Block coordinate ascent parameters
+    ap.add_argument("--n-outer-rounds", type=int, default=6, help="Number of block coordinate ascent outer rounds per restart.")
+    ap.add_argument("--grid-points-1d", type=int, default=100, help="Grid points for 1D exhaustive searches (mu, sigma).")
+    ap.add_argument("--block-adam-steps", type=int, default=200, help="Adam steps per 2D (tau, sigma) block optimization.")
+    ap.add_argument("--block-lbfgs-steps", type=int, default=80, help="L-BFGS steps per 2D (tau, sigma) block optimization.")
+    ap.add_argument("--final-polish-adam-steps", type=int, default=200, help="Adam steps for final joint 3D polish.")
+    ap.add_argument("--final-polish-lbfgs-steps", type=int, default=100, help="L-BFGS steps for final joint 3D polish.")
+
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 
@@ -3137,14 +3243,22 @@ def main():
                 lineages, "sizer", sur_sizer, bounds_all["sizer"],
                 steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
                 restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size)
+                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size),
+                n_outer_rounds=args.n_outer_rounds, grid_points_1d=args.grid_points_1d,
+                block_adam_steps=args.block_adam_steps, block_lbfgs_steps=args.block_lbfgs_steps,
+                final_polish_adam_steps=args.final_polish_adam_steps,
+                final_polish_lbfgs_steps=args.final_polish_lbfgs_steps,
             )
     
             ll_a, th_a = fit_theta_mle_dataset(
                 lineages, "adder", sur_adder, bounds_all["adder"],
                 steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
                 restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size)
+                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size),
+                n_outer_rounds=args.n_outer_rounds, grid_points_1d=args.grid_points_1d,
+                block_adam_steps=args.block_adam_steps, block_lbfgs_steps=args.block_lbfgs_steps,
+                final_polish_adam_steps=args.final_polish_adam_steps,
+                final_polish_lbfgs_steps=args.final_polish_lbfgs_steps,
             )
     
             ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
