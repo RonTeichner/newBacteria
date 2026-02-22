@@ -2961,6 +2961,343 @@ def plot_loglik_contours_around_mle_per_dataset(
     return save_dir
 
 
+def plot_loglik_contours_full_bounds_per_dataset(
+    results_csv_path: str,
+    datasets: list[str],
+    names: list[str] | None,
+    model_sizer: str,
+    scaler_sizer: str,
+    model_adder: str,
+    scaler_adder: str,
+    bounds_sizer: dict,
+    bounds_adder: dict,
+    device: str = "cpu",
+    save_dir: str | None = None,
+    dpi: int = 160,
+    grid_n: int = 35,
+    alpha_cap: float = 50.0,
+    batch_size: int = 200000,
+    levels: int = 25,
+    plot_delta_ll: bool = True,
+) -> str:
+    """
+    For EACH dataset (no pooled figure), create contour maps of the dataset log-likelihood
+    over the full hard-coded search bounds, separately for each mechanism (sizer/adder).
+
+    Each mechanism figure is 1x3 subplots:
+      1) vary (mu, tau), fix sigma at MLE
+      2) vary (mu, sigma), fix tau at MLE
+      3) vary (tau, sigma), fix mu at MLE
+
+    Saves:
+      <save_dir>/<dataset_name>/loglik_contours_full_bounds_sizer.png
+      <save_dir>/<dataset_name>/loglik_contours_full_bounds_adder.png
+    """
+    import os
+    from pathlib import Path
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+
+    # --------- Load results CSV (one row per dataset expected) ---------
+    df = pd.read_csv(results_csv_path).copy()
+    if save_dir is None:
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+    os.makedirs(save_dir, exist_ok=True)
+
+    # dataset naming / path mapping
+    if names is None:
+        names = [Path(p).name for p in datasets]
+    if len(names) != len(datasets):
+        raise ValueError("--names must have the same length as --datasets.")
+    path_by_name = {n: p for n, p in zip(names, datasets)}
+
+    # required columns
+    need = {
+        "dataset",
+        "mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer",
+        "mu_hat_adder", "tau_hat_adder", "sigma_hat_adder",
+    }
+    missing = need - set(df.columns)
+    if missing:
+        raise ValueError(f"Results CSV missing required columns: {sorted(missing)}")
+
+    df["dataset"] = df["dataset"].astype(str)
+    # keep first if duplicates
+    df = df.drop_duplicates(subset=["dataset"], keep="first")
+
+    # --------- Load surrogates once ---------
+    sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
+    sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
+    dev = torch.device(device)
+    dtype = torch.get_default_dtype()
+
+    # --------- Helpers: build "dataset stats" for fast LL evaluation ---------
+    def _dataset_stats(lineages: list[dict], hyp: str):
+        y0_list = []
+        Tk_all = []
+        u0_all = []
+        xb_all = []
+        alpha_all = []
+
+        for lin in lineages:
+            xb = lin["xb"]; xd = lin["xd"]; T = lin["T"]; alpha = lin["alpha"]; delta = lin["delta"]
+
+            y0 = xd[0] if hyp == "sizer" else delta[0]
+            y0_list.append(y0)
+
+            if xb.numel() >= 2:
+                u0_prev = xd[:-1] if hyp == "sizer" else delta[:-1]
+                xb_k = xb[1:]
+                alpha_k = alpha[1:]
+                Tk = T[1:]
+                Tk_all.append(Tk)
+                u0_all.append(u0_prev)
+                xb_all.append(xb_k)
+                alpha_all.append(alpha_k)
+
+        if len(y0_list) == 0:
+            return None
+
+        y0s = torch.stack(y0_list)
+
+        if len(Tk_all) == 0:
+            Tk = torch.empty((0,), device=dev, dtype=dtype)
+            u0_prev = torch.empty((0,), device=dev, dtype=dtype)
+            xb_k = torch.empty((0,), device=dev, dtype=dtype)
+            alpha_k = torch.empty((0,), device=dev, dtype=dtype)
+        else:
+            Tk = torch.cat(Tk_all, dim=0)
+            u0_prev = torch.cat(u0_all, dim=0)
+            xb_k = torch.cat(xb_all, dim=0)
+            alpha_k = torch.cat(alpha_all, dim=0)
+
+        return {"y0s": y0s, "Tk": Tk, "u0_prev": u0_prev, "xb_k": xb_k, "alpha_k": alpha_k}
+
+    def _loglik_from_stats(theta: tuple[float, float, float], hyp: str, stats: dict, surrogate: SurrogateGengamma):
+        mu, tau, sig = theta
+        mu_t = torch.tensor(float(mu), device=dev, dtype=dtype)
+        tau_t = torch.tensor(float(tau), device=dev, dtype=dtype)
+        sig_t = torch.tensor(float(sig), device=dev, dtype=dtype)
+
+        y0s = stats["y0s"]
+        ll0 = torch.sum(normal_logpdf(y0s, mu_t, sig_t))
+
+        Tk = stats["Tk"]
+        if Tk.numel() == 0:
+            ll = ll0
+            return float(ll.detach().cpu())
+
+        u0_prev = stats["u0_prev"]
+        xb_k = stats["xb_k"]
+        alpha_k = stats["alpha_k"]
+
+        eps = 1e-12
+        feats = torch.stack(
+            [
+                u0_prev,
+                xb_k,
+                alpha_k,
+                mu_t.expand_as(u0_prev),
+                sig_t.expand_as(u0_prev),
+                tau_t.expand_as(u0_prev),
+                torch.log(torch.clamp(u0_prev, min=eps)),
+                torch.log(torch.clamp(xb_k, min=eps)),
+                torch.log(torch.clamp(alpha_k, min=eps)),
+                torch.log(torch.clamp(mu_t.expand_as(u0_prev), min=eps)),
+                torch.log(torch.clamp(sig_t.expand_as(u0_prev), min=eps)),
+                torch.log(torch.clamp(tau_t.expand_as(u0_prev), min=eps)),
+            ],
+            dim=1,
+        )
+
+        ll_fpt_sum = torch.tensor(0.0, device=dev, dtype=dtype)
+        M = feats.shape[0]
+
+        with torch.no_grad():
+            for start in range(0, M, int(batch_size)):
+                end = min(M, start + int(batch_size))
+                feats_b = feats[start:end]
+                Tk_b = Tk[start:end]
+
+                Xs = (feats_b - surrogate.x_mean) / surrogate.x_scale
+                Yhat_s = surrogate.model(Xs)
+                Yhat = Yhat_s * surrogate.y_scale + surrogate.y_mean
+
+                log_a = torch.clamp(Yhat[:, 0], -12.0, 12.0)
+                log_c = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+                log_scale = torch.clamp(Yhat[:, 2], -12.0, 12.0)
+
+                a = torch.exp(log_a)
+                c = torch.exp(log_c)
+                scale = torch.exp(log_scale)
+
+                ll_fpt = gengamma_logpdf(Tk_b, a, c, scale)
+                ll_fpt_sum = ll_fpt_sum + torch.sum(ll_fpt)
+
+        ll = ll0 + ll_fpt_sum
+        ll = torch.where(torch.isfinite(ll), ll, torch.tensor(-1e30, device=dev, dtype=dtype))
+        return float(ll.detach().cpu())
+
+    # --------- Grid constructors spanning full bounds ---------
+    def _full_lin_grid(lo: float, hi: float):
+        return np.linspace(lo, hi, int(grid_n))
+
+    def _full_tau_grid(lo: float, hi: float):
+        # log-spaced is more natural for time-scales
+        return np.exp(np.linspace(np.log(lo), np.log(hi), int(grid_n)))
+
+    # --------- Plot one mechanism figure ---------
+    def _plot_mech(ds_name: str, hyp: str, stats: dict, theta_hat: tuple[float, float, float],
+                   bounds: dict, out_path: str):
+        mu0, tau0, sig0 = theta_hat
+        # Baseline LL at MLE
+        ll0 = _loglik_from_stats(theta_hat, hyp, stats, sur_sizer if hyp == "sizer" else sur_adder)
+
+        # Parameter grids spanning full bounds
+        mu_grid = _full_lin_grid(*bounds["mu"])
+        sig_grid = _full_lin_grid(*bounds["sigma"])
+        tau_grid = _full_tau_grid(*bounds["tau"])
+
+        # Evaluate LL on 2D grid
+        def eval_grid(xvals, yvals, mode: str):
+            X, Y = np.meshgrid(xvals, yvals, indexing="xy")
+            Z = np.zeros_like(X, dtype=float)
+
+            for i in range(X.shape[0]):
+                for j in range(X.shape[1]):
+                    if mode == "mu_tau":
+                        th = (X[i, j], Y[i, j], sig0)
+                    elif mode == "mu_sig":
+                        th = (X[i, j], tau0, Y[i, j])
+                    elif mode == "tau_sig":
+                        th = (mu0, X[i, j], Y[i, j])
+                    else:
+                        raise ValueError("bad mode")
+
+                    Z[i, j] = _loglik_from_stats(th, hyp, stats, sur_sizer if hyp == "sizer" else sur_adder)
+
+            if plot_delta_ll:
+                Z = Z - ll0
+            return X, Y, Z
+
+        # Make figure
+        fig, axes = plt.subplots(1, 3, figsize=(17.2, 5.2), constrained_layout=True)
+
+        # 1) (mu, tau), sigma fixed
+        X, Y, Z = eval_grid(mu_grid, tau_grid, "mu_tau")
+        cs = axes[0].contourf(X, Y, Z, levels=levels)
+        axes[0].plot([mu0], [tau0], "k*", ms=10, label="MLE")
+        axes[0].set_xlabel("mu_u (dimensionless)")
+        axes[0].set_ylabel("tau_u (dimensionless)")
+        axes[0].set_title(f"(mu, tau) vary; sigma={sig0:.3g}")
+        axes[0].grid(alpha=0.25, linestyle="--")
+
+        # 2) (mu, sigma), tau fixed
+        X, Y, Z = eval_grid(mu_grid, sig_grid, "mu_sig")
+        cs2 = axes[1].contourf(X, Y, Z, levels=levels)
+        axes[1].plot([mu0], [sig0], "k*", ms=10, label="MLE")
+        axes[1].set_xlabel("mu_u (dimensionless)")
+        axes[1].set_ylabel("sigma_u (dimensionless)")
+        axes[1].set_title(f"(mu, sigma) vary; tau={tau0:.3g}")
+        axes[1].grid(alpha=0.25, linestyle="--")
+
+        # 3) (tau, sigma), mu fixed
+        X, Y, Z = eval_grid(tau_grid, sig_grid, "tau_sig")
+        cs3 = axes[2].contourf(X, Y, Z, levels=levels)
+        axes[2].plot([tau0], [sig0], "k*", ms=10, label="MLE")
+        axes[2].set_xlabel("tau_u (dimensionless)")
+        axes[2].set_ylabel("sigma_u (dimensionless)")
+        axes[2].set_title(f"(tau, sigma) vary; mu={mu0:.3g}")
+        axes[2].grid(alpha=0.25, linestyle="--")
+
+        # One colorbar shared (use the first contourf)
+        cbar = fig.colorbar(cs, ax=axes.ravel().tolist(), fraction=0.022, pad=0.02)
+        cbar.set_label("Δ log-likelihood (LL - LL_MLE)" if plot_delta_ll else "log-likelihood")
+
+        # Legend
+        for ax in axes:
+            ax.legend(frameon=False, loc="best")
+
+        fig.suptitle(f"{ds_name} — {hyp} log-likelihood contours over full search-bounds", fontsize=13)
+        fig.savefig(out_path, dpi=dpi)
+        plt.close(fig)
+
+    # --------- Iterate datasets (NO pooled output) ---------
+    for ds_name in names:
+        if ds_name not in path_by_name:
+            continue
+
+        # Find row
+        row = df[df["dataset"] == str(ds_name)]
+        if len(row) == 0:
+            continue
+        row = row.iloc[0]
+
+        # Load dataset and normalize (dimensionless), then build lineage tensors
+        ds_path = path_by_name[ds_name]
+        obs, _gt, _ids = load_observations_and_gt(ds_path)
+        obs_n, U0, T0 = normalize_dataset(obs)
+
+        lineages = []
+        for i in range(obs_n.shape[0]):
+            lin = lineage_tensors(obs_n[i], device=dev, alpha_cap=float(alpha_cap))
+            if lin:
+                lineages.append(lin)
+        if len(lineages) == 0:
+            continue
+
+        # Precompute stats per mechanism
+        stats_s = _dataset_stats(lineages, "sizer")
+        stats_a = _dataset_stats(lineages, "adder")
+        if stats_s is None or stats_a is None:
+            continue
+
+        # MLE theta for each mechanism (dimensionless)
+        mu_s = float(row["mu_hat_sizer"])
+        tau_s = float(row["tau_hat_sizer"])
+        sig_s = float(row["sigma_hat_sizer"])
+
+        mu_a = float(row["mu_hat_adder"])
+        tau_a = float(row["tau_hat_adder"])
+        sig_a = float(row["sigma_hat_adder"])
+
+        ok_s = np.isfinite(mu_s) and np.isfinite(tau_s) and np.isfinite(sig_s) and tau_s > 0 and sig_s > 0 and mu_s > 0
+        ok_a = np.isfinite(mu_a) and np.isfinite(tau_a) and np.isfinite(sig_a) and tau_a > 0 and sig_a > 0 and mu_a > 0
+        if not ok_s and not ok_a:
+            continue
+
+        # Output folder per dataset (NOT pooled)
+        def _safe_name(s: str) -> str:
+            return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+        out_dir = os.path.join(save_dir, _safe_name(ds_name))
+        os.makedirs(out_dir, exist_ok=True)
+
+        # Plot sizer mechanism likelihood contours over full search bounds
+        if ok_s:
+            _plot_mech(
+                ds_name=ds_name,
+                hyp="sizer",
+                stats=stats_s,
+                theta_hat=(mu_s, tau_s, sig_s),
+                bounds=bounds_sizer,
+                out_path=os.path.join(out_dir, "loglik_contours_full_bounds_sizer.png"),
+            )
+
+        # Plot adder mechanism likelihood contours over full search bounds
+        if ok_a:
+            _plot_mech(
+                ds_name=ds_name,
+                hyp="adder",
+                stats=stats_a,
+                theta_hat=(mu_a, tau_a, sig_a),
+                bounds=bounds_adder,
+                out_path=os.path.join(out_dir, "loglik_contours_full_bounds_adder.png"),
+            )
+
+    return save_dir
+
+
 # -----------------------------
 # Main driver
 # -----------------------------
@@ -3036,6 +3373,13 @@ def main():
         alpha_cap=float(args.alpha_cap),
     )
 
+    # Hard-coded dimensionless bounds for theta_u optimization
+    # mu_u in [0.9, 1.1], tau_u in [0.5, 8.0], sigma_u in [0.075, 0.3]
+    bounds_all = {
+        "sizer": {"mu": (0.9, 1.1), "tau": (0.5, 8.0), "sigma": (0.075, 0.3)},
+        "adder": {"mu": (0.9, 1.1), "tau": (0.5, 8.0), "sigma": (0.075, 0.3)},
+    }
+
     if not(os.path.exists(args.summary)):
         rng = np.random.default_rng(args.seed)
         dev = torch.device(args.device)
@@ -3044,12 +3388,6 @@ def main():
         sur_sizer = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
         sur_adder = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
     
-        # Hard-coded dimensionless bounds for theta_u optimization
-        # mu_u in [0.9, 1.1], tau_u in [0.5, 8.0], sigma_u in [0.075, 0.3]
-        bounds_all = {
-            "sizer": {"mu": (0.9, 1.1), "tau": (0.5, 8.0), "sigma": (0.075, 0.3)},
-            "adder": {"mu": (0.9, 1.1), "tau": (0.5, 8.0), "sigma": (0.075, 0.3)},
-        }
     
         # Results: one row per dataset
         rows = []
@@ -3305,6 +3643,23 @@ def main():
         scaler_adder=args.scaler_adder,
         device=args.device,
         grid_n=30,          # start smaller if compute is heavy
+        levels=25,
+        alpha_cap=args.alpha_cap,
+        batch_size=200000,
+    )
+
+    plot_loglik_contours_full_bounds_per_dataset(
+        results_csv_path=args.out,
+        datasets=args.datasets,
+        names=args.names,
+        model_sizer=args.model_sizer,
+        scaler_sizer=args.scaler_sizer,
+        model_adder=args.model_adder,
+        scaler_adder=args.scaler_adder,
+        device=args.device,
+        grid_n=30,
+        bounds_sizer=bounds_all["sizer"],
+        bounds_adder=bounds_all["adder"],
         levels=25,
         alpha_cap=args.alpha_cap,
         batch_size=200000,
