@@ -2841,10 +2841,18 @@ def plot_loglik_contours_around_mle_per_dataset(
         return np.exp(np.linspace(np.log(lo), np.log(hi), int(grid_n)))
 
     # --------- Plot one mechanism figure ---------
-    def _plot_mech(ds_name: str, hyp: str, stats: dict, theta_hat: tuple[float, float, float], out_path: str):
+    def _plot_mech(ds_name: str, hyp: str, lineages: list[dict], surrogate: SurrogateGengamma, theta_hat: tuple[float, float, float], out_path: str):
         mu0, tau0, sig0 = theta_hat
+
+        def _ll(mu, tau, sig):
+            mu_t = torch.tensor(float(mu), device=dev, dtype=dtype)
+            tau_t = torch.tensor(float(tau), device=dev, dtype=dtype)
+            sig_t = torch.tensor(float(sig), device=dev, dtype=dtype)
+            with torch.no_grad():
+                return float(loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size).cpu())
+
         # Baseline LL at MLE
-        ll0 = _loglik_from_stats(theta_hat, hyp, stats, sur_sizer if hyp == "sizer" else sur_adder)
+        ll0 = _ll(mu0, tau0, sig0)
 
         # Parameter grids
         mu_grid = _lin_grid(mu0, frac_mu, floor=1e-6)
@@ -2867,15 +2875,13 @@ def plot_loglik_contours_around_mle_per_dataset(
             for i in range(X.shape[0]):
                 for j in range(X.shape[1]):
                     if mode == "mu_tau":
-                        th = (X[i, j], Y[i, j], sig0)
+                        Z[i, j] = _ll(X[i, j], Y[i, j], sig0)
                     elif mode == "mu_sig":
-                        th = (X[i, j], tau0, Y[i, j])
+                        Z[i, j] = _ll(X[i, j], tau0, Y[i, j])
                     elif mode == "tau_sig":
-                        th = (mu0, X[i, j], Y[i, j])
+                        Z[i, j] = _ll(mu0, X[i, j], Y[i, j])
                     else:
                         raise ValueError("bad mode")
-
-                    Z[i, j] = _loglik_from_stats(th, hyp, stats, sur_sizer if hyp == "sizer" else sur_adder)
 
             if plot_delta_ll:
                 Z = Z - ll0
@@ -2948,12 +2954,6 @@ def plot_loglik_contours_around_mle_per_dataset(
         if len(lineages) == 0:
             continue
 
-        # Precompute stats per mechanism
-        stats_s = _dataset_stats(lineages, "sizer")
-        stats_a = _dataset_stats(lineages, "adder")
-        if stats_s is None or stats_a is None:
-            continue
-
         # MLE theta for each mechanism (dimensionless)
         mu_s = float(row["mu_hat_sizer"])
         tau_s = float(row["tau_hat_sizer"])
@@ -2979,7 +2979,8 @@ def plot_loglik_contours_around_mle_per_dataset(
             _plot_mech(
                 ds_name=ds_name,
                 hyp="sizer",
-                stats=stats_s,
+                lineages=lineages,
+                surrogate=sur_sizer,
                 theta_hat=(mu_s, tau_s, sig_s),
                 out_path=os.path.join(out_dir, "loglik_contours_sizer.png"),
             )
@@ -2989,7 +2990,8 @@ def plot_loglik_contours_around_mle_per_dataset(
             _plot_mech(
                 ds_name=ds_name,
                 hyp="adder",
-                stats=stats_a,
+                lineages=lineages,
+                surrogate=sur_adder,
                 theta_hat=(mu_a, tau_a, sig_a),
                 out_path=os.path.join(out_dir, "loglik_contours_adder.png"),
             )
