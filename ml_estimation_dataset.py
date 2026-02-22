@@ -2324,7 +2324,7 @@ def plot_pooled_dataset_overview(
             return f"{label}: (no data)"
         return f"{label}: μ={np.mean(arr):.3g}, med={np.median(arr):.3g}, N={arr.size}"
 
-    def _panel(ax, key, title, xlabel, *, mechs=("sizer", "adder"), is_gt=False):
+    def _panel(ax, key, title, xlabel, *, mechs=("sizer", "adder", "unknown"), is_gt=False):
         has_data = False
         for mech in mechs:
             raw = pooled[mech][key]
@@ -2356,7 +2356,7 @@ def plot_pooled_dataset_overview(
                     bbox=dict(boxstyle="round", facecolor=colors[mech], alpha=0.2))
             text_y -= 0.12
 
-    def _cdf_panel(ax, key, title, xlabel, *, mechs=("sizer", "adder")):
+    def _cdf_panel(ax, key, title, xlabel, *, mechs=("sizer", "adder", "unknown")):
         for mech in mechs:
             raw = pooled[mech][key]
             raw = raw[np.isfinite(raw)]
@@ -2518,7 +2518,7 @@ def plot_pooled_dataset_overview_physical(
             return f"{label}: (no data)"
         return f"{label}: μ={np.mean(arr):.3g}, med={np.median(arr):.3g}, N={arr.size}"
 
-    def _panel(ax, key, title, xlabel, *, mechs=("sizer", "adder"), is_gt=False):
+    def _panel(ax, key, title, xlabel, *, mechs=("sizer", "adder", "unknown"), is_gt=False):
         has_data = False
         for mech in mechs:
             raw = pooled[mech][key]
@@ -2550,7 +2550,7 @@ def plot_pooled_dataset_overview_physical(
                     bbox=dict(boxstyle="round", facecolor=colors[mech], alpha=0.2))
             text_y -= 0.12
 
-    def _cdf_panel(ax, key, title, xlabel, *, mechs=("sizer", "adder")):
+    def _cdf_panel(ax, key, title, xlabel, *, mechs=("sizer", "adder", "unknown")):
         for mech in mechs:
             raw = pooled[mech][key]
             raw = raw[np.isfinite(raw)]
