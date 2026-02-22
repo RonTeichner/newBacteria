@@ -3840,6 +3840,16 @@ def main():
                         log_r = ll_s - ll_a
                         pred = "sizer" if log_r > 0 else "adder"
 
+                    mu_s, tau_s, sig_s = th_s if th_s is not None else (float("nan"), float("nan"), float("nan"))
+                    mu_a, tau_a, sig_a = th_a if th_a is not None else (float("nan"), float("nan"), float("nan"))
+                    print(
+                        f"  [Dataset: {ds_display} | Lineage {lid + 1} / {n_use}]\n"
+                        f"    Normalization : U0={U0:.4f}, T0={T0:.4f}\n"
+                        f"    Sizer MLE     : mu={mu_s:.3f}, tau={tau_s:.3f}, sigma={sig_s:.3f}  |  ll_sizer={ll_s:.2f}\n"
+                        f"    Adder MLE     : mu={mu_a:.3f}, tau={tau_a:.3f}, sigma={sig_a:.3f}  |  ll_adder={ll_a:.2f}\n"
+                        f"    Decision      : pred={pred}, log_r={str(log_r)}"
+                    )
+
                     # Per-lineage GT
                     gt_mu = gt_sig = gt_tau = np.nan
                     gt_mu_dim = gt_sig_dim = gt_tau_dim = np.nan
