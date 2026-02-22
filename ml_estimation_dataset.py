@@ -2067,12 +2067,12 @@ def fit_theta_mle_dataset(
     hyp: str,
     surrogate: SurrogateGengamma,
     bounds: Dict[str, Tuple[float, float]],
-    steps: int = 600,
-    lr: float = 5e-3,
-    lbfgs_steps: int = 150,
-    restarts: int = 10,
-    presample: int = 300,
-    presample_topk: int = 10,
+    steps: int = 1200,
+    lr: float = 1e-3,
+    lbfgs_steps: int = 300,
+    restarts: int = 30,
+    presample: int = 1000,
+    presample_topk: int = 20,
     rng: Optional[np.random.Generator] = None,
     verbose: bool = False,
     batch_size: int = 200000,
@@ -2117,6 +2117,7 @@ def fit_theta_mle_dataset(
         _init_theta_from_values(theta, bounds, mu0, tau0, sig0)
 
         opt = torch.optim.Adam(theta.parameters(), lr=lr)
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=int(steps), eta_min=lr * 0.01)
         for _ in range(int(steps)):
             opt.zero_grad(set_to_none=True)
             mu, tau, sig = theta()
@@ -2125,6 +2126,7 @@ def fit_theta_mle_dataset(
             loss.backward()
             torch.nn.utils.clip_grad_norm_(theta.parameters(), 5.0)
             opt.step()
+            scheduler.step()
 
         if lbfgs_steps > 0:
             opt2 = torch.optim.LBFGS(theta.parameters(), max_iter=int(lbfgs_steps), line_search_fn="strong_wolfe")
@@ -2154,6 +2156,40 @@ def fit_theta_mle_dataset(
 
     if best_params is None:
         return -1e30, None
+
+    # Grid-refinement: evaluate a fine local 3D grid around best_params
+    mu_c, tau_c, sig_c = best_params
+    mu_lo, mu_hi = bounds["mu"]
+    tau_lo, tau_hi = bounds["tau"]
+    sig_lo, sig_hi = bounds["sigma"]
+    n_grid = 21
+    mu_grid = torch.linspace(
+        float(np.clip(mu_c * (1 - 0.15), mu_lo, mu_hi)),
+        float(np.clip(mu_c * (1 + 0.15), mu_lo, mu_hi)),
+        n_grid, device=device,
+    )
+    tau_grid = torch.exp(torch.linspace(
+        float(np.clip(np.log(tau_c) - 0.15, np.log(tau_lo), np.log(tau_hi))),
+        float(np.clip(np.log(tau_c) + 0.15, np.log(tau_lo), np.log(tau_hi))),
+        n_grid, device=device,
+    ))
+    sig_grid = torch.linspace(
+        float(np.clip(sig_c * (1 - 0.15), sig_lo, sig_hi)),
+        float(np.clip(sig_c * (1 + 0.15), sig_lo, sig_hi)),
+        n_grid, device=device,
+    )
+    with torch.no_grad():
+        for mu_v in mu_grid:
+            for tau_v in tau_grid:
+                for sig_v in sig_grid:
+                    ll = loglik_dataset(
+                        (mu_v, tau_v, sig_v), hyp, lineages, surrogate, batch_size=batch_size
+                    )
+                    llv = float(ll.detach().cpu())
+                    if np.isfinite(llv) and llv > best_ll:
+                        best_ll = llv
+                        best_params = (float(mu_v.cpu()), float(tau_v.cpu()), float(sig_v.cpu()))
+
     return best_ll, best_params
 
 
@@ -2980,12 +3016,12 @@ def main():
     ap.add_argument("--scaler-adder", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/adder/mlp_gengamma_scalers.npz", required=False)
 
     ap.add_argument("--device", default="cpu", help="cpu/cuda")
-    ap.add_argument("--steps", type=int, default=600)
-    ap.add_argument("--lr", type=float, default=5e-3)
-    ap.add_argument("--lbfgs-steps", type=int, default=150)
-    ap.add_argument("--restarts", type=int, default=10)
-    ap.add_argument("--presample", type=int, default=300)
-    ap.add_argument("--presample-topk", type=int, default=10)
+    ap.add_argument("--steps", type=int, default=1200)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--lbfgs-steps", type=int, default=300)
+    ap.add_argument("--restarts", type=int, default=30)
+    ap.add_argument("--presample", type=int, default=1000)
+    ap.add_argument("--presample-topk", type=int, default=20)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--alpha-cap", type=float, default=50.0, help="Cap for computed alpha to avoid OOD features")
 
