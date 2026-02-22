@@ -3044,8 +3044,12 @@ def main():
         sur_sizer = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
         sur_adder = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
     
-        # bounds from CSV (sizer CSV contains both hypotheses in your pipeline)
-        bounds_all = deduce_theta_bounds(args.csv_sizer, prefer_bootstrap=True, dataset_filter=args.bounds_dataset)
+        # Hard-coded dimensionless bounds for theta_u optimization
+        # mu_u in [0.9, 1.1], tau_u in [0.5, 8.0], sigma_u in [0.075, 0.3]
+        bounds_all = {
+            "sizer": {"mu": (0.9, 1.1), "tau": (0.5, 8.0), "sigma": (0.075, 0.3)},
+            "adder": {"mu": (0.9, 1.1), "tau": (0.5, 8.0), "sigma": (0.075, 0.3)},
+        }
     
         # Results: one row per dataset
         rows = []
