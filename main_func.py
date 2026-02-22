@@ -915,7 +915,7 @@ def draw_param_set_from_csv(
     sub = sub.join(tau_bounds)
     
     # Global min/max across all rows
-    tau_lo_global = 0.5#sub["tau_lo"].min()
+    tau_lo_global = 0.1#sub["tau_lo"].min()
     tau_hi_global = 8.0#sub["tau_hi"].max()
     tau = tau_lo_global if tau_lo_global == tau_hi_global else float(rng.uniform(tau_lo_global, tau_hi_global))
     
