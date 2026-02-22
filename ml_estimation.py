@@ -1734,81 +1734,27 @@ def fit_theta_mle(lin: Dict[str, torch.Tensor], hyp: str, surrogate: SurrogateGe
                   verbose: bool = False) -> Tuple[float, Optional[Tuple[float, float, float]]]:
     """Maximize log-likelihood for one lineage and hypothesis.
 
-    Strategy (accuracy-first):
-      1) presample random candidates and pick top-k feasible seeds
-      2) run local optimization from several seeds (restarts)
-      3) return best solution
+    The MLE is the best point found by the 30x30x30 deterministic grid search.
+    steps, lr, lbfgs_steps, and restarts are retained for backward compatibility but are not used.
     """
     rng = rng if rng is not None else np.random.default_rng()
     device = lin["xb"].device
+    dtype = torch.get_default_dtype()
 
-    # seeds from feasibility screening
     seeds = presample_seeds(lin, hyp, surrogate, bounds, rng=rng, n_samples=presample, topk=presample_topk)
 
-    best_ll = -float("inf")
-    best_params: Optional[Tuple[float, float, float]] = None
+    mu0, tau0, sig0 = seeds[0]
+    mu_t = torch.tensor(float(mu0), device=device, dtype=dtype)
+    tau_t = torch.tensor(float(tau0), device=device, dtype=dtype)
+    sig_t = torch.tensor(float(sig0), device=device, dtype=dtype)
 
-    restarts = max(1, int(restarts))
-    for r in range(restarts):
-        theta = ThetaParam(bounds, device=device)
+    with torch.no_grad():
+        ll = loglik_lineage((mu_t, tau_t, sig_t), hyp, lin, surrogate)
+        llv = float(ll.detach().cpu())
 
-        # choose seed: cycle through presampled seeds, then random
-        if r < len(seeds):
-            mu0, tau0, sig0 = seeds[r]
-        else:
-            mu_lo, mu_hi = bounds["mu"]
-            tau_lo, tau_hi = bounds["tau"]
-            sig_lo, sig_hi = bounds["sigma"]
-            mu0 = float(rng.uniform(mu_lo, mu_hi))
-            tau0 = float(np.exp(rng.uniform(np.log(tau_lo), np.log(tau_hi))))
-            sig0 = float(np.exp(rng.uniform(np.log(sig_lo), np.log(sig_hi))))
-
-        _init_theta_from_values(theta, bounds, mu0, tau0, sig0)
-
-        opt = torch.optim.Adam(theta.parameters(), lr=lr)
-
-        for _ in range(int(steps)):
-            opt.zero_grad(set_to_none=True)
-            mu, tau, sig = theta()
-            ll = loglik_lineage((mu, tau, sig), hyp, lin, surrogate)
-            loss = -ll
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(theta.parameters(), 5.0)
-            opt.step()
-
-        if lbfgs_steps > 0:
-            opt2 = torch.optim.LBFGS(theta.parameters(), max_iter=int(lbfgs_steps), line_search_fn="strong_wolfe")
-
-            def closure():
-                opt2.zero_grad(set_to_none=True)
-                mu, tau, sig = theta()
-                ll = loglik_lineage((mu, tau, sig), hyp, lin, surrogate)
-                (-ll).backward()
-                return -ll
-
-            try:
-                opt2.step(closure)
-            except Exception:
-                # LBFGS occasionally fails if gradients are bad; ignore and keep Adam result
-                pass
-
-        with torch.no_grad():
-            mu, tau, sig = theta()
-            ll = loglik_lineage((mu, tau, sig), hyp, lin, surrogate)
-            llv = float(ll.detach().cpu())
-            if np.isfinite(llv) and llv > best_ll:
-                best_ll = llv
-                best_params = (float(mu.detach().cpu()), float(tau.detach().cpu()), float(sig.detach().cpu()))
-
-        if verbose:
-            if best_params is None:
-                print(f"  {hyp} restart {r+1}/{restarts}: ll=-inf (no feasible) ")
-            else:
-                print(f"  {hyp} restart {r+1}/{restarts}: ll={best_ll:.3f} mu={best_params[0]:.4g} tau={best_params[1]:.4g} sig={best_params[2]:.4g}")
-
-    if best_params is None:
-        return -1e30, None
-    return best_ll, best_params
+    if np.isfinite(llv) and llv > -1e20:
+        return llv, (mu0, tau0, sig0)
+    return -1e30, None
 
 
 # -----------------------------
