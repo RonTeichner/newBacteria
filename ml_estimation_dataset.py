@@ -3374,10 +3374,11 @@ def main():
     )
 
     # Hard-coded dimensionless bounds for theta_u optimization
-    # mu_u in [0.9, 1.1], tau_u in [0.5, 8.0], sigma_u in [0.075, 0.3]
+    # sizer: mu_u in [0.9, 1.1], tau_u in [0.5, 8.0], sigma_u in [0.075, 0.3]
+    # adder: mu_u in [0.45, 0.55], tau_u in [0.5, 8.0], sigma_u in [0.0375, 0.15]
     bounds_all = {
         "sizer": {"mu": (0.9, 1.1), "tau": (0.5, 8.0), "sigma": (0.075, 0.3)},
-        "adder": {"mu": (0.9, 1.1), "tau": (0.5, 8.0), "sigma": (0.075, 0.3)},
+        "adder": {"mu": (0.45, 0.55), "tau": (0.5, 8.0), "sigma": (0.0375, 0.15)},
     }
 
     if not(os.path.exists(args.summary)):
