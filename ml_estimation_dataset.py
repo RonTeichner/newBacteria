@@ -80,6 +80,7 @@ def plot_ml_summary_from_csv(
     dpi: int = 160,
     make_pooled: bool = True,
     make_per_dataset: bool = True,
+    outdirName: str = "summary_plots_dataset_level",
 ) -> str:
     """
     Create basic summary plots (confusion matrix, log_r hist+CDF) from a CSV.
@@ -92,7 +93,7 @@ def plot_ml_summary_from_csv(
     """
     df = pd.read_csv(csv_path)
     if save_dir is None:
-        save_dir = os.path.join(os.path.dirname(os.path.abspath(csv_path)), "summary_plots_dataset_level")
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(csv_path)), outdirName)
     os.makedirs(save_dir, exist_ok=True)
 
     if "truth" not in df.columns or "pred" not in df.columns:
@@ -414,6 +415,7 @@ def plot_per_cell_ll_distributions_dataset_level(
     max_cells_per_dataset: int | None = None,
     include_initial: bool = False,
     alpha_cap: float = 50.0,
+    outdirName: str = "summary_plots_dataset_level",
 ) -> str:
     """
     (5) Per-cell log-likelihood contribution distributions
@@ -424,7 +426,7 @@ def plot_per_cell_ll_distributions_dataset_level(
     df = pd.read_csv(results_csv_path)
 
     if save_dir is None:
-        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), outdirName)
     os.makedirs(save_dir, exist_ok=True)
 
     if names is None:
@@ -607,6 +609,7 @@ def plot_per_cell_ll_overlay_dataset_level(
     max_cells_per_dataset: int | None = None,
     include_initial: bool = False,
     alpha_cap: float = 50.0,
+    outdirName: str = "summary_plots_dataset_level",
 ) -> str:
     """
     (6) Per-cell LL overlay (sizer vs adder)
@@ -617,7 +620,7 @@ def plot_per_cell_ll_overlay_dataset_level(
     df = pd.read_csv(results_csv_path)
 
     if save_dir is None:
-        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), outdirName)
     os.makedirs(save_dir, exist_ok=True)
 
     if names is None:
@@ -775,6 +778,7 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
     max_cells_per_dataset: int | None = None,
     include_initial: bool = True,
     alpha_cap: float = 50.0,
+    outdirName: str = "summary_plots_dataset_level",
 ) -> str:
     """
     (7) Per-cell log-likelihood ratio distributions
@@ -787,7 +791,7 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
     df = pd.read_csv(results_csv_path)
 
     if save_dir is None:
-        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), outdirName)
     os.makedirs(save_dir, exist_ok=True)
 
     if names is None:
@@ -926,6 +930,7 @@ def plot_per_cell_ll_ratio_with_dataset_curves_dataset_level(
     max_cells_per_dataset: int | None = None,
     include_initial: bool = True,
     alpha_cap: float = 50.0,
+    outdirName: str = "summary_plots_dataset_level",
 ) -> str:
     """
     (8) Pooled per-cell ratio plot with per-dataset curves + pooled union curve.
@@ -935,7 +940,7 @@ def plot_per_cell_ll_ratio_with_dataset_curves_dataset_level(
     df = pd.read_csv(results_csv_path)
 
     if save_dir is None:
-        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), outdirName)
     os.makedirs(save_dir, exist_ok=True)
 
     if names is None:
@@ -1072,6 +1077,7 @@ def plot_theta_u_scatter_pairs_dataset_level(
     dpi: int = 160,
     log_tau: bool = False,
     show: bool = False,
+    outdirName: str = "summary_plots_dataset_level",
 ) -> str:
     """
     (9) θu scatter-pair plots (mu,tau,sigma) at dataset level:
@@ -1099,7 +1105,7 @@ def plot_theta_u_scatter_pairs_dataset_level(
     df = pd.read_csv(results_csv_path)
 
     if save_dir is None:
-        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), outdirName)
     os.makedirs(save_dir, exist_ok=True)
 
     pooled_dir = os.path.join(save_dir, "POOLED")
@@ -1237,6 +1243,7 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
     tol_rel: float = 1e-6,
     log_tau: bool = False,
     show: bool = False,
+    outdirName: str = "summary_plots_dataset_level",
 ) -> str:
     """
     Dataset-level GT-vs-MLE scatter plots (dimensionless), ONLY for datasets where
@@ -1271,7 +1278,7 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
 
     df = pd.read_csv(results_csv_path).copy()
     if save_dir is None:
-        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), outdirName)
     os.makedirs(save_dir, exist_ok=True)
     pooled_dir = os.path.join(save_dir, "POOLED")
     os.makedirs(pooled_dir, exist_ok=True)
@@ -2608,6 +2615,7 @@ def plot_loglik_contours_around_mle_per_dataset(
     batch_size: int = 200000,
     levels: int = 25,
     plot_delta_ll: bool = True,  # plot LL - LL(MLE) for readability
+    outdirName: str = "summary_plots_dataset_level",
 ) -> str:
     """
     For EACH dataset (no pooled figure), create contour maps of the dataset log-likelihood
@@ -2639,7 +2647,7 @@ def plot_loglik_contours_around_mle_per_dataset(
     # --------- Load results CSV (one row per dataset expected) ---------
     df = pd.read_csv(results_csv_path).copy()
     if save_dir is None:
-        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), outdirName)
     os.makedirs(save_dir, exist_ok=True)
 
     # dataset naming / path mapping
@@ -2979,6 +2987,7 @@ def plot_loglik_contours_full_bounds_per_dataset(
     batch_size: int = 200000,
     levels: int = 25,
     plot_delta_ll: bool = True,
+    outdirName: str = "summary_plots_dataset_level",
 ) -> str:
     """
     For EACH dataset (no pooled figure), create contour maps of the dataset log-likelihood
@@ -3002,7 +3011,7 @@ def plot_loglik_contours_full_bounds_per_dataset(
     # --------- Load results CSV (one row per dataset expected) ---------
     df = pd.read_csv(results_csv_path).copy()
     if save_dir is None:
-        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), "summary_plots_dataset_level")
+        save_dir = os.path.join(os.path.dirname(os.path.abspath(results_csv_path)), outdirName)
     os.makedirs(save_dir, exist_ok=True)
 
     # dataset naming / path mapping
@@ -3360,8 +3369,11 @@ def main():
             raise ValueError("--names must have same length as --datasets")
         names = args.names
 
+    # Compute save directory once from args.outdirName
+    plot_save_dir = os.path.join(os.path.dirname(os.path.abspath(args.out)), args.outdirName)
+
     # Pooled overview plot (before any ML fitting)
-    pooled_save_dir = os.path.join(os.path.dirname(os.path.abspath(args.out)), args.outdirName, "POOLED")
+    pooled_save_dir = os.path.join(plot_save_dir, "POOLED")
     os.makedirs(pooled_save_dir, exist_ok=True)
     plot_pooled_dataset_overview(
         dataset_paths=args.datasets,
@@ -3551,7 +3563,7 @@ def main():
         print("Summary:", summary)
 
     # Plots (saved to a different folder name than lineage-level)
-    plot_dir = plot_ml_summary_from_csv(args.out, save_dir=None, show=False, dpi=160)
+    plot_dir = plot_ml_summary_from_csv(args.out, save_dir=plot_save_dir, show=False, dpi=160)
     # Existing basic summary plots
     
 
@@ -3569,6 +3581,7 @@ def main():
         include_initial=False,          # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
         max_cells_per_dataset=None,
         alpha_cap=float(args.alpha_cap),
+        save_dir=plot_save_dir,
     )
 
     # (6) Overlay LL distributions (1x2)
@@ -3585,6 +3598,7 @@ def main():
         include_initial=False,          # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
         max_cells_per_dataset=None,
         alpha_cap=float(args.alpha_cap),
+        save_dir=plot_save_dir,
     )
 
     # (7) Per-cell ratio distributions (1x2)
@@ -3601,6 +3615,7 @@ def main():
         include_initial=True,           # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
         max_cells_per_dataset=None,
         alpha_cap=float(args.alpha_cap),
+        save_dir=plot_save_dir,
     )
 
     # (8) Pooled ratio plot with per-dataset curves
@@ -3617,12 +3632,13 @@ def main():
         include_initial=True,           # match lineage-level call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
         max_cells_per_dataset=None,
         alpha_cap=float(args.alpha_cap),
+        save_dir=plot_save_dir,
     )
 
     # (9) θu scatter-pair plots (across datasets)
     plot_theta_u_scatter_pairs_dataset_level(
         results_csv_path=args.out,
-        save_dir=None,
+        save_dir=plot_save_dir,
         log_tau=False,
         dpi=160,
         show=False,
@@ -3632,6 +3648,7 @@ def main():
         results_csv_path=args.out,
         datasets=args.datasets,
         names=args.names,
+        save_dir=plot_save_dir,
         dpi=160,
         tol_abs=1e-12,
         tol_rel=1e-6,
@@ -3652,6 +3669,7 @@ def main():
         levels=25,
         alpha_cap=args.alpha_cap,
         batch_size=200000,
+        save_dir=plot_save_dir,
     )
 
     plot_loglik_contours_full_bounds_per_dataset(
@@ -3669,6 +3687,7 @@ def main():
         levels=25,
         alpha_cap=args.alpha_cap,
         batch_size=200000,
+        save_dir=plot_save_dir,
     )
 
     print(f"Saved dataset-level summary plots to: {plot_dir}")
