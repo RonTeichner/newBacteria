@@ -219,10 +219,55 @@ def plot_ml_summary_from_csv(
                     plt.show()
                 plt.close(fig)
 
+    def _plot_median_ll(sub: pd.DataFrame, out_dir: str, title_suffix: str = "") -> None:
+        if "ll_sizer_median" not in sub.columns or "ll_adder_median" not in sub.columns:
+            return
+        sizer_vals = _finite(sub["ll_sizer_median"])
+        adder_vals = _finite(sub["ll_adder_median"])
+        if sizer_vals.size == 0 and adder_vals.size == 0:
+            return
+        all_finite = np.concatenate([sizer_vals, adder_vals])
+        if all_finite.size == 0:
+            return
+        xlim = (float(all_finite.min()), float(all_finite.max()))
+        os.makedirs(out_dir, exist_ok=True)
+
+        fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
+
+        ax_pdf.hist(sizer_vals, bins=30, alpha=0.7, color="tab:blue", label="sizer", density=True)
+        ax_pdf.hist(adder_vals, bins=30, alpha=0.7, color="tab:orange", label="adder", density=True)
+        ax_pdf.set_title(f"Median LL PDF — sizer vs adder{title_suffix}")
+        ax_pdf.set_xlabel("median cell log-likelihood")
+        ax_pdf.set_ylabel("density")
+        ax_pdf.set_xlim(*xlim)
+        ax_pdf.legend()
+        ax_pdf.grid(alpha=0.25, linestyle="--")
+
+        xs_s, ys_s = _ecdf(sizer_vals)
+        xs_a, ys_a = _ecdf(adder_vals)
+        if xs_s.size > 0:
+            ax_cdf.plot(xs_s, ys_s, lw=2.0, color="tab:blue", label="sizer")
+        if xs_a.size > 0:
+            ax_cdf.plot(xs_a, ys_a, lw=2.0, color="tab:orange", label="adder")
+        ax_cdf.set_title(f"Median LL CDF — sizer vs adder{title_suffix}")
+        ax_cdf.set_xlabel("median cell log-likelihood")
+        ax_cdf.set_ylabel("CDF")
+        ax_cdf.set_xlim(*xlim)
+        ax_cdf.set_ylim(-0.02, 1.02)
+        ax_cdf.legend()
+        ax_cdf.grid(alpha=0.25, linestyle="--")
+
+        fig.tight_layout()
+        fig.savefig(os.path.join(out_dir, "median_ll_pdf_cdf.png"), dpi=dpi)
+        if show:
+            plt.show()
+        plt.close(fig)
+
     # pooled
     if make_pooled:
         pooled_dir = os.path.join(save_dir, "POOLED")
         _plot_one(df, pooled_dir, title_suffix=" — pooled")
+        _plot_median_ll(df, pooled_dir, title_suffix=" — pooled")
 
     # per dataset
     if make_per_dataset:
@@ -232,6 +277,7 @@ def plot_ml_summary_from_csv(
             for ds_name, sub in df.groupby("dataset", sort=True):
                 ds_dir = os.path.join(save_dir, _safe_name(ds_name))
                 _plot_one(sub, ds_dir, title_suffix=f" — {ds_name}")
+                _plot_median_ll(sub, ds_dir, title_suffix=f" — {ds_name}")
 
     return save_dir
 
