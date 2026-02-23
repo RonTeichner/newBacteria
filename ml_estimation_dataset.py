@@ -3470,6 +3470,8 @@ def main():
                         "log_r": np.nan,
                         "ll_sizer": np.nan,
                         "ll_adder": np.nan,
+                        "ll_sizer_median": np.nan,
+                        "ll_adder_median": np.nan,
                         "mu_hat_sizer": np.nan,
                         "tau_hat_sizer": np.nan,
                         "sigma_hat_sizer": np.nan,
@@ -3500,7 +3502,26 @@ def main():
     
                 ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                 ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
-    
+
+                # Compute per-cell LL medians from the same contributions used for the sum
+                if ok_s:
+                    _contribs_s = np.concatenate([
+                        per_cell_contribs_for_lineage("sizer", _lin, sur_sizer, th_s[0], th_s[1], th_s[2])
+                        for _lin in lineages
+                    ])
+                    ll_sizer_median = float(np.median(_contribs_s))
+                else:
+                    ll_sizer_median = np.nan
+
+                if ok_a:
+                    _contribs_a = np.concatenate([
+                        per_cell_contribs_for_lineage("adder", _lin, sur_adder, th_a[0], th_a[1], th_a[2])
+                        for _lin in lineages
+                    ])
+                    ll_adder_median = float(np.median(_contribs_a))
+                else:
+                    ll_adder_median = np.nan
+
                 if (not ok_s) and (not ok_a):
                     pred = "undetermined"
                     log_r = np.nan
@@ -3513,7 +3534,7 @@ def main():
                 else:
                     log_r = ll_s - ll_a
                     pred = "sizer" if log_r > 0 else "adder"
-    
+
                 # Update confusion stats (dataset-level)
                 if truth in ("sizer", "adder") and pred in ("sizer", "adder"):
                     conf["n_scored"] += 1
@@ -3527,10 +3548,10 @@ def main():
                             conf["fp_sizer"] += 1
                         else:
                             conf["fp_adder"] += 1
-    
+
                 # Try to summarize GT if synthetic provides it
                 gt_mu, gt_tau, gt_sig, gt_mu_dim, gt_tau_dim, gt_sig_dim = _try_dataset_gt(gt_theta_u_list, U0, T0)
-    
+
                 rows.append({
                     "dataset": ds_display,
                     "truth": truth,
@@ -3538,6 +3559,8 @@ def main():
                     "log_r": log_r,
                     "ll_sizer": ll_s,
                     "ll_adder": ll_a,
+                    "ll_sizer_median": ll_sizer_median,
+                    "ll_adder_median": ll_adder_median,
                     "mu_hat_sizer": (np.nan if th_s is None else th_s[0]),
                     "tau_hat_sizer": (np.nan if th_s is None else th_s[1]),
                     "sigma_hat_sizer": (np.nan if th_s is None else th_s[2]),
@@ -3549,7 +3572,7 @@ def main():
                     "n_lineages_total": int(L),
                     "n_lineages_used": int(len(lineages)),
                     "n_skipped": int(n_skipped),
-    
+
                     # optional GT summaries (mostly for synthetic)
                     "gt_mu_u": gt_mu,
                     "gt_tau_u": gt_tau,
@@ -3785,6 +3808,23 @@ def main():
                     ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                     ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
 
+                    # Compute per-cell LL medians from the same contributions used for the sum
+                    if ok_s:
+                        _contribs_s = per_cell_contribs_for_lineage(
+                            "sizer", lin, sur_sizer_pl, th_s[0], th_s[1], th_s[2]
+                        )
+                        ll_sizer_median = float(np.median(_contribs_s))
+                    else:
+                        ll_sizer_median = np.nan
+
+                    if ok_a:
+                        _contribs_a = per_cell_contribs_for_lineage(
+                            "adder", lin, sur_adder_pl, th_a[0], th_a[1], th_a[2]
+                        )
+                        ll_adder_median = float(np.median(_contribs_a))
+                    else:
+                        ll_adder_median = np.nan
+
                     if (not ok_s) and (not ok_a):
                         pred = "undetermined"
                         log_r = np.nan
@@ -3833,6 +3873,8 @@ def main():
                         "log_r": log_r,
                         "ll_sizer": ll_s,
                         "ll_adder": ll_a,
+                        "ll_sizer_median": ll_sizer_median,
+                        "ll_adder_median": ll_adder_median,
                         "mu_hat_sizer": (np.nan if th_s is None else th_s[0]),
                         "tau_hat_sizer": (np.nan if th_s is None else th_s[1]),
                         "sigma_hat_sizer": (np.nan if th_s is None else th_s[2]),
