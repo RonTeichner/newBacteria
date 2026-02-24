@@ -4132,17 +4132,33 @@ def main():
                             _n_s = min(len(_t_births), len(_ll_s_cells))
                             _lik_s = np.exp(_ll_s_cells[:_n_s])
                             _mask_s = np.isfinite(_lik_s) & (_lik_s > 0)
+                            _fin_s = _ll_s_cells[np.isfinite(_ll_s_cells)]
+                            if _fin_s.size > 0:
+                                _lbl_s = (
+                                    f"sizer  (mean ll={np.mean(_fin_s):.2f},"
+                                    f" median ll={np.median(_fin_s):.2f})"
+                                )
+                            else:
+                                _lbl_s = "sizer"
                             _ax.plot(
                                 _t_births[:_n_s][_mask_s], _lik_s[_mask_s],
-                                label="sizer", marker="o", color="tab:blue",
+                                label=_lbl_s, marker="o", color="tab:blue",
                             )
                         if _ll_a_cells is not None:
                             _n_a = min(len(_t_births), len(_ll_a_cells))
                             _lik_a = np.exp(_ll_a_cells[:_n_a])
                             _mask_a = np.isfinite(_lik_a) & (_lik_a > 0)
+                            _fin_a = _ll_a_cells[np.isfinite(_ll_a_cells)]
+                            if _fin_a.size > 0:
+                                _lbl_a = (
+                                    f"adder  (mean ll={np.mean(_fin_a):.2f},"
+                                    f" median ll={np.median(_fin_a):.2f})"
+                                )
+                            else:
+                                _lbl_a = "adder"
                             _ax.plot(
                                 _t_births[:_n_a][_mask_a], _lik_a[_mask_a],
-                                label="adder", marker="s", color="tab:orange",
+                                label=_lbl_a, marker="s", color="tab:orange",
                             )
                         _ax.set_yscale("log")
                         _ax.set_xlabel("dimensionless time t")
