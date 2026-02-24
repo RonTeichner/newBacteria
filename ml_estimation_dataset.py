@@ -4100,7 +4100,31 @@ def main():
                         plt.close(_fig)
 
                         # per_cell_ll_overlay.png
-                        _fig, _ax = plt.subplots(1, 1, figsize=(8, 4.5), constrained_layout=True)
+                        _fig, (_ax_trace, _ax) = plt.subplots(2, 1, figsize=(8, 9), constrained_layout=True)
+                        # Upper subplot: lineage trace x(t) in dimensionless units
+                        _xb_np = lin["xb"].cpu().numpy()
+                        _xd_np = lin["xd"].cpu().numpy()
+                        _T_np  = lin["T"].cpu().numpy()
+                        _t_birth = 0.0
+                        for _k in range(len(_T_np)):
+                            _xb_k = float(_xb_np[_k])
+                            _xd_k = float(_xd_np[_k])
+                            _T_k  = float(_T_np[_k])
+                            if not (np.isfinite(_T_k) and _T_k > 0):
+                                continue
+                            _t_div = _t_birth + _T_k
+                            if _xb_k > 0 and np.isfinite(_xb_k) and np.isfinite(_xd_k):
+                                _alpha_k = np.log(_xd_k / _xb_k) / _T_k
+                                _ts = np.linspace(_t_birth, _t_div, 50)
+                                _xs = _xb_k * np.exp(_alpha_k * (_ts - _t_birth))
+                                _ax_trace.plot(_ts, _xs, color="tab:green")
+                                if _k < len(_T_np) - 1:
+                                    _ax_trace.axvline(_t_div, color="tab:green", linestyle="--", linewidth=0.8, alpha=0.6)
+                            _t_birth = _t_div
+                        _ax_trace.set_xlabel("dimensionless time t")
+                        _ax_trace.set_ylabel("dimensionless cell size x(t)")
+                        _ax_trace.set_title(f"Lineage trace (dimensionless) — lineage_{lid}")
+                        # Lower subplot: per-cell LL overlay
                         if _ll_s_cells is not None:
                             _ax.plot(
                                 np.arange(len(_ll_s_cells)), _ll_s_cells,
