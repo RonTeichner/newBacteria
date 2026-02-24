@@ -22,10 +22,10 @@ outputDir = '/Users/ron.teichner/Library/CloudStorage/OneDrive-Technion/Dropbox/
 
 nGenerations_all = [25]
 nLineages = 50
-repeatTimes = 40
+repeatTimes = 1
 
 enable_sample_params = True
-enable_singeSetPerDataset = True
+enable_singeSetPerDataset = False
 enable_createLineages = True
 
 
