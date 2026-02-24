@@ -4122,6 +4122,7 @@ def main():
                                 _ax_trace.plot(_ts, _xs, color="tab:green")
                                 if _k < len(_T_np) - 1:
                                     _ax_trace.axvline(_t_div, color="tab:green", linestyle="--", linewidth=0.8, alpha=0.6)
+                                    _ax.axvline(_t_div, color="tab:green", linestyle="--", linewidth=0.8, alpha=0.6)
                             _t_birth = _t_div
                         _t_births = np.array(_t_births)
                         _ax_trace.set_xlabel("dimensionless time t")
