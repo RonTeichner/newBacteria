@@ -4100,7 +4100,7 @@ def main():
                         plt.close(_fig)
 
                         # per_cell_ll_overlay.png
-                        _fig, (_ax_trace, _ax) = plt.subplots(2, 1, figsize=(8, 9), constrained_layout=True)
+                        _fig, (_ax_trace, _ax) = plt.subplots(2, 1, figsize=(8, 9), sharex=True, constrained_layout=True)
                         # Upper subplot: lineage trace x(t) in dimensionless units
                         _xb_np = lin["xb"].cpu().numpy()
                         _xd_np = lin["xd"].cpu().numpy()
@@ -4146,7 +4146,8 @@ def main():
                             )
                         if _ll_a_cells is not None:
                             _n_a = min(len(_t_births), len(_ll_a_cells))
-                            _lik_a = np.exp(_ll_a_cells[:_n_a])
+                            #_lik_a = np.exp(_ll_a_cells[:_n_a])
+                            _lik_a = _ll_a_cells[:_n_a]
                             _mask_a = np.isfinite(_lik_a) & (_lik_a > 0)
                             _fin_a = _ll_a_cells[np.isfinite(_ll_a_cells)]
                             if _fin_a.size > 0:
@@ -4160,9 +4161,9 @@ def main():
                                 _t_births[:_n_a][_mask_a], _lik_a[_mask_a],
                                 label=_lbl_a, marker="s", color="tab:orange",
                             )
-                        _ax.set_yscale("log")
+                        #_ax.set_yscale("log")
                         _ax.set_xlabel("dimensionless time t")
-                        _ax.set_ylabel("likelihood (per cell)")
+                        _ax.set_ylabel("log-likelihood (per cell)")
                         _ax.set_title(f"Per-cell LL overlay (lineage_{lid})")
                         _ax.legend(frameon=False)
                         _ax.grid(alpha=0.25, linestyle="--")
