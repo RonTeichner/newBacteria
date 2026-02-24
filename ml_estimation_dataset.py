@@ -4106,7 +4106,9 @@ def main():
                         _xd_np = lin["xd"].cpu().numpy()
                         _T_np  = lin["T"].cpu().numpy()
                         _t_birth = 0.0
+                        _t_births = []
                         for _k in range(len(_T_np)):
+                            _t_births.append(_t_birth)
                             _xb_k = float(_xb_np[_k])
                             _xd_k = float(_xd_np[_k])
                             _T_k  = float(_T_np[_k])
@@ -4121,22 +4123,30 @@ def main():
                                 if _k < len(_T_np) - 1:
                                     _ax_trace.axvline(_t_div, color="tab:green", linestyle="--", linewidth=0.8, alpha=0.6)
                             _t_birth = _t_div
+                        _t_births = np.array(_t_births)
                         _ax_trace.set_xlabel("dimensionless time t")
                         _ax_trace.set_ylabel("dimensionless cell size x(t)")
                         _ax_trace.set_title(f"Lineage trace (dimensionless) — lineage_{lid}")
-                        # Lower subplot: per-cell LL overlay
+                        # Lower subplot: per-cell likelihood overlay (log scale)
                         if _ll_s_cells is not None:
+                            _n_s = min(len(_t_births), len(_ll_s_cells))
+                            _lik_s = np.exp(_ll_s_cells[:_n_s])
+                            _mask_s = np.isfinite(_lik_s) & (_lik_s > 0)
                             _ax.plot(
-                                np.arange(len(_ll_s_cells)), _ll_s_cells,
+                                _t_births[:_n_s][_mask_s], _lik_s[_mask_s],
                                 label="sizer", marker="o", color="tab:blue",
                             )
                         if _ll_a_cells is not None:
+                            _n_a = min(len(_t_births), len(_ll_a_cells))
+                            _lik_a = np.exp(_ll_a_cells[:_n_a])
+                            _mask_a = np.isfinite(_lik_a) & (_lik_a > 0)
                             _ax.plot(
-                                np.arange(len(_ll_a_cells)), _ll_a_cells,
+                                _t_births[:_n_a][_mask_a], _lik_a[_mask_a],
                                 label="adder", marker="s", color="tab:orange",
                             )
-                        _ax.set_xlabel("cell_idx")
-                        _ax.set_ylabel("ll_cell")
+                        _ax.set_yscale("log")
+                        _ax.set_xlabel("dimensionless time t")
+                        _ax.set_ylabel("likelihood (per cell)")
                         _ax.set_title(f"Per-cell LL overlay (lineage_{lid})")
                         _ax.legend(frameon=False)
                         _ax.grid(alpha=0.25, linestyle="--")
