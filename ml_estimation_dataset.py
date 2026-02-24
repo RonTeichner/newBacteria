@@ -3378,18 +3378,21 @@ def main():
     # NEW DEFAULT OUTPUT PATHS (different than ml_estimation.py)
     ap.add_argument(
         "--out",
-        default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/ml_per_dataset_results.csv",
-        help="Output CSV (dataset-level results).",
+        default="ml_per_dataset_results.csv",
+        help="Output CSV filename (dataset-level results). The file is placed inside --outdirName.",
     )
     ap.add_argument(
         "--summary",
-        default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/ml_per_dataset_summary.json",
-        help="Output summary JSON (dataset-level).",
+        default="ml_per_dataset_summary.json",
+        help="Output summary JSON filename (dataset-level). The file is placed inside --outdirName.",
     )
     ap.add_argument(
         "--outdirName",
         default="summary_plots_dataset_level",
-        help="Output CSV (dataset-level results).",
+        help=(
+            "Root output directory for ALL output files (plots, CSVs, JSON). "
+            "May be relative (to cwd) or absolute. All outputs are written here."
+        ),
     )
 
     # Optional: batch size for surrogate evaluation inside dataset likelihood
@@ -3411,7 +3414,7 @@ def main():
         default=None,
         help=(
             "Output CSV for per-cell log-likelihood under sizer MLE theta "
-            "(default: <out_dir>/ml_per_lineage_cell_ll_sizer.csv). "
+            "(default: <outdirName>/ml_per_lineage_cell_ll_sizer.csv). "
             "Only written when --perLineage is active."
         ),
     )
@@ -3420,18 +3423,11 @@ def main():
         default=None,
         help=(
             "Output CSV for per-cell log-likelihood under adder MLE theta "
-            "(default: <out_dir>/ml_per_lineage_cell_ll_adder.csv). "
+            "(default: <outdirName>/ml_per_lineage_cell_ll_adder.csv). "
             "Only written when --perLineage is active."
         ),
     )
     args = ap.parse_args()
-
-    # Compute defaults for per-cell LL output paths (based on --out directory)
-    _out_dir = os.path.dirname(os.path.abspath(args.out))
-    if args.out_cell_ll_sizer is None:
-        args.out_cell_ll_sizer = os.path.join(_out_dir, "ml_per_lineage_cell_ll_sizer.csv")
-    if args.out_cell_ll_adder is None:
-        args.out_cell_ll_adder = os.path.join(_out_dir, "ml_per_lineage_cell_ll_adder.csv")
 
     # Derive display names early (needed before the ML loop)
     if args.names is None:
@@ -3441,8 +3437,21 @@ def main():
             raise ValueError("--names must have same length as --datasets")
         names = args.names
 
-    # Compute save directory once from args.outdirName
-    plot_save_dir = os.path.join(os.path.dirname(os.path.abspath(args.out)), args.outdirName)
+    # Resolve --outdirName as the single root for ALL outputs
+    # (make it absolute; if relative, it is relative to cwd)
+    plot_save_dir = os.path.abspath(args.outdirName)
+    os.makedirs(plot_save_dir, exist_ok=True)
+
+    # Re-resolve --out and --summary to be inside plot_save_dir
+    # (user passes filename only, e.g. "ml_per_dataset_results.csv")
+    args.out     = os.path.join(plot_save_dir, os.path.basename(args.out))
+    args.summary = os.path.join(plot_save_dir, os.path.basename(args.summary))
+
+    # Compute defaults for per-cell LL output paths (based on plot_save_dir)
+    if args.out_cell_ll_sizer is None:
+        args.out_cell_ll_sizer = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_sizer.csv")
+    if args.out_cell_ll_adder is None:
+        args.out_cell_ll_adder = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_adder.csv")
 
     # Pooled overview plot (before any ML fitting)
     pooled_save_dir = os.path.join(plot_save_dir, "POOLED")
@@ -3792,10 +3801,7 @@ def main():
     # ----------------------------------------------------------------
     if args.perLineage:
         # Distinct output CSV so we don't overwrite per-dataset results
-        pl_out = os.path.join(
-            os.path.dirname(os.path.abspath(args.out)),
-            "ml_per_lineage_results_v2.csv",
-        )
+        pl_out = os.path.join(plot_save_dir, "ml_per_lineage_results_v2.csv")
         # Per-lineage plots live under plot_save_dir / <dataset> / per_lineage|pooled
         pl_global_pooled_dir = os.path.join(plot_save_dir, "pooled")
         pl_global_summary_path = os.path.join(pl_global_pooled_dir, "per_lineage_summary.json")
