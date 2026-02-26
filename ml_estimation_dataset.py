@@ -219,6 +219,52 @@ def plot_ml_summary_from_csv(
                     plt.show()
                 plt.close(fig)
 
+        # Percentile LL distributions (sizer vs adder) [lineage level]
+        if "ll_sizer" in sub.columns and "ll_adder" in sub.columns:
+            _ll_s = _finite(sub["ll_sizer"])
+            _ll_a = _finite(sub["ll_adder"])
+            if _ll_s.size > 0 or _ll_a.size > 0:
+                fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
+
+                # Compute common xlim from both
+                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a] if x.size > 0])
+                _xlim = (float(np.min(_all_ll)), float(np.max(_all_ll)))
+                _pad = 0.03 * (_xlim[1] - _xlim[0]) if _xlim[1] > _xlim[0] else 0.5
+                _xlim = (_xlim[0] - _pad, _xlim[1] + _pad)
+
+                # PDF (histograms)
+                if _ll_s.size > 0:
+                    ax_pdf.hist(_ll_s, bins=30, alpha=0.7, color="tab:blue", label="sizer", density=True)
+                if _ll_a.size > 0:
+                    ax_pdf.hist(_ll_a, bins=30, alpha=0.7, color="tab:orange", label="adder", density=True)
+                ax_pdf.set_title(f"Percentile LL PDF — sizer vs adder [lineage level]{title_suffix}")
+                ax_pdf.set_xlabel("percentile log-likelihood")
+                ax_pdf.set_ylabel("density")
+                ax_pdf.set_xlim(*_xlim)
+                ax_pdf.legend()
+                ax_pdf.grid(alpha=0.25, linestyle="--")
+
+                # CDF (ECDF)
+                if _ll_s.size > 0:
+                    xs_s, ys_s = _ecdf(_ll_s)
+                    ax_cdf.plot(xs_s, ys_s, lw=2.0, alpha=0.9, color="tab:blue", label="sizer")
+                if _ll_a.size > 0:
+                    xs_a, ys_a = _ecdf(_ll_a)
+                    ax_cdf.plot(xs_a, ys_a, lw=2.0, alpha=0.9, color="tab:orange", label="adder")
+                ax_cdf.set_title(f"Percentile LL CDF (ECDF) [lineage level]{title_suffix}")
+                ax_cdf.set_xlabel("percentile log-likelihood")
+                ax_cdf.set_ylabel("CDF")
+                ax_cdf.set_xlim(*_xlim)
+                ax_cdf.set_ylim(-0.02, 1.02)
+                ax_cdf.legend()
+                ax_cdf.grid(alpha=0.25, linestyle="--")
+
+                fig.tight_layout()
+                fig.savefig(os.path.join(out_dir, "ll_percentile_distributions.png"), dpi=dpi)
+                if show:
+                    plt.show()
+                plt.close(fig)
+
     def _plot_median_ll(sub: pd.DataFrame, out_dir: str, title_suffix: str = "") -> None:
         if "ll_sizer_median" not in sub.columns or "ll_adder_median" not in sub.columns:
             return
