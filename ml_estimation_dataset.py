@@ -195,7 +195,7 @@ def plot_ml_summary_from_csv(
                 fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
                 ax_pdf.hist(log_r, bins=30, alpha=0.8)
                 ax_pdf.axvline(0.0, color="k", lw=1.2)
-                ax_pdf.set_title(f"log_r PDF (hist) (ll_sizer - ll_adder){title_suffix}")
+                ax_pdf.set_title(f"log_r PDF (hist) (ll_sizer - ll_adder) [lineage level]{title_suffix}")
                 ax_pdf.set_xlabel("log_r")
                 ax_pdf.set_ylabel("count")
                 ax_pdf.grid(alpha=0.25, linestyle="--")
@@ -203,7 +203,7 @@ def plot_ml_summary_from_csv(
                 xs, ys = _ecdf(log_r)
                 ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9)
                 ax_cdf.axvline(0.0, color="k", lw=1.2)
-                ax_cdf.set_title(f"log_r CDF (ECDF){title_suffix}")
+                ax_cdf.set_title(f"log_r CDF (ECDF) [lineage level]{title_suffix}")
                 ax_cdf.set_xlabel("log_r")
                 ax_cdf.set_ylabel("CDF")
                 ax_cdf.set_ylim(-0.02, 1.02)
@@ -280,6 +280,169 @@ def plot_ml_summary_from_csv(
                 _plot_median_ll(sub, ds_dir, title_suffix=f" — {ds_name}")
 
     return save_dir
+
+
+def _plot_theta_u_scatter_pairs_lineage(
+    df: "pd.DataFrame",
+    save_dir: str,
+    title_suffix: str = "",
+    color_by_dataset: bool = False,
+    dpi: int = 160,
+    show: bool = False,
+) -> None:
+    """
+    Create 1×3 scatter pair plots of per-lineage θ_u estimates for sizer and adder.
+    Panels: (mu, tau), (mu, sigma), (tau, sigma).
+    """
+    colmap = {
+        "sizer": ("mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer"),
+        "adder": ("mu_hat_adder", "tau_hat_adder", "sigma_hat_adder"),
+    }
+    os.makedirs(save_dir, exist_ok=True)
+    for hyp, (mu_c, tau_c, sig_c) in colmap.items():
+        missing = [c for c in (mu_c, tau_c, sig_c) if c not in df.columns]
+        if missing:
+            continue
+        s = df.copy()
+        for c in (mu_c, tau_c, sig_c):
+            s[c] = pd.to_numeric(s[c], errors="coerce")
+        s = s[np.isfinite(s[mu_c]) & np.isfinite(s[tau_c]) & np.isfinite(s[sig_c])]
+        s = s[(s[tau_c] > 0) & (s[sig_c] > 0)]
+        if len(s) == 0:
+            continue
+
+        mu = s[mu_c].to_numpy(dtype=float)
+        tau = np.log10(s[tau_c].to_numpy(dtype=float))
+        sig = s[sig_c].to_numpy(dtype=float)
+        tau_label = "log10(tau_hat)"
+
+        if color_by_dataset and "dataset" in s.columns:
+            ds_names = s["dataset"].astype(str).to_numpy()
+            uniq = sorted(set(ds_names))
+            cmap = plt.get_cmap("tab10" if len(uniq) <= 10 else "tab20")
+            color_map = {name: cmap(i % cmap.N) for i, name in enumerate(uniq)}
+            colors = [color_map[d] for d in ds_names]
+        else:
+            colors = None
+
+        fig, axes = plt.subplots(1, 3, figsize=(16.5, 5.1), constrained_layout=True)
+        pairs = [
+            (mu, tau, "mu_hat", tau_label, f"{hyp}: (mu, tau){title_suffix}"),
+            (mu, sig, "mu_hat", "sigma_hat", f"{hyp}: (mu, sigma){title_suffix}"),
+            (tau, sig, tau_label, "sigma_hat", f"{hyp}: (tau, sigma){title_suffix}"),
+        ]
+        for ax, (xd, yd, xl, yl, title) in zip(axes, pairs):
+            if colors is not None:
+                ax.scatter(xd, yd, s=12, alpha=0.45, linewidths=0, c=colors)
+            else:
+                ax.scatter(xd, yd, s=12, alpha=0.55, linewidths=0)
+            ax.set_xlabel(xl)
+            ax.set_ylabel(yl)
+            ax.set_title(title)
+            ax.grid(alpha=0.25, linestyle="--")
+
+        if colors is not None and "dataset" in s.columns:
+            import matplotlib.lines as mlines
+            uniq = sorted(set(s["dataset"].astype(str)))
+            handles = [mlines.Line2D([], [], color=color_map[name], marker='o', linestyle='None',
+                                     markersize=6, label=name) for name in uniq]
+            fig.legend(handles=handles, frameon=False, fontsize=8,
+                       bbox_to_anchor=(1.01, 1.0), loc="upper left",
+                       ncol=1 if len(uniq) <= 12 else 2)
+
+        out_file = os.path.join(save_dir, f"theta_u_scatter_pairs_{hyp}.png")
+        fig.savefig(out_file, dpi=dpi, bbox_inches="tight" if colors is not None else None)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+
+def _plot_gt_vs_mle_lineage(
+    df: "pd.DataFrame",
+    save_dir: str,
+    title_suffix: str = "",
+    dpi: int = 160,
+    show: bool = False,
+) -> None:
+    """
+    Generate GT-vs-MLE scatter plots and error histograms for sizer/adder truth labels.
+    Skips gracefully if GT columns are absent or all NaN.
+    """
+    gt_cols = {"gt_mu_u_dim", "gt_tau_u_dim", "gt_sigma_u_dim"}
+    mle_cols = {"mu_hat_sizer", "tau_hat_sizer", "sigma_hat_sizer",
+                "mu_hat_adder", "tau_hat_adder", "sigma_hat_adder"}
+    if not gt_cols.issubset(set(df.columns)) or not mle_cols.issubset(set(df.columns)):
+        return
+    if "truth" not in df.columns:
+        return
+
+    os.makedirs(save_dir, exist_ok=True)
+
+    for truth_label in ("sizer", "adder"):
+        sub_t = df[df["truth"] == truth_label].copy()
+        if len(sub_t) == 0:
+            continue
+
+        if truth_label == "sizer":
+            mu_hat = pd.to_numeric(sub_t["mu_hat_sizer"], errors="coerce").to_numpy(dtype=float)
+            tau_hat = pd.to_numeric(sub_t["tau_hat_sizer"], errors="coerce").to_numpy(dtype=float)
+            sig_hat = pd.to_numeric(sub_t["sigma_hat_sizer"], errors="coerce").to_numpy(dtype=float)
+        else:
+            mu_hat = pd.to_numeric(sub_t["mu_hat_adder"], errors="coerce").to_numpy(dtype=float)
+            tau_hat = pd.to_numeric(sub_t["tau_hat_adder"], errors="coerce").to_numpy(dtype=float)
+            sig_hat = pd.to_numeric(sub_t["sigma_hat_adder"], errors="coerce").to_numpy(dtype=float)
+
+        gt_mu = pd.to_numeric(sub_t["gt_mu_u_dim"], errors="coerce").to_numpy(dtype=float)
+        gt_tau = pd.to_numeric(sub_t["gt_tau_u_dim"], errors="coerce").to_numpy(dtype=float)
+        gt_sig = pd.to_numeric(sub_t["gt_sigma_u_dim"], errors="coerce").to_numpy(dtype=float)
+
+        if not np.any(np.isfinite(gt_mu)) and not np.any(np.isfinite(gt_tau)) and not np.any(np.isfinite(gt_sig)):
+            continue
+
+        def _scatter(gt, hat, name, fname):
+            m = np.isfinite(gt) & np.isfinite(hat)
+            gt2, hat2 = gt[m], hat[m]
+            fig, ax = plt.subplots(figsize=(5.2, 5.0))
+            ax.scatter(gt2, hat2, s=18, alpha=0.65, edgecolors="none")
+            if len(gt2) > 0:
+                lo = float(min(np.min(gt2), np.min(hat2)))
+                hi = float(max(np.max(gt2), np.max(hat2)))
+                ax.plot([lo, hi], [lo, hi], "k--", lw=1.0)
+                ax.set_xlim(lo, hi)
+                ax.set_ylim(lo, hi)
+            ax.set_title(f"GT vs MLE ({truth_label} truth): {name}{title_suffix}")
+            ax.set_xlabel(f"GT {name} (dimensionless)")
+            ax.set_ylabel(f"MLE {name} (dimensionless)")
+            ax.grid(alpha=0.25, linestyle="--")
+            fig.tight_layout()
+            fig.savefig(os.path.join(save_dir, fname), dpi=dpi)
+            if show:
+                plt.show()
+            plt.close(fig)
+
+        def _errhist(gt, hat, name, fname):
+            m = np.isfinite(gt) & np.isfinite(hat)
+            e = hat[m] - gt[m]
+            fig, ax = plt.subplots(figsize=(6.6, 4.2))
+            ax.hist(e, bins=40, alpha=0.8)
+            ax.axvline(0.0, color="k", lw=1.2)
+            ax.set_title(f"Error (MLE - GT) ({truth_label} truth): {name}{title_suffix}")
+            ax.set_xlabel(f"error in {name} (dimensionless)")
+            ax.set_ylabel("count")
+            ax.grid(alpha=0.25, linestyle="--")
+            fig.tight_layout()
+            fig.savefig(os.path.join(save_dir, fname), dpi=dpi)
+            if show:
+                plt.show()
+            plt.close(fig)
+
+        _scatter(gt_mu,  mu_hat,  "mu_u",    f"gt_vs_hat_mu_{truth_label}.png")
+        _scatter(gt_tau, tau_hat, "tau_u",   f"gt_vs_hat_tau_{truth_label}.png")
+        _scatter(gt_sig, sig_hat, "sigma_u", f"gt_vs_hat_sigma_{truth_label}.png")
+        _errhist(gt_mu,  mu_hat,  "mu_u",    f"err_mu_{truth_label}.png")
+        _errhist(gt_tau, tau_hat, "tau_u",   f"err_tau_{truth_label}.png")
+        _errhist(gt_sig, sig_hat, "sigma_u", f"err_sigma_{truth_label}.png")
+
 
 # ============================================================
 # Dataset-level: per-cell (per-cycle) LL contributions & plots
@@ -4423,6 +4586,9 @@ def main():
                         ds_csv, save_dir=ds_pooled_dir, show=False, dpi=160,
                         make_pooled=False, make_per_dataset=False,
                     )
+                    _plot_theta_u_scatter_pairs_lineage(ds_df, save_dir=ds_pooled_dir,
+                                                        color_by_dataset=False, dpi=160)
+                    _plot_gt_vs_mle_lineage(ds_df, save_dir=ds_pooled_dir, dpi=160)
 
                     print(f"  [{ds_display}] perLineage results: {len(ds_rows)} lineages -> {ds_csv}")
 
@@ -4460,6 +4626,9 @@ def main():
                     pl_out, save_dir=pl_global_pooled_dir, show=False, dpi=160,
                     make_pooled=True, make_per_dataset=True,
                 )
+                _plot_theta_u_scatter_pairs_lineage(all_df, save_dir=pl_global_pooled_dir,
+                                                    color_by_dataset=True, dpi=160)
+                _plot_gt_vs_mle_lineage(all_df, save_dir=pl_global_pooled_dir, dpi=160)
 
                 print(f"\nSaved perLineage (perLineage mode) global results to: {pl_out}")
                 print(f"Saved perLineage global summary to: {pl_global_summary_path}")
@@ -4473,10 +4642,14 @@ def main():
             print(f"[perLineage] Skipping MLE (guard file exists): {pl_global_summary_path}")
             if os.path.exists(pl_out):
                 # Re-generate plots from existing CSV
+                _replot_df = pd.read_csv(pl_out)
                 plot_ml_summary_from_csv(
                     pl_out, save_dir=pl_global_pooled_dir, show=False, dpi=160,
                     make_pooled=True, make_per_dataset=True,
                 )
+                _plot_theta_u_scatter_pairs_lineage(_replot_df, save_dir=pl_global_pooled_dir,
+                                                    color_by_dataset=True, dpi=160)
+                _plot_gt_vs_mle_lineage(_replot_df, save_dir=pl_global_pooled_dir, dpi=160)
 
         # ---- Per-cell (per-cycle) LL CSVs at each lineage's MLE theta ----
         # Guard: if either CSV is missing, regenerate both together (they form a coherent pair).
