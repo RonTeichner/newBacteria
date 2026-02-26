@@ -3882,6 +3882,8 @@ def main():
                         "ll_adder": np.nan,
                         "ll_sizer_median": np.nan,
                         "ll_adder_median": np.nan,
+                        "score_sizer": np.nan,
+                        "score_adder": np.nan,
                         "mu_hat_sizer": np.nan,
                         "tau_hat_sizer": np.nan,
                         "sigma_hat_sizer": np.nan,
@@ -3920,8 +3922,16 @@ def main():
                         for _lin in lineages
                     ])
                     ll_sizer_median = float(np.median(_contribs_s))
+                    _fin_cs = _contribs_s[np.isfinite(_contribs_s)]
+                    if _fin_cs.size > 0:
+                        _min_ll_cs = float(np.percentile(_fin_cs, args.ll_percentile))
+                        _above_cs = _fin_cs[_fin_cs > _min_ll_cs]
+                        score_sizer = float(np.mean(_above_cs)) if len(_above_cs) > 0 else -1e30
+                    else:
+                        score_sizer = np.nan
                 else:
                     ll_sizer_median = np.nan
+                    score_sizer = np.nan
 
                 if ok_a:
                     _contribs_a = np.concatenate([
@@ -3929,8 +3939,16 @@ def main():
                         for _lin in lineages
                     ])
                     ll_adder_median = float(np.median(_contribs_a))
+                    _fin_ca = _contribs_a[np.isfinite(_contribs_a)]
+                    if _fin_ca.size > 0:
+                        _min_ll_ca = float(np.percentile(_fin_ca, args.ll_percentile))
+                        _above_ca = _fin_ca[_fin_ca > _min_ll_ca]
+                        score_adder = float(np.mean(_above_ca)) if len(_above_ca) > 0 else -1e30
+                    else:
+                        score_adder = np.nan
                 else:
                     ll_adder_median = np.nan
+                    score_adder = np.nan
 
                 if (not ok_s) and (not ok_a):
                     pred = "undetermined"
@@ -3971,6 +3989,8 @@ def main():
                     "ll_adder": ll_a,
                     "ll_sizer_median": ll_sizer_median,
                     "ll_adder_median": ll_adder_median,
+                    "score_sizer": score_sizer,
+                    "score_adder": score_adder,
                     "mu_hat_sizer": (np.nan if th_s is None else th_s[0]),
                     "tau_hat_sizer": (np.nan if th_s is None else th_s[1]),
                     "sigma_hat_sizer": (np.nan if th_s is None else th_s[2]),
@@ -4225,16 +4245,32 @@ def main():
                             "sizer", lin, sur_sizer_pl, th_s[0], th_s[1], th_s[2]
                         )
                         ll_sizer_median = float(np.median(_contribs_s))
+                        _fin_cs = _contribs_s[np.isfinite(_contribs_s)]
+                        if _fin_cs.size > 0:
+                            _min_ll_cs = float(np.percentile(_fin_cs, args.ll_percentile))
+                            _above_cs = _fin_cs[_fin_cs > _min_ll_cs]
+                            score_sizer = float(np.mean(_above_cs)) if len(_above_cs) > 0 else -1e30
+                        else:
+                            score_sizer = np.nan
                     else:
                         ll_sizer_median = np.nan
+                        score_sizer = np.nan
 
                     if ok_a:
                         _contribs_a = per_cell_contribs_for_lineage(
                             "adder", lin, sur_adder_pl, th_a[0], th_a[1], th_a[2]
                         )
                         ll_adder_median = float(np.median(_contribs_a))
+                        _fin_ca = _contribs_a[np.isfinite(_contribs_a)]
+                        if _fin_ca.size > 0:
+                            _min_ll_ca = float(np.percentile(_fin_ca, args.ll_percentile))
+                            _above_ca = _fin_ca[_fin_ca > _min_ll_ca]
+                            score_adder = float(np.mean(_above_ca)) if len(_above_ca) > 0 else -1e30
+                        else:
+                            score_adder = np.nan
                     else:
                         ll_adder_median = np.nan
+                        score_adder = np.nan
 
                     if (not ok_s) and (not ok_a):
                         pred = "undetermined"
@@ -4286,6 +4322,8 @@ def main():
                         "ll_adder": ll_a,
                         "ll_sizer_median": ll_sizer_median,
                         "ll_adder_median": ll_adder_median,
+                        "score_sizer": score_sizer,
+                        "score_adder": score_adder,
                         "mu_hat_sizer": (np.nan if th_s is None else th_s[0]),
                         "tau_hat_sizer": (np.nan if th_s is None else th_s[1]),
                         "sigma_hat_sizer": (np.nan if th_s is None else th_s[2]),
@@ -4567,10 +4605,12 @@ def main():
                             _fin_s = _ll_s_cells[np.isfinite(_ll_s_cells)]
                             if _fin_s.size > 0:
                                 _pct_ll_s = float(np.percentile(_fin_s, args.ll_percentile))
+                                _above_s = _fin_s[_fin_s > _pct_ll_s]
+                                _score_s = float(np.mean(_above_s)) if len(_above_s) > 0 else -1e30
                                 _lbl_s = (
                                     f"sizer  (mean ll={np.mean(_fin_s):.2f},"
                                     f" median ll={np.median(_fin_s):.2f},"
-                                    f" P{_pct_int} ll={_pct_ll_s:.2f})"
+                                    f" score={_score_s:.2f})"
                                 )
                             else:
                                 _pct_ll_s = None
@@ -4588,10 +4628,12 @@ def main():
                             _fin_a = _ll_a_cells[np.isfinite(_ll_a_cells)]
                             if _fin_a.size > 0:
                                 _pct_ll_a = float(np.percentile(_fin_a, args.ll_percentile))
+                                _above_a = _fin_a[_fin_a > _pct_ll_a]
+                                _score_a = float(np.mean(_above_a)) if len(_above_a) > 0 else -1e30
                                 _lbl_a = (
                                     f"adder  (mean ll={np.mean(_fin_a):.2f},"
                                     f" median ll={np.median(_fin_a):.2f},"
-                                    f" P{_pct_int} ll={_pct_ll_a:.2f})"
+                                    f" score={_score_a:.2f})"
                                 )
                             else:
                                 _pct_ll_a = None
