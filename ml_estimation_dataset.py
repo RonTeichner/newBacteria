@@ -312,15 +312,16 @@ def _plot_cell_ll_distributions(
         all_finite = np.concatenate([s_vals, a_vals])
         if all_finite.size == 0:
             return
-        xlim = (float(all_finite.min()), float(all_finite.max()))
+        q_lo, q_hi = np.percentile(all_finite, [1, 99])
+        xlim = (q_lo, q_hi)
         os.makedirs(out_dir, exist_ok=True)
 
         fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
 
         if s_vals.size > 0:
-            ax_pdf.hist(s_vals, bins=50, alpha=0.7, color="tab:blue", label="sizer", density=True)
+            ax_pdf.hist(s_vals, bins=50, alpha=0.7, color="tab:blue", label="sizer", density=True, range=xlim)
         if a_vals.size > 0:
-            ax_pdf.hist(a_vals, bins=50, alpha=0.7, color="tab:orange", label="adder", density=True)
+            ax_pdf.hist(a_vals, bins=50, alpha=0.7, color="tab:orange", label="adder", density=True, range=xlim)
         ax_pdf.set_title(f"Per-cell LL PDF — sizer vs adder [cell level]{sfx}")
         ax_pdf.set_xlabel("cell log-likelihood")
         ax_pdf.set_ylabel("density")
