@@ -4322,8 +4322,7 @@ def main():
                                                          out_path, fig_title_suffix=""):
                             _pct_int = int(round(args.ll_percentile))
                             _fig, _axes = plt.subplots(2, 3, figsize=(17.2, 10.4), constrained_layout=True)
-                            # Pre-compute all grids and collect Z values for global vmin/vmax
-                            _all_Z = []
+                            # Pre-compute all grids
                             _grids_s = []
                             _grids_a = []
                             if ok_s:
@@ -4332,21 +4331,12 @@ def main():
                                     _eval_contour_grid(mu_g_s, sig_g_s, "mu_sig", "sizer", th_s),
                                     _eval_contour_grid(tau_g_s, sig_g_s, "tau_sig", "sizer", th_s),
                                 ]
-                                for _, _, _Z in _grids_s:
-                                    _all_Z.append(_Z)
                             if ok_a:
                                 _grids_a = [
                                     _eval_contour_grid(mu_g_a, tau_g_a, "mu_tau", "adder", th_a),
                                     _eval_contour_grid(mu_g_a, sig_g_a, "mu_sig", "adder", th_a),
                                     _eval_contour_grid(tau_g_a, sig_g_a, "tau_sig", "adder", th_a),
                                 ]
-                                for _, _, _Z in _grids_a:
-                                    _all_Z.append(_Z)
-                            # Shared contour levels across all subplots
-                            _vmin = min(float(np.nanmin(_z)) for _z in _all_Z)
-                            _vmax = max(float(np.nanmax(_z)) for _z in _all_Z)
-                            _levels = np.linspace(_vmin, _vmax, _lvl)
-                            _cs = None
                             # Row 0: sizer
                             if ok_s:
                                 _mu0s, _tau0s, _sig0s = th_s
@@ -4361,7 +4351,11 @@ def main():
                                 for _c, ((_X, _Y, _Z), (_mx, _my, _xl, _yl, _ttl)) in enumerate(
                                     zip(_grids_s, _row_info)
                                 ):
-                                    _cs = _axes[0, _c].contourf(_X, _Y, _Z, levels=_levels)
+                                    _z_min, _z_max = float(np.nanmin(_Z)), float(np.nanmax(_Z))
+                                    _levels_local = np.linspace(_z_min, _z_max, _lvl)
+                                    _cs = _axes[0, _c].contourf(_X, _Y, _Z, levels=_levels_local)
+                                    _cbar = _fig.colorbar(_cs, ax=_axes[0, _c], fraction=0.046, pad=0.04)
+                                    _cbar.set_label(f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)")
                                     _axes[0, _c].plot(_mx, _my, "k*", ms=10, label="MLE")
                                     _axes[0, _c].set_xlabel(_xl)
                                     _axes[0, _c].set_ylabel(_yl)
@@ -4389,7 +4383,11 @@ def main():
                                 for _c, ((_X, _Y, _Z), (_mx, _my, _xl, _yl, _ttl)) in enumerate(
                                     zip(_grids_a, _row_info)
                                 ):
-                                    _cs = _axes[1, _c].contourf(_X, _Y, _Z, levels=_levels)
+                                    _z_min, _z_max = float(np.nanmin(_Z)), float(np.nanmax(_Z))
+                                    _levels_local = np.linspace(_z_min, _z_max, _lvl)
+                                    _cs = _axes[1, _c].contourf(_X, _Y, _Z, levels=_levels_local)
+                                    _cbar = _fig.colorbar(_cs, ax=_axes[1, _c], fraction=0.046, pad=0.04)
+                                    _cbar.set_label(f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)")
                                     _axes[1, _c].plot(_mx, _my, "k*", ms=10, label="MLE")
                                     _axes[1, _c].set_xlabel(_xl)
                                     _axes[1, _c].set_ylabel(_yl)
@@ -4403,11 +4401,6 @@ def main():
                                         0.5, 0.5, "Adder (no MLE)", ha="center", va="center",
                                         transform=_axes[1, _c].transAxes,
                                     )
-                            if _cs is not None:
-                                _cbar = _fig.colorbar(
-                                    _cs, ax=_axes.ravel().tolist(), fraction=0.022, pad=0.02
-                                )
-                                _cbar.set_label(f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)")
                             _fig.suptitle(
                                 f"{ds_display} lineage_{lid} — P{_pct_int} LL contours {fig_title_suffix}",
                                 fontsize=13,
