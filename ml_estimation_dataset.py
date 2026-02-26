@@ -265,55 +265,10 @@ def plot_ml_summary_from_csv(
                     plt.show()
                 plt.close(fig)
 
-    def _plot_median_ll(sub: pd.DataFrame, out_dir: str, title_suffix: str = "") -> None:
-        if "ll_sizer_median" not in sub.columns or "ll_adder_median" not in sub.columns:
-            return
-        sizer_vals = _finite(sub["ll_sizer_median"])
-        adder_vals = _finite(sub["ll_adder_median"])
-        if sizer_vals.size == 0 and adder_vals.size == 0:
-            return
-        all_finite = np.concatenate([sizer_vals, adder_vals])
-        if all_finite.size == 0:
-            return
-        xlim = (float(all_finite.min()), float(all_finite.max()))
-        os.makedirs(out_dir, exist_ok=True)
-
-        fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
-
-        ax_pdf.hist(sizer_vals, bins=30, alpha=0.7, color="tab:blue", label="sizer", density=True)
-        ax_pdf.hist(adder_vals, bins=30, alpha=0.7, color="tab:orange", label="adder", density=True)
-        ax_pdf.set_title(f"Median LL PDF — sizer vs adder{title_suffix}")
-        ax_pdf.set_xlabel("median cell log-likelihood")
-        ax_pdf.set_ylabel("density")
-        ax_pdf.set_xlim(*xlim)
-        ax_pdf.legend()
-        ax_pdf.grid(alpha=0.25, linestyle="--")
-
-        xs_s, ys_s = _ecdf(sizer_vals)
-        xs_a, ys_a = _ecdf(adder_vals)
-        if xs_s.size > 0:
-            ax_cdf.plot(xs_s, ys_s, lw=2.0, color="tab:blue", label="sizer")
-        if xs_a.size > 0:
-            ax_cdf.plot(xs_a, ys_a, lw=2.0, color="tab:orange", label="adder")
-        ax_cdf.set_title(f"Median LL CDF — sizer vs adder{title_suffix}")
-        ax_cdf.set_xlabel("median cell log-likelihood")
-        ax_cdf.set_ylabel("CDF")
-        ax_cdf.set_xlim(*xlim)
-        ax_cdf.set_ylim(-0.02, 1.02)
-        ax_cdf.legend()
-        ax_cdf.grid(alpha=0.25, linestyle="--")
-
-        fig.tight_layout()
-        fig.savefig(os.path.join(out_dir, "median_ll_pdf_cdf.png"), dpi=dpi)
-        if show:
-            plt.show()
-        plt.close(fig)
-
     # pooled
     if make_pooled:
         pooled_dir = os.path.join(save_dir, "POOLED")
         _plot_one(df, pooled_dir, title_suffix=" — pooled")
-        _plot_median_ll(df, pooled_dir, title_suffix=" — pooled")
 
     # per dataset
     if make_per_dataset:
@@ -323,9 +278,94 @@ def plot_ml_summary_from_csv(
             for ds_name, sub in df.groupby("dataset", sort=True):
                 ds_dir = os.path.join(save_dir, _safe_name(ds_name))
                 _plot_one(sub, ds_dir, title_suffix=f" — {ds_name}")
-                _plot_median_ll(sub, ds_dir, title_suffix=f" — {ds_name}")
 
     return save_dir
+
+
+def _plot_cell_ll_distributions(
+    sizer_cell_csv: str,
+    adder_cell_csv: str,
+    save_dir: str,
+    title_suffix: str = "",
+    dpi: int = 160,
+    show: bool = False,
+    per_dataset: bool = True,
+    per_dataset_base_dir: str | None = None,
+) -> None:
+    """
+    Plot per-cell log-likelihood distributions (PDF + CDF) for sizer vs adder [cell level].
+
+    Reads the per-cell LL CSVs and generates:
+    - cell_ll_pdf_cdf.png in save_dir (pooled across all datasets)
+    - cell_ll_pdf_cdf.png in each per-dataset subfolder (if per_dataset=True)
+    - cell_ll_pdf_cdf.png in per_dataset_base_dir/<ds_name>/ (if per_dataset_base_dir is set)
+    """
+    if not os.path.exists(sizer_cell_csv) or not os.path.exists(adder_cell_csv):
+        return
+    try:
+        sizer_df = pd.read_csv(sizer_cell_csv)
+        adder_df = pd.read_csv(adder_cell_csv)
+    except (OSError, pd.errors.ParserError, pd.errors.EmptyDataError):
+        return
+
+    def _make_fig(s_vals: np.ndarray, a_vals: np.ndarray, out_dir: str, sfx: str) -> None:
+        all_finite = np.concatenate([s_vals, a_vals])
+        if all_finite.size == 0:
+            return
+        xlim = (float(all_finite.min()), float(all_finite.max()))
+        os.makedirs(out_dir, exist_ok=True)
+
+        fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
+
+        if s_vals.size > 0:
+            ax_pdf.hist(s_vals, bins=50, alpha=0.7, color="tab:blue", label="sizer", density=True)
+        if a_vals.size > 0:
+            ax_pdf.hist(a_vals, bins=50, alpha=0.7, color="tab:orange", label="adder", density=True)
+        ax_pdf.set_title(f"Per-cell LL PDF — sizer vs adder [cell level]{sfx}")
+        ax_pdf.set_xlabel("cell log-likelihood")
+        ax_pdf.set_ylabel("density")
+        ax_pdf.set_xlim(*xlim)
+        ax_pdf.legend()
+        ax_pdf.grid(alpha=0.25, linestyle="--")
+
+        xs_s, ys_s = _ecdf(s_vals)
+        xs_a, ys_a = _ecdf(a_vals)
+        if xs_s.size > 0:
+            ax_cdf.plot(xs_s, ys_s, lw=2.0, color="tab:blue", label="sizer")
+        if xs_a.size > 0:
+            ax_cdf.plot(xs_a, ys_a, lw=2.0, color="tab:orange", label="adder")
+        ax_cdf.set_title(f"Per-cell LL CDF (ECDF) — sizer vs adder [cell level]{sfx}")
+        ax_cdf.set_xlabel("cell log-likelihood")
+        ax_cdf.set_ylabel("CDF")
+        ax_cdf.set_xlim(*xlim)
+        ax_cdf.set_ylim(-0.02, 1.02)
+        ax_cdf.legend()
+        ax_cdf.grid(alpha=0.25, linestyle="--")
+
+        fig.tight_layout()
+        fig.savefig(os.path.join(out_dir, "cell_ll_pdf_cdf.png"), dpi=dpi)
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    # Pooled figure
+    s_all = _finite(sizer_df["ll_cell_sizer"]) if "ll_cell_sizer" in sizer_df.columns else np.array([])
+    a_all = _finite(adder_df["ll_cell_adder"]) if "ll_cell_adder" in adder_df.columns else np.array([])
+    _make_fig(s_all, a_all, save_dir, title_suffix)
+
+    # Per-dataset figures
+    if per_dataset and "dataset" in sizer_df.columns and "dataset" in adder_df.columns:
+        all_datasets = sorted(set(sizer_df["dataset"].unique()) | set(adder_df["dataset"].unique()))
+        for ds_name in all_datasets:
+            s_sub = sizer_df[sizer_df["dataset"] == ds_name]
+            a_sub = adder_df[adder_df["dataset"] == ds_name]
+            s_vals = _finite(s_sub["ll_cell_sizer"]) if "ll_cell_sizer" in s_sub.columns else np.array([])
+            a_vals = _finite(a_sub["ll_cell_adder"]) if "ll_cell_adder" in a_sub.columns else np.array([])
+            ds_dir = os.path.join(save_dir, _safe_name(ds_name))
+            _make_fig(s_vals, a_vals, ds_dir, f" — {ds_name}")
+            if per_dataset_base_dir is not None:
+                extra_dir = os.path.join(per_dataset_base_dir, _safe_name(ds_name))
+                _make_fig(s_vals, a_vals, extra_dir, f" — {ds_name}")
 
 
 def _plot_theta_u_scatter_pairs_lineage(
@@ -4797,6 +4837,17 @@ def main():
                 pd.DataFrame(adder_cell_rows).to_csv(args.out_cell_ll_adder, index=False)
                 print(f"[per-cell LL] Saved sizer CSV: {args.out_cell_ll_sizer} ({len(sizer_cell_rows)} rows)")
                 print(f"[per-cell LL] Saved adder CSV: {args.out_cell_ll_adder} ({len(adder_cell_rows)} rows)")
+                # Cell-level LL distribution plots
+                _plot_cell_ll_distributions(
+                    args.out_cell_ll_sizer,
+                    args.out_cell_ll_adder,
+                    save_dir=pl_global_pooled_dir,
+                    title_suffix=" — pooled",
+                    dpi=160,
+                    show=False,
+                    per_dataset=True,
+                    per_dataset_base_dir=plot_save_dir,
+                )
 
 
 if __name__ == "__main__":
