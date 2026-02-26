@@ -4140,7 +4140,7 @@ def main():
                         plt.close(_fig)
 
                         # per_cell_ll_overlay.png
-                        _fig, (_ax_trace, _ax) = plt.subplots(2, 1, figsize=(8, 9), sharex=True, constrained_layout=True)
+                        _fig, (_ax_trace, _ax, _ax_zoom) = plt.subplots(3, 1, figsize=(8, 13.5), sharex=True, constrained_layout=True)
                         # Upper subplot: lineage trace x(t) in dimensionless units
                         _xb_np = lin["xb"].cpu().numpy()
                         _xd_np = lin["xd"].cpu().numpy()
@@ -4163,13 +4163,16 @@ def main():
                                 if _k < len(_T_np) - 1:
                                     _ax_trace.axvline(_t_div, color="tab:green", linestyle="--", linewidth=0.8, alpha=0.6)
                                     _ax.axvline(_t_div, color="tab:green", linestyle="--", linewidth=0.8, alpha=0.6)
+                                    _ax_zoom.axvline(_t_div, color="tab:green", linestyle="--", linewidth=0.8, alpha=0.6)
                             _t_birth = _t_div
                         _t_births = np.array(_t_births)
                         _ax_trace.set_xlabel("dimensionless time t")
                         _ax_trace.set_ylabel("dimensionless cell size x(t)")
                         _ax_trace.set_title(f"Lineage trace (dimensionless) — lineage_{lid}")
-                        # Lower subplot: per-cell log-likelihood overlay (linear scale)
+                        # Middle subplot: per-cell log-likelihood overlay (linear scale)
                         _pct_int = int(round(args.ll_percentile))
+                        _pct_ll_s = None
+                        _pct_ll_a = None
                         if _ll_s_cells is not None:
                             _n_s = min(len(_t_births), len(_ll_s_cells))
                             _lik_s = _ll_s_cells[:_n_s]
@@ -4218,6 +4221,42 @@ def main():
                         _ax.set_title(f"Per-cell LL overlay (lineage_{lid})")
                         _ax.legend(frameon=False)
                         _ax.grid(alpha=0.25, linestyle="--")
+                        # Bottom subplot: zoomed-in copy of the middle subplot
+                        if _pct_ll_s is not None or _pct_ll_a is not None:
+                            if _ll_s_cells is not None:
+                                _ax_zoom.plot(
+                                    _t_births[:_n_s][_mask_s], _lik_s[_mask_s],
+                                    label=_lbl_s, marker="o", color="tab:blue",
+                                )
+                                if _pct_ll_s is not None:
+                                    _ax_zoom.axhline(_pct_ll_s, color="tab:blue", linestyle="--", linewidth=1.2)
+                            if _ll_a_cells is not None:
+                                _ax_zoom.plot(
+                                    _t_births[:_n_a][_mask_a], _lik_a[_mask_a],
+                                    label=_lbl_a, marker="s", color="tab:orange",
+                                )
+                                if _pct_ll_a is not None:
+                                    _ax_zoom.axhline(_pct_ll_a, color="tab:orange", linestyle="--", linewidth=1.2)
+                            _zoom_bottom = min(
+                                v for v in (_pct_ll_s, _pct_ll_a) if v is not None
+                            )
+                            _zoom_fin_parts = []
+                            if _ll_s_cells is not None and _fin_s.size > 0:
+                                _zoom_fin_parts.append(_fin_s)
+                            if _ll_a_cells is not None and _fin_a.size > 0:
+                                _zoom_fin_parts.append(_fin_a)
+                            if _zoom_fin_parts:
+                                _all_fin = np.concatenate(_zoom_fin_parts)
+                                _zoom_finite = _all_fin[np.isfinite(_all_fin)]
+                                _zoom_top = float(np.max(_zoom_finite)) if _zoom_finite.size > 0 else _zoom_bottom
+                            else:
+                                _zoom_top = _zoom_bottom
+                            _ax_zoom.set_ylim(bottom=_zoom_bottom, top=_zoom_top)
+                            _ax_zoom.set_xlabel("dimensionless time t")
+                            _ax_zoom.set_ylabel("log-likelihood (per cell)")
+                            _ax_zoom.set_title(f"Per-cell LL overlay ZOOMED (lineage_{lid})")
+                            _ax_zoom.legend(frameon=False)
+                            _ax_zoom.grid(alpha=0.25, linestyle="--")
                         _fig.savefig(os.path.join(lin_dir, "per_cell_ll_overlay.png"), dpi=_dpl)
                         plt.close(_fig)
 
