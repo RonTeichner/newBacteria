@@ -2174,7 +2174,8 @@ def loglik_dataset(
     """
     Dataset log-likelihood under hypothesis hyp with surrogate FPTD, shared theta_u.
 
-    Returns the P-th percentile (default 85%) of per-cell log-likelihood contributions,
+    Returns the arithmetic mean of per-cell log-likelihood contributions that are strictly
+    above the P-th percentile threshold (trimmed mean above the P-th percentile, default 85%),
     where each cell contributes either an initial Normal logpdf or a per-cycle FPT logpdf.
 
     For speed, we concatenate per-cycle features across all lineages and do
@@ -2221,13 +2222,17 @@ def loglik_dataset(
     y0s = torch.stack(y0_list)
     ll0_parts = normal_logpdf(y0s, mu_u, sig_u)  # per-lineage initial terms, shape (L,)
 
-    # If no FPT terms exist (degenerate), return percentile of initial terms
+    # If no FPT terms exist (degenerate), return trimmed mean above percentile of initial terms
     if len(Tk_all) == 0:
         contribs_np = ll0_parts.detach().cpu().numpy()
         contribs_np = contribs_np[np.isfinite(contribs_np)]
         if len(contribs_np) == 0:
             return torch.tensor(-1e30, device=device, dtype=dtype)
-        return torch.tensor(float(np.percentile(contribs_np, percentile)), device=device, dtype=dtype)
+        min_ll = np.percentile(contribs_np, percentile)
+        above = contribs_np[contribs_np > min_ll]
+        if len(above) == 0:
+            return torch.tensor(-1e30, device=device, dtype=dtype)
+        return torch.tensor(float(np.mean(above)), device=device, dtype=dtype)
 
     Tk = torch.cat(Tk_all, dim=0)
     u0_prev = torch.cat(u0_all, dim=0)
@@ -2280,13 +2285,17 @@ def loglik_dataset(
 
     ll_fpt_all = torch.cat(ll_fpt_parts, dim=0)  # shape (M,)
 
-    # Collect all per-cell contributions and take the percentile
+    # Collect all per-cell contributions and take trimmed mean above the percentile threshold
     all_contribs = torch.cat([ll0_parts, ll_fpt_all], dim=0)
     contribs_np = all_contribs.detach().cpu().numpy()
     contribs_np = contribs_np[np.isfinite(contribs_np)]
     if len(contribs_np) == 0:
         return torch.tensor(-1e30, device=device, dtype=dtype)
-    return torch.tensor(float(np.percentile(contribs_np, percentile)), device=device, dtype=dtype)
+    min_ll = np.percentile(contribs_np, percentile)
+    above = contribs_np[contribs_np > min_ll]
+    if len(above) == 0:
+        return torch.tensor(-1e30, device=device, dtype=dtype)
+    return torch.tensor(float(np.mean(above)), device=device, dtype=dtype)
 
 
 # -----------------------------
@@ -3079,7 +3088,7 @@ def plot_loglik_contours_around_mle_per_dataset(
 
     def _loglik_from_stats(theta: tuple[float, float, float], hyp: str, stats: dict, surrogate: SurrogateGengamma):
         """
-        Compute P-th percentile of per-cell log-likelihood contributions given precomputed stats.
+        Compute trimmed mean above P-th percentile of per-cell log-likelihood contributions given precomputed stats.
         """
         mu, tau, sig = theta
         mu_t = torch.tensor(float(mu), device=dev, dtype=dtype)
@@ -3095,7 +3104,11 @@ def plot_loglik_contours_around_mle_per_dataset(
             contribs_np = contribs_np[np.isfinite(contribs_np)]
             if len(contribs_np) == 0:
                 return -1e30
-            return float(np.percentile(contribs_np, percentile))
+            min_ll = np.percentile(contribs_np, percentile)
+            above = contribs_np[contribs_np > min_ll]
+            if len(above) == 0:
+                return -1e30
+            return float(np.mean(above))
 
         u0_prev = stats["u0_prev"]
         xb_k = stats["xb_k"]
@@ -3151,7 +3164,11 @@ def plot_loglik_contours_around_mle_per_dataset(
         contribs_np = contribs_np[np.isfinite(contribs_np)]
         if len(contribs_np) == 0:
             return -1e30
-        return float(np.percentile(contribs_np, percentile))
+        min_ll = np.percentile(contribs_np, percentile)
+        above = contribs_np[contribs_np > min_ll]
+        if len(above) == 0:
+            return -1e30
+        return float(np.mean(above))
 
     # --------- Grid constructors around MLE ---------
     def _lin_grid(center: float, frac: float, floor: float = 1e-6):
@@ -3455,7 +3472,11 @@ def plot_loglik_contours_full_bounds_per_dataset(
             contribs_np = contribs_np[np.isfinite(contribs_np)]
             if len(contribs_np) == 0:
                 return -1e30
-            return float(np.percentile(contribs_np, percentile))
+            min_ll = np.percentile(contribs_np, percentile)
+            above = contribs_np[contribs_np > min_ll]
+            if len(above) == 0:
+                return -1e30
+            return float(np.mean(above))
 
         u0_prev = stats["u0_prev"]
         xb_k = stats["xb_k"]
@@ -3510,7 +3531,11 @@ def plot_loglik_contours_full_bounds_per_dataset(
         contribs_np = contribs_np[np.isfinite(contribs_np)]
         if len(contribs_np) == 0:
             return -1e30
-        return float(np.percentile(contribs_np, percentile))
+        min_ll = np.percentile(contribs_np, percentile)
+        above = contribs_np[contribs_np > min_ll]
+        if len(above) == 0:
+            return -1e30
+        return float(np.mean(above))
 
     # --------- Grid constructors spanning full bounds ---------
     def _full_lin_grid(lo: float, hi: float):
@@ -4297,8 +4322,11 @@ def main():
                             _fin = _c[np.isfinite(_c)]
                             if len(_fin) == 0:
                                 return -1e30
-                            _v = float(np.percentile(_fin, args.ll_percentile))
-                            return _v if np.isfinite(_v) else -1e30
+                            _min_ll = np.percentile(_fin, args.ll_percentile)
+                            _above = _fin[_fin > _min_ll]
+                            if len(_above) == 0:
+                                return -1e30
+                            return float(np.mean(_above))
 
                         def _eval_contour_grid(xvals, yvals, mode, hyp, th0):
                             _mu0, _tau0, _sig0 = th0
