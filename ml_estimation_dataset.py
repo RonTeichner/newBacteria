@@ -4256,7 +4256,7 @@ def main():
                         plt.close(_fig)
 
                         # per_cell_ll_overlay.png
-                        _fig, (_ax_trace, _ax, _ax_zoom) = plt.subplots(3, 1, figsize=(8, 13.5), sharex=True, constrained_layout=True)
+                        _fig, (_ax_trace, _ax, _ax_zoom) = plt.subplots(3, 1, figsize=(32, 13.5), sharex=True, constrained_layout=True)
                         # Upper subplot: lineage trace x(t) in dimensionless units
                         _xb_np = lin["xb"].cpu().numpy()
                         _xd_np = lin["xd"].cpu().numpy()
