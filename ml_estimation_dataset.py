@@ -3908,7 +3908,7 @@ def main():
                 ds_rows: List[dict] = []
                 ds_safe = _safe_name(ds_display)
                 ds_pl_dir = os.path.join(plot_save_dir, ds_safe, "per_lineage")
-                ds_pooled_dir = os.path.join(plot_save_dir, ds_safe, "pooled")
+                ds_pooled_dir = os.path.join(plot_save_dir, ds_safe)
 
                 for lid in tqdm(range(n_use), desc=f"[perLineage] {Path(ds_path).name}", unit="lin"):
                     # Normalize this lineage independently
