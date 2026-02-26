@@ -2139,9 +2139,9 @@ def presample_seeds_dataset(
     dtype = torch.get_default_dtype()
     cands = []
 
-    mu_grid = np.linspace(mu_lo, mu_hi, 50)
+    mu_grid = np.linspace(mu_lo, mu_hi, 100)
     tau_grid = np.logspace(np.log10(tau_lo), np.log10(tau_hi), 100)#np.linspace(tau_lo, tau_hi, 100)
-    sig_grid = np.linspace(sig_lo, sig_hi, 50)
+    sig_grid = np.linspace(sig_lo, sig_hi, 100)
 
     for mu, tau, sig in itertools.product(mu_grid, tau_grid, sig_grid):
         mu_t = torch.tensor(float(mu), device=device, dtype=dtype)
@@ -3507,8 +3507,8 @@ def main():
     # sizer: mu_u in [0.9, 1.1], tau_u in [0.5, 8.0], sigma_u in [0.075, 0.3]
     # adder: mu_u in [0.45, 0.55], tau_u in [0.5, 8.0], sigma_u in [0.0375, 0.15]
     bounds_all = {
-        "sizer": {"mu": (0.9, 1.1), "tau": (0.01, 8.0), "sigma": (0.075, 0.3)},
-        "adder": {"mu": (0.45, 0.55), "tau": (0.01, 8.0), "sigma": (0.0375, 0.15)},
+        "sizer": {"mu": (0.8, 1.2), "tau": (0.01, 8.0), "sigma": (0.075, 0.3)},
+        "adder": {"mu": (0.40, 0.6), "tau": (0.01, 8.0), "sigma": (0.0375, 0.15)},
     }
 
     if not args.perLineage:
