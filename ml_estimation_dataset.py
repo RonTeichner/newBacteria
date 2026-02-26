@@ -3477,7 +3477,7 @@ def main():
     ap.add_argument("--batch-size", type=int, default=200000, help="Chunk size for surrogate forward pass (dataset likelihood).")
 
     ap.add_argument("--verbose", action="store_true")
-    ap.add_argument("--ll-percentile", type=float, default=10.0,
+    ap.add_argument("--ll-percentile", type=float, default=15.0,
                     help="Percentile of per-cell log-likelihood distribution used as optimization objective (default: 85.0).")
     ap.add_argument(
         "--perLineage",
@@ -3555,8 +3555,8 @@ def main():
     # sizer: mu_u in [0.9, 1.1], tau_u in [0.5, 8.0], sigma_u in [0.075, 0.3]
     # adder: mu_u in [0.45, 0.55], tau_u in [0.5, 8.0], sigma_u in [0.0375, 0.15]
     bounds_all = {
-        "sizer": {"mu": (0.8, 1.2), "tau": (0.01, 8.0), "sigma": (0.075, 0.3)},
-        "adder": {"mu": (0.40, 0.6), "tau": (0.01, 8.0), "sigma": (0.0375, 0.15)},
+        "sizer": {"mu": (0.8, 1.3), "tau": (0.01, 8.0), "sigma": (0.075, 0.3)},
+        "adder": {"mu": (0.40, 0.7), "tau": (0.01, 8.0), "sigma": (0.0375, 0.15)},
     }
 
     if not args.perLineage:
