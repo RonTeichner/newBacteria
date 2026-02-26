@@ -4019,89 +4019,157 @@ def main():
                             _Z = _Z - _ll_mle
                             return _X, _Y, _Z
 
-                        def _save_contour_fig(th0, hyp, mu_g, tau_g, sig_g, out_path):
-                            _mu0, _tau0, _sig0 = th0
-                            _fig, _axes = plt.subplots(1, 3, figsize=(17.2, 5.2), constrained_layout=True)
-                            _X, _Y, _Z = _eval_contour_grid(mu_g, tau_g, "mu_tau", hyp, th0)
-                            _cs = _axes[0].contourf(_X, _Y, _Z, levels=_lvl)
-                            _axes[0].plot([_mu0], [_tau0], "k*", ms=10, label="MLE")
-                            _axes[0].set_xlabel("mu_u (dimensionless)")
-                            _axes[0].set_ylabel("tau_u (dimensionless)")
-                            _axes[0].set_title(f"(mu, tau) vary; sigma={_sig0:.3g}")
-                            _axes[0].grid(alpha=0.25, linestyle="--")
-                            _X, _Y, _Z = _eval_contour_grid(mu_g, sig_g, "mu_sig", hyp, th0)
-                            _axes[1].contourf(_X, _Y, _Z, levels=_lvl)
-                            _axes[1].plot([_mu0], [_sig0], "k*", ms=10, label="MLE")
-                            _axes[1].set_xlabel("mu_u (dimensionless)")
-                            _axes[1].set_ylabel("sigma_u (dimensionless)")
-                            _axes[1].set_title(f"(mu, sigma) vary; tau={_tau0:.3g}")
-                            _axes[1].grid(alpha=0.25, linestyle="--")
-                            _X, _Y, _Z = _eval_contour_grid(tau_g, sig_g, "tau_sig", hyp, th0)
-                            _axes[2].contourf(_X, _Y, _Z, levels=_lvl)
-                            _axes[2].plot([_tau0], [_sig0], "k*", ms=10, label="MLE")
-                            _axes[2].set_xlabel("tau_u (dimensionless)")
-                            _axes[2].set_ylabel("sigma_u (dimensionless)")
-                            _axes[2].set_title(f"(tau, sigma) vary; mu={_mu0:.3g}")
-                            _axes[2].grid(alpha=0.25, linestyle="--")
-                            _cbar = _fig.colorbar(_cs, ax=_axes.ravel().tolist(), fraction=0.022, pad=0.02)
+                        def _save_combined_contour_fig(th_s, th_a, ok_s, ok_a,
+                                                         mu_g_s, tau_g_s, sig_g_s,
+                                                         mu_g_a, tau_g_a, sig_g_a,
+                                                         out_path, fig_title_suffix=""):
                             _pct_int = int(round(args.ll_percentile))
-                            _cbar.set_label(f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)")
-                            for _ax in _axes:
-                                _ax.legend(frameon=False, loc="best")
+                            _fig, _axes = plt.subplots(2, 3, figsize=(17.2, 10.4), constrained_layout=True)
+                            # Pre-compute all grids and collect Z values for global vmin/vmax
+                            _all_Z = []
+                            _grids_s = []
+                            _grids_a = []
+                            if ok_s:
+                                _grids_s = [
+                                    _eval_contour_grid(mu_g_s, tau_g_s, "mu_tau", "sizer", th_s),
+                                    _eval_contour_grid(mu_g_s, sig_g_s, "mu_sig", "sizer", th_s),
+                                    _eval_contour_grid(tau_g_s, sig_g_s, "tau_sig", "sizer", th_s),
+                                ]
+                                for _, _, _Z in _grids_s:
+                                    _all_Z.append(_Z)
+                            if ok_a:
+                                _grids_a = [
+                                    _eval_contour_grid(mu_g_a, tau_g_a, "mu_tau", "adder", th_a),
+                                    _eval_contour_grid(mu_g_a, sig_g_a, "mu_sig", "adder", th_a),
+                                    _eval_contour_grid(tau_g_a, sig_g_a, "tau_sig", "adder", th_a),
+                                ]
+                                for _, _, _Z in _grids_a:
+                                    _all_Z.append(_Z)
+                            # Shared contour levels across all subplots
+                            _vmin = min(float(np.nanmin(_z)) for _z in _all_Z)
+                            _vmax = max(float(np.nanmax(_z)) for _z in _all_Z)
+                            _levels = np.linspace(_vmin, _vmax, _lvl)
+                            _cs = None
+                            # Row 0: sizer
+                            if ok_s:
+                                _mu0s, _tau0s, _sig0s = th_s
+                                _row_info = [
+                                    ([_mu0s], [_tau0s], "mu_u (dimensionless)", "tau_u (dimensionless)",
+                                     f"sizer: (mu, tau) vary; sigma={_sig0s:.3g}"),
+                                    ([_mu0s], [_sig0s], "mu_u (dimensionless)", "sigma_u (dimensionless)",
+                                     f"sizer: (mu, sigma) vary; tau={_tau0s:.3g}"),
+                                    ([_tau0s], [_sig0s], "tau_u (dimensionless)", "sigma_u (dimensionless)",
+                                     f"sizer: (tau, sigma) vary; mu={_mu0s:.3g}"),
+                                ]
+                                for _c, ((_X, _Y, _Z), (_mx, _my, _xl, _yl, _ttl)) in enumerate(
+                                    zip(_grids_s, _row_info)
+                                ):
+                                    _cs = _axes[0, _c].contourf(_X, _Y, _Z, levels=_levels)
+                                    _axes[0, _c].plot(_mx, _my, "k*", ms=10, label="MLE")
+                                    _axes[0, _c].set_xlabel(_xl)
+                                    _axes[0, _c].set_ylabel(_yl)
+                                    _axes[0, _c].set_title(_ttl)
+                                    _axes[0, _c].grid(alpha=0.25, linestyle="--")
+                                    _axes[0, _c].legend(frameon=False, loc="best")
+                            else:
+                                for _c in range(3):
+                                    _axes[0, _c].axis("off")
+                                    _axes[0, _c].text(
+                                        0.5, 0.5, "Sizer (no MLE)", ha="center", va="center",
+                                        transform=_axes[0, _c].transAxes,
+                                    )
+                            # Row 1: adder
+                            if ok_a:
+                                _mu0a, _tau0a, _sig0a = th_a
+                                _row_info = [
+                                    ([_mu0a], [_tau0a], "mu_u (dimensionless)", "tau_u (dimensionless)",
+                                     f"adder: (mu, tau) vary; sigma={_sig0a:.3g}"),
+                                    ([_mu0a], [_sig0a], "mu_u (dimensionless)", "sigma_u (dimensionless)",
+                                     f"adder: (mu, sigma) vary; tau={_tau0a:.3g}"),
+                                    ([_tau0a], [_sig0a], "tau_u (dimensionless)", "sigma_u (dimensionless)",
+                                     f"adder: (tau, sigma) vary; mu={_mu0a:.3g}"),
+                                ]
+                                for _c, ((_X, _Y, _Z), (_mx, _my, _xl, _yl, _ttl)) in enumerate(
+                                    zip(_grids_a, _row_info)
+                                ):
+                                    _cs = _axes[1, _c].contourf(_X, _Y, _Z, levels=_levels)
+                                    _axes[1, _c].plot(_mx, _my, "k*", ms=10, label="MLE")
+                                    _axes[1, _c].set_xlabel(_xl)
+                                    _axes[1, _c].set_ylabel(_yl)
+                                    _axes[1, _c].set_title(_ttl)
+                                    _axes[1, _c].grid(alpha=0.25, linestyle="--")
+                                    _axes[1, _c].legend(frameon=False, loc="best")
+                            else:
+                                for _c in range(3):
+                                    _axes[1, _c].axis("off")
+                                    _axes[1, _c].text(
+                                        0.5, 0.5, "Adder (no MLE)", ha="center", va="center",
+                                        transform=_axes[1, _c].transAxes,
+                                    )
+                            if _cs is not None:
+                                _cbar = _fig.colorbar(
+                                    _cs, ax=_axes.ravel().tolist(), fraction=0.022, pad=0.02
+                                )
+                                _cbar.set_label(f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)")
                             _fig.suptitle(
-                                f"{ds_display} lineage_{lid} — {hyp} P{_pct_int} LL contours", fontsize=13
+                                f"{ds_display} lineage_{lid} — P{_pct_int} LL contours {fig_title_suffix}",
+                                fontsize=13,
                             )
                             _fig.savefig(out_path, dpi=_dpl)
                             plt.close(_fig)
 
                         # A) LL contours around MLE
-                        if ok_s:
-                            _mu0, _tau0, _sig0 = th_s
-                            _frac = 0.35
-                            _mu_g = np.linspace(max(_mu0 * (1 - _frac), 1e-6), _mu0 * (1 + _frac), _gn)
-                            _sig_g = np.linspace(max(_sig0 * (1 - _frac), 1e-6), _sig0 * (1 + _frac), _gn)
-                            _tau_lo = max(_tau0 * np.exp(-0.7), 1e-6)
-                            _tau_hi = _tau0 * np.exp(0.7)
-                            _tau_g = np.exp(np.linspace(np.log(_tau_lo), np.log(_tau_hi), _gn))
-                            _save_contour_fig(
-                                th_s, "sizer", _mu_g, _tau_g, _sig_g,
-                                os.path.join(lin_dir, "loglik_contours_around_mle_sizer.png"),
-                            )
-                        if ok_a:
-                            _mu0, _tau0, _sig0 = th_a
-                            _frac = 0.35
-                            _mu_g = np.linspace(max(_mu0 * (1 - _frac), 1e-6), _mu0 * (1 + _frac), _gn)
-                            _sig_g = np.linspace(max(_sig0 * (1 - _frac), 1e-6), _sig0 * (1 + _frac), _gn)
-                            _tau_lo = max(_tau0 * np.exp(-0.7), 1e-6)
-                            _tau_hi = _tau0 * np.exp(0.7)
-                            _tau_g = np.exp(np.linspace(np.log(_tau_lo), np.log(_tau_hi), _gn))
-                            _save_contour_fig(
-                                th_a, "adder", _mu_g, _tau_g, _sig_g,
-                                os.path.join(lin_dir, "loglik_contours_around_mle_adder.png"),
+                        if ok_s or ok_a:
+                            _mu_g_s = _tau_g_s = _sig_g_s = None
+                            _mu_g_a = _tau_g_a = _sig_g_a = None
+                            if ok_s:
+                                _mu0, _tau0, _sig0 = th_s
+                                _frac = 0.35
+                                _mu_g_s = np.linspace(max(_mu0 * (1 - _frac), 1e-6), _mu0 * (1 + _frac), _gn)
+                                _sig_g_s = np.linspace(max(_sig0 * (1 - _frac), 1e-6), _sig0 * (1 + _frac), _gn)
+                                _tau_lo = max(_tau0 * np.exp(-0.7), 1e-6)
+                                _tau_hi = _tau0 * np.exp(0.7)
+                                _tau_g_s = np.exp(np.linspace(np.log(_tau_lo), np.log(_tau_hi), _gn))
+                            if ok_a:
+                                _mu0, _tau0, _sig0 = th_a
+                                _frac = 0.35
+                                _mu_g_a = np.linspace(max(_mu0 * (1 - _frac), 1e-6), _mu0 * (1 + _frac), _gn)
+                                _sig_g_a = np.linspace(max(_sig0 * (1 - _frac), 1e-6), _sig0 * (1 + _frac), _gn)
+                                _tau_lo = max(_tau0 * np.exp(-0.7), 1e-6)
+                                _tau_hi = _tau0 * np.exp(0.7)
+                                _tau_g_a = np.exp(np.linspace(np.log(_tau_lo), np.log(_tau_hi), _gn))
+                            _save_combined_contour_fig(
+                                th_s, th_a, ok_s, ok_a,
+                                _mu_g_s, _tau_g_s, _sig_g_s,
+                                _mu_g_a, _tau_g_a, _sig_g_a,
+                                os.path.join(lin_dir, "loglik_contours_around_mle.png"),
+                                fig_title_suffix="around MLE",
                             )
 
-                        # A) LL contours over full bounds
-                        if ok_s:
-                            _b = bounds_all["sizer"]
-                            _mu_g = np.linspace(_b["mu"][0], _b["mu"][1], _gn)
-                            _sig_g = np.linspace(_b["sigma"][0], _b["sigma"][1], _gn)
-                            _tau_g = np.exp(
-                                np.linspace(np.log(_b["tau"][0]), np.log(_b["tau"][1]), _gn)
-                            )
-                            _save_contour_fig(
-                                th_s, "sizer", _mu_g, _tau_g, _sig_g,
-                                os.path.join(lin_dir, "loglik_contours_full_bounds_sizer.png"),
-                            )
-                        if ok_a:
-                            _b = bounds_all["adder"]
-                            _mu_g = np.linspace(_b["mu"][0], _b["mu"][1], _gn)
-                            _sig_g = np.linspace(_b["sigma"][0], _b["sigma"][1], _gn)
-                            _tau_g = np.exp(
-                                np.linspace(np.log(_b["tau"][0]), np.log(_b["tau"][1]), _gn)
-                            )
-                            _save_contour_fig(
-                                th_a, "adder", _mu_g, _tau_g, _sig_g,
-                                os.path.join(lin_dir, "loglik_contours_full_bounds_adder.png"),
+                        # B) LL contours over full bounds
+                        if ok_s or ok_a:
+                            _mu_g_s = _tau_g_s = _sig_g_s = None
+                            _mu_g_a = _tau_g_a = _sig_g_a = None
+                            if ok_s:
+                                _b = bounds_all["sizer"]
+                                _mu_g_s = np.linspace(_b["mu"][0], _b["mu"][1], _gn)
+                                _sig_g_s = np.linspace(_b["sigma"][0], _b["sigma"][1], _gn)
+                                _tau_g_s = np.exp(
+                                    np.linspace(np.log(_b["tau"][0]), np.log(_b["tau"][1]), _gn)
+                                )
+                            if ok_a:
+                                _b = bounds_all["adder"]
+                                _mu_g_a = np.linspace(_b["mu"][0], _b["mu"][1], _gn)
+                                _sig_g_a = np.linspace(_b["sigma"][0], _b["sigma"][1], _gn)
+                                _tau_g_a = np.exp(
+                                    np.linspace(np.log(_b["tau"][0]), np.log(_b["tau"][1]), _gn)
+                                )
+                            _save_combined_contour_fig(
+                                th_s, th_a, ok_s, ok_a,
+                                _mu_g_s, _tau_g_s, _sig_g_s,
+                                _mu_g_a, _tau_g_a, _sig_g_a,
+                                os.path.join(lin_dir, "loglik_contours_full_bounds.png"),
+                                fig_title_suffix="full bounds",
                             )
 
                         # B) Per-cell LL plots
