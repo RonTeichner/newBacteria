@@ -1919,14 +1919,16 @@ def loglik_dataset(
     lineages: List[Dict[str, torch.Tensor]],
     surrogate: SurrogateGengamma,
     batch_size: int = 200000,
+    percentile: float = 85.0,
 ) -> torch.Tensor:
     """
     Dataset log-likelihood under hypothesis hyp with surrogate FPTD, shared theta_u.
 
-    ll = sum_over_lineages [ ll0(lineage) + sum_{k>=1} ll_fpt(k) ].
+    Returns the P-th percentile (default 85%) of per-cell log-likelihood contributions,
+    where each cell contributes either an initial Normal logpdf or a per-cycle FPT logpdf.
 
     For speed, we concatenate per-cycle features across all lineages and do
-    the surrogate forward pass in chunks (batch_size), then sum logpdfs.
+    the surrogate forward pass in chunks (batch_size).
     """
     mu_u, tau_u, sig_u = theta_u
     device = mu_u.device
@@ -1967,12 +1969,15 @@ def loglik_dataset(
         return torch.tensor(-1e30, device=device, dtype=dtype)
 
     y0s = torch.stack(y0_list)
-    ll0 = torch.sum(normal_logpdf(y0s, mu_u, sig_u))
+    ll0_parts = normal_logpdf(y0s, mu_u, sig_u)  # per-lineage initial terms, shape (L,)
 
-    # If no FPT terms exist (degenerate), return ll0
+    # If no FPT terms exist (degenerate), return percentile of initial terms
     if len(Tk_all) == 0:
-        ll = torch.where(torch.isfinite(ll0), ll0, torch.tensor(-1e30, device=device, dtype=dtype))
-        return ll
+        contribs_np = ll0_parts.detach().cpu().numpy()
+        contribs_np = contribs_np[np.isfinite(contribs_np)]
+        if len(contribs_np) == 0:
+            return torch.tensor(-1e30, device=device, dtype=dtype)
+        return torch.tensor(float(np.percentile(contribs_np, percentile)), device=device, dtype=dtype)
 
     Tk = torch.cat(Tk_all, dim=0)
     u0_prev = torch.cat(u0_all, dim=0)
@@ -1999,8 +2004,8 @@ def loglik_dataset(
         dim=1,
     )
 
-    # Forward in chunks to control memory
-    ll_fpt_sum = torch.tensor(0.0, device=device, dtype=dtype)
+    # Forward in chunks to collect per-cell FPT contributions
+    ll_fpt_parts = []
     M = feats.shape[0]
 
     for start in range(0, M, batch_size):
@@ -2021,11 +2026,17 @@ def loglik_dataset(
         scale = torch.exp(log_scale)
 
         ll_fpt = gengamma_logpdf(Tk_b, a, c, scale)
-        ll_fpt_sum = ll_fpt_sum + torch.sum(ll_fpt)
+        ll_fpt_parts.append(ll_fpt)
 
-    ll = ll0 + ll_fpt_sum
-    ll = torch.where(torch.isfinite(ll), ll, torch.tensor(-1e30, device=device, dtype=dtype))
-    return ll
+    ll_fpt_all = torch.cat(ll_fpt_parts, dim=0)  # shape (M,)
+
+    # Collect all per-cell contributions and take the percentile
+    all_contribs = torch.cat([ll0_parts, ll_fpt_all], dim=0)
+    contribs_np = all_contribs.detach().cpu().numpy()
+    contribs_np = contribs_np[np.isfinite(contribs_np)]
+    if len(contribs_np) == 0:
+        return torch.tensor(-1e30, device=device, dtype=dtype)
+    return torch.tensor(float(np.percentile(contribs_np, percentile)), device=device, dtype=dtype)
 
 
 # -----------------------------
@@ -2107,6 +2118,7 @@ def presample_seeds_dataset(
     n_samples: int = 300,
     topk: int = 10,
     batch_size: int = 200000,
+    percentile: float = 85.0,
 ) -> List[Tuple[float, float, float]]:
     """
     Sample theta candidates on a deterministic grid and return top-k feasible seeds by dataset loglik.
@@ -2137,7 +2149,7 @@ def presample_seeds_dataset(
         sig_t = torch.tensor(float(sig), device=device, dtype=dtype)
 
         with torch.no_grad():
-            ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size)
+            ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
             llv = float(ll.detach().cpu())
         if np.isfinite(llv) and llv > -1e20:
             cands.append((llv, mu, tau, sig))
@@ -2167,6 +2179,7 @@ def fit_theta_mle_dataset(
     rng: Optional[np.random.Generator] = None,
     verbose: bool = False,
     batch_size: int = 200000,
+    percentile: float = 85.0,
 ) -> Tuple[float, Optional[Tuple[float, float, float]]]:
     """
     Maximize dataset log-likelihood for one dataset and hypothesis.
@@ -2184,7 +2197,7 @@ def fit_theta_mle_dataset(
 
     seeds = presample_seeds_dataset(
         lineages, hyp, surrogate, bounds, rng=rng,
-        n_samples=presample, topk=presample_topk, batch_size=batch_size
+        n_samples=presample, topk=presample_topk, batch_size=batch_size, percentile=percentile
     )
 
     mu0, tau0, sig0 = seeds[0]
@@ -2193,7 +2206,7 @@ def fit_theta_mle_dataset(
     sig_t = torch.tensor(float(sig0), device=device, dtype=dtype)
 
     with torch.no_grad():
-        ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size)
+        ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
         llv = float(ll.detach().cpu())
 
     if np.isfinite(llv) and llv > -1e20:
@@ -2653,6 +2666,7 @@ def plot_loglik_contours_around_mle_per_dataset(
     levels: int = 25,
     plot_delta_ll: bool = True,  # plot LL - LL(MLE) for readability
     outdirName: str = "summary_plots_dataset_level",
+    percentile: float = 85.0,
 ) -> str:
     """
     For EACH dataset (no pooled figure), create contour maps of the dataset log-likelihood
@@ -2767,8 +2781,7 @@ def plot_loglik_contours_around_mle_per_dataset(
 
     def _loglik_from_stats(theta: tuple[float, float, float], hyp: str, stats: dict, surrogate: SurrogateGengamma):
         """
-        Compute dataset log-likelihood given precomputed stats.
-        Mirrors the surrogate likelihood construction in your scripts. [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        Compute P-th percentile of per-cell log-likelihood contributions given precomputed stats.
         """
         mu, tau, sig = theta
         mu_t = torch.tensor(float(mu), device=dev, dtype=dtype)
@@ -2776,12 +2789,15 @@ def plot_loglik_contours_around_mle_per_dataset(
         sig_t = torch.tensor(float(sig), device=dev, dtype=dtype)
 
         y0s = stats["y0s"]
-        ll0 = torch.sum(normal_logpdf(y0s, mu_t, sig_t))
+        ll0_parts = normal_logpdf(y0s, mu_t, sig_t)  # per-lineage initial terms
 
         Tk = stats["Tk"]
         if Tk.numel() == 0:
-            ll = ll0
-            return float(ll.detach().cpu())
+            contribs_np = ll0_parts.detach().cpu().numpy()
+            contribs_np = contribs_np[np.isfinite(contribs_np)]
+            if len(contribs_np) == 0:
+                return -1e30
+            return float(np.percentile(contribs_np, percentile))
 
         u0_prev = stats["u0_prev"]
         xb_k = stats["xb_k"]
@@ -2807,7 +2823,7 @@ def plot_loglik_contours_around_mle_per_dataset(
             dim=1,
         )
 
-        ll_fpt_sum = torch.tensor(0.0, device=dev, dtype=dtype)
+        ll_fpt_parts = []
         M = feats.shape[0]
 
         with torch.no_grad():
@@ -2829,11 +2845,15 @@ def plot_loglik_contours_around_mle_per_dataset(
                 scale = torch.exp(log_scale)
 
                 ll_fpt = gengamma_logpdf(Tk_b, a, c, scale)
-                ll_fpt_sum = ll_fpt_sum + torch.sum(ll_fpt)
+                ll_fpt_parts.append(ll_fpt)
 
-        ll = ll0 + ll_fpt_sum
-        ll = torch.where(torch.isfinite(ll), ll, torch.tensor(-1e30, device=dev, dtype=dtype))
-        return float(ll.detach().cpu())
+        ll_fpt_all = torch.cat(ll_fpt_parts, dim=0)
+        all_contribs = torch.cat([ll0_parts, ll_fpt_all], dim=0)
+        contribs_np = all_contribs.detach().cpu().numpy()
+        contribs_np = contribs_np[np.isfinite(contribs_np)]
+        if len(contribs_np) == 0:
+            return -1e30
+        return float(np.percentile(contribs_np, percentile))
 
     # --------- Grid constructors around MLE ---------
     def _lin_grid(center: float, frac: float, floor: float = 1e-6):
@@ -2922,13 +2942,14 @@ def plot_loglik_contours_around_mle_per_dataset(
 
         # One colorbar shared (use the first contourf)
         cbar = fig.colorbar(cs, ax=axes.ravel().tolist(), fraction=0.022, pad=0.02)
-        cbar.set_label("Δ log-likelihood (LL - LL_MLE)" if plot_delta_ll else "log-likelihood")
+        _pct_int = int(round(percentile))
+        cbar.set_label(f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)" if plot_delta_ll else f"P{_pct_int} log-likelihood")
 
         # Legend
         for ax in axes:
             ax.legend(frameon=False, loc="best")
 
-        fig.suptitle(f"{ds_name} — {hyp} log-likelihood contours around MLE", fontsize=13)
+        fig.suptitle(f"{ds_name} — {hyp} P{_pct_int} log-likelihood contours around MLE", fontsize=13)
         #fig.tight_layout(rect=[0, 0.02, 1, 0.92])
         fig.savefig(out_path, dpi=dpi)
         plt.close(fig)
@@ -3025,6 +3046,7 @@ def plot_loglik_contours_full_bounds_per_dataset(
     levels: int = 25,
     plot_delta_ll: bool = True,
     outdirName: str = "summary_plots_dataset_level",
+    percentile: float = 85.0,
 ) -> str:
     """
     For EACH dataset (no pooled figure), create contour maps of the dataset log-likelihood
@@ -3127,12 +3149,15 @@ def plot_loglik_contours_full_bounds_per_dataset(
         sig_t = torch.tensor(float(sig), device=dev, dtype=dtype)
 
         y0s = stats["y0s"]
-        ll0 = torch.sum(normal_logpdf(y0s, mu_t, sig_t))
+        ll0_parts = normal_logpdf(y0s, mu_t, sig_t)  # per-lineage initial terms
 
         Tk = stats["Tk"]
         if Tk.numel() == 0:
-            ll = ll0
-            return float(ll.detach().cpu())
+            contribs_np = ll0_parts.detach().cpu().numpy()
+            contribs_np = contribs_np[np.isfinite(contribs_np)]
+            if len(contribs_np) == 0:
+                return -1e30
+            return float(np.percentile(contribs_np, percentile))
 
         u0_prev = stats["u0_prev"]
         xb_k = stats["xb_k"]
@@ -3157,7 +3182,7 @@ def plot_loglik_contours_full_bounds_per_dataset(
             dim=1,
         )
 
-        ll_fpt_sum = torch.tensor(0.0, device=dev, dtype=dtype)
+        ll_fpt_parts = []
         M = feats.shape[0]
 
         with torch.no_grad():
@@ -3179,11 +3204,15 @@ def plot_loglik_contours_full_bounds_per_dataset(
                 scale = torch.exp(log_scale)
 
                 ll_fpt = gengamma_logpdf(Tk_b, a, c, scale)
-                ll_fpt_sum = ll_fpt_sum + torch.sum(ll_fpt)
+                ll_fpt_parts.append(ll_fpt)
 
-        ll = ll0 + ll_fpt_sum
-        ll = torch.where(torch.isfinite(ll), ll, torch.tensor(-1e30, device=dev, dtype=dtype))
-        return float(ll.detach().cpu())
+        ll_fpt_all = torch.cat(ll_fpt_parts, dim=0)
+        all_contribs = torch.cat([ll0_parts, ll_fpt_all], dim=0)
+        contribs_np = all_contribs.detach().cpu().numpy()
+        contribs_np = contribs_np[np.isfinite(contribs_np)]
+        if len(contribs_np) == 0:
+            return -1e30
+        return float(np.percentile(contribs_np, percentile))
 
     # --------- Grid constructors spanning full bounds ---------
     def _full_lin_grid(lo: float, hi: float):
@@ -3259,13 +3288,14 @@ def plot_loglik_contours_full_bounds_per_dataset(
 
         # One colorbar shared (use the first contourf)
         cbar = fig.colorbar(cs, ax=axes.ravel().tolist(), fraction=0.022, pad=0.02)
-        cbar.set_label("Δ log-likelihood (LL - LL_MLE)" if plot_delta_ll else "log-likelihood")
+        _pct_int = int(round(percentile))
+        cbar.set_label(f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)" if plot_delta_ll else f"P{_pct_int} log-likelihood")
 
         # Legend
         for ax in axes:
             ax.legend(frameon=False, loc="best")
 
-        fig.suptitle(f"{ds_name} — {hyp} log-likelihood contours over full search-bounds", fontsize=13)
+        fig.suptitle(f"{ds_name} — {hyp} P{_pct_int} log-likelihood contours over full search-bounds", fontsize=13)
         fig.savefig(out_path, dpi=dpi)
         plt.close(fig)
 
@@ -3399,6 +3429,8 @@ def main():
     ap.add_argument("--batch-size", type=int, default=200000, help="Chunk size for surrogate forward pass (dataset likelihood).")
 
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--ll-percentile", type=float, default=85.0,
+                    help="Percentile of per-cell log-likelihood distribution used as optimization objective (default: 85.0).")
     ap.add_argument(
         "--perLineage",
         action="store_true",
@@ -3545,14 +3577,14 @@ def main():
                     lineages, "sizer", sur_sizer, bounds_all["sizer"],
                     steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
                     restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                    rng=rng, verbose=args.verbose, batch_size=int(args.batch_size)
+                    rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
                 )
     
                 ll_a, th_a = fit_theta_mle_dataset(
                     lineages, "adder", sur_adder, bounds_all["adder"],
                     steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
                     restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                    rng=rng, verbose=args.verbose, batch_size=int(args.batch_size)
+                    rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
                 )
     
                 ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
@@ -3774,6 +3806,7 @@ def main():
             alpha_cap=args.alpha_cap,
             batch_size=200000,
             save_dir=plot_save_dir,
+            percentile=args.ll_percentile,
         )
 
         plot_loglik_contours_full_bounds_per_dataset(
@@ -3792,6 +3825,7 @@ def main():
             alpha_cap=args.alpha_cap,
             batch_size=200000,
             save_dir=plot_save_dir,
+            percentile=args.ll_percentile,
         )
 
         print(f"Saved dataset-level summary plots to: {plot_dir}")
@@ -3848,6 +3882,7 @@ def main():
                         restarts=args.restarts, presample=args.presample,
                         presample_topk=args.presample_topk,
                         rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
+                        percentile=args.ll_percentile,
                     )
                     ll_a, th_a = fit_theta_mle_dataset(
                         [lin], "adder", sur_adder_pl, bounds_all["adder"],
@@ -3855,6 +3890,7 @@ def main():
                         restarts=args.restarts, presample=args.presample,
                         presample_topk=args.presample_topk,
                         rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
+                        percentile=args.ll_percentile,
                     )
 
                     ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
@@ -3960,7 +3996,10 @@ def main():
                             _c = per_cell_contribs_for_lineage(
                                 hyp, lin, _sur, mu, tau, sigma, include_initial=True
                             )
-                            _v = float(np.sum(_c))
+                            _fin = _c[np.isfinite(_c)]
+                            if len(_fin) == 0:
+                                return -1e30
+                            _v = float(np.percentile(_fin, args.ll_percentile))
                             return _v if np.isfinite(_v) else -1e30
 
                         def _eval_contour_grid(xvals, yvals, mode, hyp, th0):
@@ -4005,11 +4044,12 @@ def main():
                             _axes[2].set_title(f"(tau, sigma) vary; mu={_mu0:.3g}")
                             _axes[2].grid(alpha=0.25, linestyle="--")
                             _cbar = _fig.colorbar(_cs, ax=_axes.ravel().tolist(), fraction=0.022, pad=0.02)
-                            _cbar.set_label("Δ log-likelihood (LL - LL_MLE)")
+                            _pct_int = int(round(args.ll_percentile))
+                            _cbar.set_label(f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)")
                             for _ax in _axes:
                                 _ax.legend(frameon=False, loc="best")
                             _fig.suptitle(
-                                f"{ds_display} lineage_{lid} — {hyp} LL contours", fontsize=13
+                                f"{ds_display} lineage_{lid} — {hyp} P{_pct_int} LL contours", fontsize=13
                             )
                             _fig.savefig(out_path, dpi=_dpl)
                             plt.close(_fig)
@@ -4129,38 +4169,49 @@ def main():
                         _ax_trace.set_ylabel("dimensionless cell size x(t)")
                         _ax_trace.set_title(f"Lineage trace (dimensionless) — lineage_{lid}")
                         # Lower subplot: per-cell log-likelihood overlay (linear scale)
+                        _pct_int = int(round(args.ll_percentile))
                         if _ll_s_cells is not None:
                             _n_s = min(len(_t_births), len(_ll_s_cells))
                             _lik_s = _ll_s_cells[:_n_s]
                             _mask_s = np.isfinite(_lik_s)
                             _fin_s = _ll_s_cells[np.isfinite(_ll_s_cells)]
                             if _fin_s.size > 0:
+                                _pct_ll_s = float(np.percentile(_fin_s, args.ll_percentile))
                                 _lbl_s = (
                                     f"sizer  (mean ll={np.mean(_fin_s):.2f},"
-                                    f" median ll={np.median(_fin_s):.2f})"
+                                    f" median ll={np.median(_fin_s):.2f},"
+                                    f" P{_pct_int} ll={_pct_ll_s:.2f})"
                                 )
                             else:
+                                _pct_ll_s = None
                                 _lbl_s = "sizer"
                             _ax.plot(
                                 _t_births[:_n_s][_mask_s], _lik_s[_mask_s],
                                 label=_lbl_s, marker="o", color="tab:blue",
                             )
+                            if _pct_ll_s is not None:
+                                _ax.axhline(_pct_ll_s, color="tab:blue", linestyle="--", linewidth=1.2)
                         if _ll_a_cells is not None:
                             _n_a = min(len(_t_births), len(_ll_a_cells))
                             _lik_a = _ll_a_cells[:_n_a]
                             _mask_a = np.isfinite(_lik_a)
                             _fin_a = _ll_a_cells[np.isfinite(_ll_a_cells)]
                             if _fin_a.size > 0:
+                                _pct_ll_a = float(np.percentile(_fin_a, args.ll_percentile))
                                 _lbl_a = (
                                     f"adder  (mean ll={np.mean(_fin_a):.2f},"
-                                    f" median ll={np.median(_fin_a):.2f})"
+                                    f" median ll={np.median(_fin_a):.2f},"
+                                    f" P{_pct_int} ll={_pct_ll_a:.2f})"
                                 )
                             else:
+                                _pct_ll_a = None
                                 _lbl_a = "adder"
                             _ax.plot(
                                 _t_births[:_n_a][_mask_a], _lik_a[_mask_a],
                                 label=_lbl_a, marker="s", color="tab:orange",
                             )
+                            if _pct_ll_a is not None:
+                                _ax.axhline(_pct_ll_a, color="tab:orange", linestyle="--", linewidth=1.2)
 
                         _ax.set_xlabel("dimensionless time t")
                         _ax.set_ylabel("log-likelihood (per cell)")
