@@ -4638,6 +4638,243 @@ def main():
 
         print(f"Saved dataset-level summary plots to: {plot_dir}")
 
+        # Generate per_cell_ll_overlay.png for each lineage using dataset-level MLE params
+        _dpl_ds = 160
+        _sur_sizer_ds = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
+        _sur_adder_ds = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
+        _dev_ds = torch.device(args.device)
+        _ds_results_df = pd.read_csv(args.out)
+
+        for _ds_path, _ds_display in zip(args.datasets, names):
+            _ds_row = _ds_results_df[_ds_results_df["dataset"].astype(str) == str(_ds_display)]
+            if len(_ds_row) == 0:
+                continue
+            _ds_row = _ds_row.iloc[0]
+
+            _mu_s_ds = float(_ds_row.get("mu_hat_sizer", np.nan))
+            _tau_s_ds = float(_ds_row.get("tau_hat_sizer", np.nan))
+            _sig_s_ds = float(_ds_row.get("sigma_hat_sizer", np.nan))
+            _mu_a_ds = float(_ds_row.get("mu_hat_adder", np.nan))
+            _tau_a_ds = float(_ds_row.get("tau_hat_adder", np.nan))
+            _sig_a_ds = float(_ds_row.get("sigma_hat_adder", np.nan))
+            _beta_lfc_ds = float(_ds_row.get("beta_hat_lfc", np.nan))
+            _sigma2_lfc_ds = float(_ds_row.get("sigma2_zeta_hat_lfc", np.nan))
+
+            _ok_s_ds = np.isfinite(_mu_s_ds) and np.isfinite(_tau_s_ds) and np.isfinite(_sig_s_ds)
+            _ok_a_ds = np.isfinite(_mu_a_ds) and np.isfinite(_tau_a_ds) and np.isfinite(_sig_a_ds)
+            _ok_lfc_ds = np.isfinite(_beta_lfc_ds) and np.isfinite(_sigma2_lfc_ds) and _sigma2_lfc_ds > 0
+
+            try:
+                _obs_ds, _gt_ds, _ids_ds = load_observations_and_gt(_ds_path)
+            except Exception:
+                continue
+            _L_ds = _obs_ds.shape[0]
+            _n_use_ds = min(_L_ds, int(args.max_lineages))
+
+            try:
+                _obs_n_ds, _U0_ds, _T0_ds = normalize_dataset(_obs_ds)
+            except ValueError:
+                continue
+
+            _ds_safe = _safe_name(_ds_display)
+            _ds_pl_dir = os.path.join(plot_save_dir, _ds_safe, "per_lineage")
+
+            for _lid_ds in range(_n_use_ds):
+                _lin_np_ds = _obs_n_ds[_lid_ds]
+                _lin_ds = lineage_tensors(_lin_np_ds, device=_dev_ds, alpha_cap=float(args.alpha_cap))
+                if not _lin_ds:
+                    continue
+
+                _lin_dir_ds = os.path.join(_ds_pl_dir, f"lineage_{_lid_ds}")
+                os.makedirs(_lin_dir_ds, exist_ok=True)
+
+                # Per-cell LL contributions using dataset-level MLE params
+                _ll_s_ds = (
+                    per_cell_contribs_for_lineage(
+                        "sizer", _lin_ds, _sur_sizer_ds, _mu_s_ds, _tau_s_ds, _sig_s_ds, include_initial=True
+                    )
+                    if _ok_s_ds else None
+                )
+                _ll_a_ds = (
+                    per_cell_contribs_for_lineage(
+                        "adder", _lin_ds, _sur_adder_ds, _mu_a_ds, _tau_a_ds, _sig_a_ds, include_initial=True
+                    )
+                    if _ok_a_ds else None
+                )
+                _ll_lfc_ds = None
+                if _ok_lfc_ds:
+                    _alpha_ds = _lin_ds["alpha"].cpu().numpy()
+                    _T_ds = _lin_ds["T"].cpu().numpy()
+                    _xb_ds = _lin_ds["xb"].cpu().numpy()
+                    _phi_ds = _alpha_ds * _T_ds
+                    _valid_ds = np.isfinite(_phi_ds) & np.isfinite(_xb_ds) & (_xb_ds > 0)
+                    if _valid_ds.any():
+                        _mu_lfc_ds = np.log(2.0) - _beta_lfc_ds * np.log(_xb_ds[_valid_ds])
+                        _ll_lfc_valid_ds = (
+                            -0.5 * np.log(2 * np.pi * _sigma2_lfc_ds)
+                            - 0.5 * (_phi_ds[_valid_ds] - _mu_lfc_ds) ** 2 / _sigma2_lfc_ds
+                        )
+                        _ll_lfc_ds = np.full(len(_phi_ds), np.nan)
+                        _ll_lfc_ds[_valid_ds] = _ll_lfc_valid_ds
+
+                # Build lineage trace t_births
+                _xb_np_ds = _lin_ds["xb"].cpu().numpy()
+                _xd_np_ds = _lin_ds["xd"].cpu().numpy()
+                _T_np_ds = _lin_ds["T"].cpu().numpy()
+                _t_birth_ds = 0.0
+                _t_births_ds = []
+                _fig_ds, (_ax_trace_ds, _ax_ds, _ax_zoom_ds) = plt.subplots(
+                    3, 1, figsize=(32, 13.5), sharex=True, constrained_layout=True
+                )
+                for _k_ds in range(len(_T_np_ds)):
+                    _t_births_ds.append(_t_birth_ds)
+                    _xb_k_ds = float(_xb_np_ds[_k_ds])
+                    _xd_k_ds = float(_xd_np_ds[_k_ds])
+                    _T_k_ds = float(_T_np_ds[_k_ds])
+                    if not (np.isfinite(_T_k_ds) and _T_k_ds > 0):
+                        continue
+                    _t_div_ds = _t_birth_ds + _T_k_ds
+                    if _xb_k_ds > 0 and np.isfinite(_xb_k_ds) and np.isfinite(_xd_k_ds):
+                        _alpha_k_ds = np.log(_xd_k_ds / _xb_k_ds) / _T_k_ds
+                        _ts_ds = np.linspace(_t_birth_ds, _t_div_ds, 50)
+                        _xs_ds = _xb_k_ds * np.exp(_alpha_k_ds * (_ts_ds - _t_birth_ds))
+                        _ax_trace_ds.plot(_ts_ds, _xs_ds, color="tab:green")
+                        if _k_ds < len(_T_np_ds) - 1:
+                            _ax_trace_ds.axvline(_t_div_ds, color="tab:green", linestyle="--", linewidth=0.8, alpha=0.6)
+                            _ax_ds.axvline(_t_div_ds, color="tab:green", linestyle="--", linewidth=0.8, alpha=0.6)
+                            _ax_zoom_ds.axvline(_t_div_ds, color="tab:green", linestyle="--", linewidth=0.8, alpha=0.6)
+                    _t_birth_ds = _t_div_ds
+                _t_births_ds = np.array(_t_births_ds)
+                _ax_trace_ds.set_xlabel("dimensionless time t")
+                _ax_trace_ds.set_ylabel("dimensionless cell size x(t)")
+                _ax_trace_ds.set_title(f"Lineage trace (dimensionless) — lineage_{_lid_ds} [{_ds_display}]")
+
+                _pct_ll_s_ds = None
+                _pct_ll_a_ds = None
+                _pct_ll_lfc_ds = None
+                if _ll_s_ds is not None:
+                    _n_s_ds = min(len(_t_births_ds), len(_ll_s_ds))
+                    _lik_s_ds = _ll_s_ds[:_n_s_ds]
+                    _mask_s_ds = np.isfinite(_lik_s_ds)
+                    _fin_s_ds = _ll_s_ds[np.isfinite(_ll_s_ds)]
+                    if _fin_s_ds.size > 0:
+                        _pct_ll_s_ds = float(np.percentile(_fin_s_ds, args.ll_percentile))
+                        _above_s_ds = _fin_s_ds[_fin_s_ds > _pct_ll_s_ds]
+                        _score_s_ds = float(np.mean(_above_s_ds)) if len(_above_s_ds) > 0 else -1e30
+                        _lbl_s_ds = (
+                            f"sizer  (mean ll={np.mean(_fin_s_ds):.2f},"
+                            f" median ll={np.median(_fin_s_ds):.2f},"
+                            f" score={_score_s_ds:.2f})"
+                        )
+                    else:
+                        _pct_ll_s_ds = None
+                        _lbl_s_ds = "sizer"
+                    _ax_ds.plot(
+                        _t_births_ds[:_n_s_ds][_mask_s_ds], _lik_s_ds[_mask_s_ds],
+                        label=_lbl_s_ds, marker="o", color="tab:blue",
+                    )
+                    if _pct_ll_s_ds is not None:
+                        _ax_ds.axhline(_pct_ll_s_ds, color="tab:blue", linestyle="--", linewidth=1.2)
+                if _ll_a_ds is not None:
+                    _n_a_ds = min(len(_t_births_ds), len(_ll_a_ds))
+                    _lik_a_ds = _ll_a_ds[:_n_a_ds]
+                    _mask_a_ds = np.isfinite(_lik_a_ds)
+                    _fin_a_ds = _ll_a_ds[np.isfinite(_ll_a_ds)]
+                    if _fin_a_ds.size > 0:
+                        _pct_ll_a_ds = float(np.percentile(_fin_a_ds, args.ll_percentile))
+                        _above_a_ds = _fin_a_ds[_fin_a_ds > _pct_ll_a_ds]
+                        _score_a_ds = float(np.mean(_above_a_ds)) if len(_above_a_ds) > 0 else -1e30
+                        _lbl_a_ds = (
+                            f"adder  (mean ll={np.mean(_fin_a_ds):.2f},"
+                            f" median ll={np.median(_fin_a_ds):.2f},"
+                            f" score={_score_a_ds:.2f})"
+                        )
+                    else:
+                        _pct_ll_a_ds = None
+                        _lbl_a_ds = "adder"
+                    _ax_ds.plot(
+                        _t_births_ds[:_n_a_ds][_mask_a_ds], _lik_a_ds[_mask_a_ds],
+                        label=_lbl_a_ds, marker="s", color="tab:orange",
+                    )
+                    if _pct_ll_a_ds is not None:
+                        _ax_ds.axhline(_pct_ll_a_ds, color="tab:orange", linestyle="--", linewidth=1.2)
+                if _ll_lfc_ds is not None:
+                    _n_lfc_ds = min(len(_t_births_ds), len(_ll_lfc_ds))
+                    _lik_lfc_ds = _ll_lfc_ds[:_n_lfc_ds]
+                    _mask_lfc_ds = np.isfinite(_lik_lfc_ds)
+                    _fin_lfc_ds = _ll_lfc_ds[np.isfinite(_ll_lfc_ds)]
+                    if _fin_lfc_ds.size > 0:
+                        _pct_ll_lfc_ds = float(np.percentile(_fin_lfc_ds, args.ll_percentile))
+                        _above_lfc_ds = _fin_lfc_ds[_fin_lfc_ds > _pct_ll_lfc_ds]
+                        _score_lfc_ds = float(np.mean(_above_lfc_ds)) if len(_above_lfc_ds) > 0 else -1e30
+                        _lbl_lfc_ds = (
+                            f"lfc  (mean ll={np.mean(_fin_lfc_ds):.2f},"
+                            f" median ll={np.median(_fin_lfc_ds):.2f},"
+                            f" score={_score_lfc_ds:.2f})"
+                        )
+                    else:
+                        _pct_ll_lfc_ds = None
+                        _lbl_lfc_ds = "lfc"
+                    _ax_ds.plot(
+                        _t_births_ds[:_n_lfc_ds][_mask_lfc_ds], _lik_lfc_ds[_mask_lfc_ds],
+                        label=_lbl_lfc_ds, marker="^", color="tab:green",
+                    )
+                    if _pct_ll_lfc_ds is not None:
+                        _ax_ds.axhline(_pct_ll_lfc_ds, color="tab:green", linestyle="--", linewidth=1.2)
+
+                _ax_ds.set_xlabel("dimensionless time t")
+                _ax_ds.set_ylabel("log-likelihood (per cell)")
+                _ax_ds.set_title(f"Per-cell LL overlay (lineage_{_lid_ds}) [{_ds_display}]")
+                _ax_ds.legend(frameon=False)
+                _ax_ds.grid(alpha=0.25, linestyle="--")
+
+                if _pct_ll_s_ds is not None or _pct_ll_a_ds is not None or _pct_ll_lfc_ds is not None:
+                    if _ll_s_ds is not None:
+                        _ax_zoom_ds.plot(
+                            _t_births_ds[:_n_s_ds][_mask_s_ds], _lik_s_ds[_mask_s_ds],
+                            label=_lbl_s_ds, marker="o", color="tab:blue",
+                        )
+                        if _pct_ll_s_ds is not None:
+                            _ax_zoom_ds.axhline(_pct_ll_s_ds, color="tab:blue", linestyle="--", linewidth=1.2)
+                    if _ll_a_ds is not None:
+                        _ax_zoom_ds.plot(
+                            _t_births_ds[:_n_a_ds][_mask_a_ds], _lik_a_ds[_mask_a_ds],
+                            label=_lbl_a_ds, marker="s", color="tab:orange",
+                        )
+                        if _pct_ll_a_ds is not None:
+                            _ax_zoom_ds.axhline(_pct_ll_a_ds, color="tab:orange", linestyle="--", linewidth=1.2)
+                    if _ll_lfc_ds is not None:
+                        _ax_zoom_ds.plot(
+                            _t_births_ds[:_n_lfc_ds][_mask_lfc_ds], _lik_lfc_ds[_mask_lfc_ds],
+                            label=_lbl_lfc_ds, marker="^", color="tab:green",
+                        )
+                        if _pct_ll_lfc_ds is not None:
+                            _ax_zoom_ds.axhline(_pct_ll_lfc_ds, color="tab:green", linestyle="--", linewidth=1.2)
+                    _zoom_bottom_ds = min(
+                        v for v in (_pct_ll_s_ds, _pct_ll_a_ds, _pct_ll_lfc_ds) if v is not None
+                    )
+                    _zoom_fin_parts_ds = []
+                    if _ll_s_ds is not None and _fin_s_ds.size > 0:
+                        _zoom_fin_parts_ds.append(_fin_s_ds)
+                    if _ll_a_ds is not None and _fin_a_ds.size > 0:
+                        _zoom_fin_parts_ds.append(_fin_a_ds)
+                    if _ll_lfc_ds is not None and _fin_lfc_ds.size > 0:
+                        _zoom_fin_parts_ds.append(_fin_lfc_ds)
+                    if _zoom_fin_parts_ds:
+                        _all_fin_ds = np.concatenate(_zoom_fin_parts_ds)
+                        _zoom_finite_ds = _all_fin_ds[np.isfinite(_all_fin_ds)]
+                        _zoom_top_ds = float(np.max(_zoom_finite_ds)) if _zoom_finite_ds.size > 0 else _zoom_bottom_ds
+                    else:
+                        _zoom_top_ds = _zoom_bottom_ds
+                    _ax_zoom_ds.set_ylim(bottom=_zoom_bottom_ds, top=_zoom_top_ds)
+                    _ax_zoom_ds.set_xlabel("dimensionless time t")
+                    _ax_zoom_ds.set_ylabel("log-likelihood (per cell)")
+                    _ax_zoom_ds.set_title(f"Per-cell LL overlay ZOOMED (lineage_{_lid_ds}) [{_ds_display}]")
+                    _ax_zoom_ds.legend(frameon=False)
+                    _ax_zoom_ds.grid(alpha=0.25, linestyle="--")
+                _fig_ds.savefig(os.path.join(_lin_dir_ds, "per_cell_ll_overlay.png"), dpi=_dpl_ds)
+                plt.close(_fig_ds)
+
     # ----------------------------------------------------------------
     # Per-lineage mode (--perLineage)
     # ----------------------------------------------------------------
@@ -5038,6 +5275,23 @@ def main():
                             )
                             if ok_a else None
                         )
+                        # LFC per-cell LL contributions
+                        _ll_lfc_cells = None
+                        if ok_lfc and np.isfinite(beta_lfc) and np.isfinite(sigma2_lfc) and sigma2_lfc > 0:
+                            _alpha_lfc = lin["alpha"].cpu().numpy()
+                            _T_lfc = lin["T"].cpu().numpy()
+                            _xb_lfc = lin["xb"].cpu().numpy()
+                            _phi_lfc = _alpha_lfc * _T_lfc
+                            _valid_lfc = np.isfinite(_phi_lfc) & np.isfinite(_xb_lfc) & (_xb_lfc > 0)
+                            if _valid_lfc.any():
+                                _mu_lfc = np.log(2.0) - beta_lfc * np.log(_xb_lfc[_valid_lfc])
+                                _ll_lfc_cells_valid = (
+                                    -0.5 * np.log(2 * np.pi * sigma2_lfc)
+                                    - 0.5 * (_phi_lfc[_valid_lfc] - _mu_lfc) ** 2 / sigma2_lfc
+                                )
+                                # Store as full array (nan where invalid) aligned with cell index
+                                _ll_lfc_cells = np.full(len(_phi_lfc), np.nan)
+                                _ll_lfc_cells[_valid_lfc] = _ll_lfc_cells_valid
 
                         # per_cell_ll_distributions.png
                         _fig, _axes = plt.subplots(1, 2, figsize=(12, 4.5), constrained_layout=True)
@@ -5094,6 +5348,7 @@ def main():
                         _pct_int = int(round(args.ll_percentile))
                         _pct_ll_s = None
                         _pct_ll_a = None
+                        _pct_ll_lfc = None
                         if _ll_s_cells is not None:
                             _n_s = min(len(_t_births), len(_ll_s_cells))
                             _lik_s = _ll_s_cells[:_n_s]
@@ -5140,6 +5395,29 @@ def main():
                             )
                             if _pct_ll_a is not None:
                                 _ax.axhline(_pct_ll_a, color="tab:orange", linestyle="--", linewidth=1.2)
+                        if _ll_lfc_cells is not None:
+                            _n_lfc = min(len(_t_births), len(_ll_lfc_cells))
+                            _lik_lfc = _ll_lfc_cells[:_n_lfc]
+                            _mask_lfc = np.isfinite(_lik_lfc)
+                            _fin_lfc = _ll_lfc_cells[np.isfinite(_ll_lfc_cells)]
+                            if _fin_lfc.size > 0:
+                                _pct_ll_lfc = float(np.percentile(_fin_lfc, args.ll_percentile))
+                                _above_lfc = _fin_lfc[_fin_lfc > _pct_ll_lfc]
+                                _score_lfc = float(np.mean(_above_lfc)) if len(_above_lfc) > 0 else -1e30
+                                _lbl_lfc = (
+                                    f"lfc  (mean ll={np.mean(_fin_lfc):.2f},"
+                                    f" median ll={np.median(_fin_lfc):.2f},"
+                                    f" score={_score_lfc:.2f})"
+                                )
+                            else:
+                                _pct_ll_lfc = None
+                                _lbl_lfc = "lfc"
+                            _ax.plot(
+                                _t_births[:_n_lfc][_mask_lfc], _lik_lfc[_mask_lfc],
+                                label=_lbl_lfc, marker="^", color="tab:green",
+                            )
+                            if _pct_ll_lfc is not None:
+                                _ax.axhline(_pct_ll_lfc, color="tab:green", linestyle="--", linewidth=1.2)
 
                         _ax.set_xlabel("dimensionless time t")
                         _ax.set_ylabel("log-likelihood (per cell)")
@@ -5147,7 +5425,7 @@ def main():
                         _ax.legend(frameon=False)
                         _ax.grid(alpha=0.25, linestyle="--")
                         # Bottom subplot: zoomed-in copy of the middle subplot
-                        if _pct_ll_s is not None or _pct_ll_a is not None:
+                        if _pct_ll_s is not None or _pct_ll_a is not None or _pct_ll_lfc is not None:
                             if _ll_s_cells is not None:
                                 _ax_zoom.plot(
                                     _t_births[:_n_s][_mask_s], _lik_s[_mask_s],
@@ -5162,14 +5440,23 @@ def main():
                                 )
                                 if _pct_ll_a is not None:
                                     _ax_zoom.axhline(_pct_ll_a, color="tab:orange", linestyle="--", linewidth=1.2)
+                            if _ll_lfc_cells is not None:
+                                _ax_zoom.plot(
+                                    _t_births[:_n_lfc][_mask_lfc], _lik_lfc[_mask_lfc],
+                                    label=_lbl_lfc, marker="^", color="tab:green",
+                                )
+                                if _pct_ll_lfc is not None:
+                                    _ax_zoom.axhline(_pct_ll_lfc, color="tab:green", linestyle="--", linewidth=1.2)
                             _zoom_bottom = min(
-                                v for v in (_pct_ll_s, _pct_ll_a) if v is not None
+                                v for v in (_pct_ll_s, _pct_ll_a, _pct_ll_lfc) if v is not None
                             )
                             _zoom_fin_parts = []
                             if _ll_s_cells is not None and _fin_s.size > 0:
                                 _zoom_fin_parts.append(_fin_s)
                             if _ll_a_cells is not None and _fin_a.size > 0:
                                 _zoom_fin_parts.append(_fin_a)
+                            if _ll_lfc_cells is not None and _fin_lfc.size > 0:
+                                _zoom_fin_parts.append(_fin_lfc)
                             if _zoom_fin_parts:
                                 _all_fin = np.concatenate(_zoom_fin_parts)
                                 _zoom_finite = _all_fin[np.isfinite(_all_fin)]
