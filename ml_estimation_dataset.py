@@ -1081,18 +1081,23 @@ def plot_per_cell_ll_overlay_dataset_level(
             [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) if x.size > 0],
             q=q_xlim,
         )
+        if xlim is not None:
+            xlim = (min(xlim[0], -2.5), xlim[1])
+        else:
+            xlim = (-2.5, 1.0)
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
         os.makedirs(out_dir, exist_ok=True)
 
         fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
+        _hist_range = tuple(xlim) if xlim is not None else None
         if per_s.size:
-            ax_pdf.hist(per_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={per_s.size})")
+            ax_pdf.hist(per_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={per_s.size})", range=_hist_range)
         if per_a.size:
-            ax_pdf.hist(per_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={per_a.size})")
+            ax_pdf.hist(per_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={per_a.size})", range=_hist_range)
         if per_lfc is not None and per_lfc.size:
-            ax_pdf.hist(per_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={per_lfc.size})")
+            ax_pdf.hist(per_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={per_lfc.size})", range=_hist_range)
         ax_pdf.set_title("Per-cell log-likelihood PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1137,12 +1142,17 @@ def plot_per_cell_ll_overlay_dataset_level(
 
     if union.size:
         xlim = _xlim_from_pooled(union, q=q_xlim)
+        if xlim is not None:
+            xlim = (min(xlim[0], -2.5), xlim[1])
+        else:
+            xlim = (-2.5, 1.0)
         fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
-        ax_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={pooled_s.size})")
-        ax_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={pooled_a.size})")
+        _hist_range = tuple(xlim) if xlim is not None else None
+        ax_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={pooled_s.size})", range=_hist_range)
+        ax_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={pooled_a.size})", range=_hist_range)
         if pooled_lfc.size:
-            ax_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})")
+            ax_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})", range=_hist_range)
         ax_pdf.set_title("POOLED per-cell LL PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
