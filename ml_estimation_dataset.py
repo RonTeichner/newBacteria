@@ -1192,13 +1192,58 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if ratios.size:
             pooled_ratios.append(ratios)
 
+        # LFC per-cell LL contributions (if LFC MLE is available)
+        beta_lfc = float(row["beta_hat_lfc"]) if "beta_hat_lfc" in row.index else np.nan
+        sigma2_lfc = float(row["sigma2_zeta_hat_lfc"]) if "sigma2_zeta_hat_lfc" in row.index else np.nan
+        ok_lfc_row = np.isfinite(beta_lfc) and np.isfinite(sigma2_lfc) and sigma2_lfc > 0
+        lfc_contribs = None
+        if ok_lfc_row:
+            try:
+                obs_lfc, _gt_lfc, _ids_lfc = load_observations_and_gt(ds_path)
+                _lfc_phi = []
+                _lfc_xb = []
+                if normalize_per_lineage:
+                    for i in range(obs_lfc.shape[0]):
+                        try:
+                            obs_n_lin, _U0l, _T0l = normalize_dataset(obs_lfc[i : i + 1])
+                        except ValueError:
+                            continue
+                        lin = lineage_tensors(obs_n_lin[0], device=torch.device(device), alpha_cap=float(alpha_cap))
+                        if lin:
+                            _lfc_phi.append((lin["alpha"] * lin["T"]).cpu().numpy())
+                            _lfc_xb.append(lin["xb"].cpu().numpy())
+                else:
+                    obs_n_lfc, _U0l, _T0l = normalize_dataset(obs_lfc)
+                    for i in range(obs_n_lfc.shape[0]):
+                        lin = lineage_tensors(obs_n_lfc[i], device=torch.device(device), alpha_cap=float(alpha_cap))
+                        if lin:
+                            _lfc_phi.append((lin["alpha"] * lin["T"]).cpu().numpy())
+                            _lfc_xb.append(lin["xb"].cpu().numpy())
+                if _lfc_phi:
+                    _phi_all = np.concatenate(_lfc_phi)
+                    _xb_all = np.concatenate(_lfc_xb)
+                    _valid = np.isfinite(_phi_all) & np.isfinite(_xb_all) & (_xb_all > 0)
+                    _phi_all = _phi_all[_valid]
+                    _xb_all = _xb_all[_valid]
+                    if len(_phi_all) > 0:
+                        _sigma2 = max(sigma2_lfc, 1e-12)
+                        _log_xb = np.log(np.maximum(_xb_all, 1e-12))
+                        _mean = np.log(2.0) - beta_lfc * _log_xb
+                        _res = (_phi_all - _mean) / np.sqrt(_sigma2)
+                        lfc_contribs = -0.5 * np.log(2.0 * np.pi * _sigma2) - 0.5 * _res ** 2
+                        lfc_contribs = lfc_contribs[np.isfinite(lfc_contribs)]
+            except Exception:
+                lfc_contribs = None
+
         xlim = _xlim_from_pooled(ratios, q=q_xlim) if ratios.size else None
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
         os.makedirs(out_dir, exist_ok=True)
 
-        fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
+        n_rows = 2 if (lfc_contribs is not None and lfc_contribs.size > 0) else 1
+        fig, axes = plt.subplots(n_rows, 2, figsize=(13.2, 4.6 * n_rows), squeeze=False)
 
+        ax_pdf, ax_cdf = axes[0, 0], axes[0, 1]
         ax_pdf.hist(ratios, bins=bins, density=True, alpha=0.85)
         ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_pdf.set_title("Per-cell LL ratio PDF: sizer(θ̂_s) − adder(θ̂_a)")
@@ -1218,6 +1263,26 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if xlim is not None:
             ax_pdf.set_xlim(*xlim)
             ax_cdf.set_xlim(*xlim)
+
+        if n_rows == 2 and lfc_contribs is not None:
+            xlim_lfc = _xlim_from_pooled(lfc_contribs, q=q_xlim)
+            ax_lpdf, ax_lcdf = axes[1, 0], axes[1, 1]
+            ax_lpdf.hist(lfc_contribs, bins=bins, density=True, alpha=0.85, color="C2")
+            ax_lpdf.set_title("LFC per-cell LL PDF: log N(φ | log2−β·log(xb), σ²_ζ)")
+            ax_lpdf.set_xlabel("per-cell LFC log-likelihood")
+            ax_lpdf.set_ylabel("density")
+            ax_lpdf.grid(alpha=0.25, linestyle="--")
+
+            xs_l, ys_l = _ecdf(lfc_contribs)
+            ax_lcdf.plot(xs_l, ys_l, lw=2.0, alpha=0.9, color="C2")
+            ax_lcdf.set_title("LFC per-cell LL CDF: log N(φ | log2−β·log(xb), σ²_ζ)")
+            ax_lcdf.set_xlabel("per-cell LFC log-likelihood")
+            ax_lcdf.set_ylabel("CDF")
+            ax_lcdf.set_ylim(-0.02, 1.02)
+            ax_lcdf.grid(alpha=0.25, linestyle="--")
+            if xlim_lfc is not None:
+                ax_lpdf.set_xlim(*xlim_lfc)
+                ax_lcdf.set_xlim(*xlim_lfc)
 
         fig.suptitle(f"{ds_name} — per-cycle LL ratio (include_initial={include_initial})", fontsize=13)
         fig.tight_layout(rect=[0, 0.02, 1, 0.92])
@@ -2540,6 +2605,173 @@ def fit_theta_mle_dataset(
 
 
 # -----------------------------
+# LFC hypothesis
+# -----------------------------
+def _lfc_per_cell_contribs(
+    lineages: List[Dict[str, torch.Tensor]],
+    beta: float,
+    sigma2_zeta: float,
+) -> np.ndarray:
+    """Per-cell Gaussian log-pdf contributions for the LFC hypothesis.
+
+    phi^k = alpha^k * T^k ~ N(log(2) - beta * log(x_b^k), sigma2_zeta)
+
+    Returns a 1-D numpy array of per-cell log-pdf values.
+    """
+    phi_list = []
+    xb_list = []
+    for lin in lineages:
+        alpha = lin["alpha"].cpu().numpy()
+        T = lin["T"].cpu().numpy()
+        xb = lin["xb"].cpu().numpy()
+        phi_list.append(alpha * T)
+        xb_list.append(xb)
+
+    if len(phi_list) == 0:
+        return np.array([], dtype=float)
+
+    phi_all = np.concatenate(phi_list)
+    xb_all = np.concatenate(xb_list)
+
+    valid = np.isfinite(phi_all) & np.isfinite(xb_all) & (xb_all > 0)
+    phi_all = phi_all[valid]
+    xb_all = xb_all[valid]
+
+    if len(phi_all) == 0:
+        return np.array([], dtype=float)
+
+    sigma2 = max(float(sigma2_zeta), 1e-12)
+    log_xb = np.log(np.maximum(xb_all, 1e-12))
+    mean = np.log(2.0) - float(beta) * log_xb
+    residuals = (phi_all - mean) / np.sqrt(sigma2)
+    return -0.5 * np.log(2.0 * np.pi * sigma2) - 0.5 * residuals ** 2
+
+
+def _build_lfc_data(lineages: List[Dict[str, torch.Tensor]]) -> Optional[dict]:
+    """Precompute phi = alpha*T and log(xb) arrays for LFC contour evaluation.
+
+    Returns dict with 'phi' and 'log_xb' arrays, or None if no valid data.
+    """
+    phi_parts = []
+    xb_parts = []
+    for lin in lineages:
+        alpha_np = lin["alpha"].cpu().numpy()
+        T_np = lin["T"].cpu().numpy()
+        xb_np = lin["xb"].cpu().numpy()
+        phi_parts.append(alpha_np * T_np)
+        xb_parts.append(xb_np)
+    if not phi_parts:
+        return None
+    phi_all = np.concatenate(phi_parts)
+    xb_all = np.concatenate(xb_parts)
+    valid = np.isfinite(phi_all) & np.isfinite(xb_all) & (xb_all > 0)
+    if not valid.any():
+        return None
+    return {"phi": phi_all[valid], "log_xb": np.log(np.maximum(xb_all[valid], 1e-12))}
+
+
+def _lfc_loglik_eval(
+    beta: float,
+    sigma2_zeta: float,
+    lfc_data: dict,
+    percentile: float = 85.0,
+) -> float:
+    """Evaluate trimmed-mean LFC log-likelihood at (beta, sigma2_zeta).
+
+    Parameters
+    ----------
+    beta : LFC slope parameter
+    sigma2_zeta : LFC variance parameter
+    lfc_data : dict with 'phi' and 'log_xb' arrays (from _build_lfc_data)
+    percentile : trimmed-mean threshold percentile
+    """
+    phi = lfc_data["phi"]
+    log_xb = lfc_data["log_xb"]
+    sigma2 = max(float(sigma2_zeta), 1e-12)
+    mean = np.log(2.0) - float(beta) * log_xb
+    residuals = (phi - mean) / np.sqrt(sigma2)
+    contribs = -0.5 * np.log(2.0 * np.pi * sigma2) - 0.5 * residuals ** 2
+    fin = contribs[np.isfinite(contribs)]
+    if len(fin) == 0:
+        return -1e30
+    threshold = np.percentile(fin, percentile)
+    above = fin[fin > threshold]
+    return float(np.mean(above)) if len(above) > 0 else -1e30
+
+
+def fit_lfc_mle_dataset(
+    lineages: List[Dict[str, torch.Tensor]],
+    percentile: float = 85.0,
+) -> Tuple[float, Optional[Tuple[float, float]]]:
+    """MLE for the LFC hypothesis using a two-stage 25x25 coarse-to-fine grid search.
+
+    phi^k = alpha^k * T^k ~ N(log(2) - beta * log(x_b^k), sigma2_zeta)
+
+    Parameters
+    ----------
+    lineages : list of lineage dicts (from lineage_tensors)
+    percentile : trimmed-mean percentile threshold (same as sizer/adder)
+
+    Returns
+    -------
+    (ll_lfc, (beta_hat, sigma2_zeta_hat))  or  (-1e30, None) on failure
+    """
+    # Search bounds
+    beta_lo, beta_hi = 0.0, 1.1
+    sigma2_lo_open, sigma2_hi = 0.0, 1.0  # sigma2 in (0, 1]
+
+    # Stage 1: 25 x 25 coarse grid
+    beta_coarse = np.linspace(beta_lo, beta_hi, 25)
+    # 25 values in (0, 1] by using linspace(0, 1, 26)[1:]
+    sigma2_coarse = np.linspace(sigma2_lo_open, sigma2_hi, 26)[1:]
+
+    def _eval(b, s2):
+        contribs = _lfc_per_cell_contribs(lineages, b, s2)
+        fin = contribs[np.isfinite(contribs)]
+        if len(fin) == 0:
+            return -1e30
+        threshold = np.percentile(fin, percentile)
+        above = fin[fin > threshold]
+        return float(np.mean(above)) if len(above) > 0 else -1e30
+
+    best_ll = -1e30
+    best_beta = beta_coarse[0]
+    best_sigma2 = sigma2_coarse[0]
+
+    for b in beta_coarse:
+        for s2 in sigma2_coarse:
+            ll = _eval(b, s2)
+            if ll > best_ll:
+                best_ll = ll
+                best_beta = b
+                best_sigma2 = s2
+
+    # Stage 2: 25 x 25 fine grid centered on Stage-1 peak (±1 coarse step, clipped)
+    coarse_beta_step = (beta_hi - beta_lo) / 24.0
+    coarse_sigma2_step = sigma2_hi / 25.0  # step of linspace(0, 1, 26)
+
+    b_lo2 = max(beta_lo, best_beta - coarse_beta_step)
+    b_hi2 = min(beta_hi, best_beta + coarse_beta_step)
+    s_lo2 = max(1e-12, best_sigma2 - coarse_sigma2_step)
+    s_hi2 = min(sigma2_hi, best_sigma2 + coarse_sigma2_step)
+
+    beta_fine = np.linspace(b_lo2, b_hi2, 25)
+    sigma2_fine = np.linspace(s_lo2, s_hi2, 25)
+
+    for b in beta_fine:
+        for s2 in sigma2_fine:
+            ll = _eval(b, s2)
+            if ll > best_ll:
+                best_ll = ll
+                best_beta = b
+                best_sigma2 = s2
+
+    if np.isfinite(best_ll) and best_ll > -1e20:
+        return best_ll, (float(best_beta), float(best_sigma2))
+    return -1e30, None
+
+
+# -----------------------------
 # Misc
 # -----------------------------
 def infer_truth_from_name(path: str) -> str:
@@ -3203,13 +3435,17 @@ def plot_loglik_contours_around_mle_per_dataset(
         # log-spaced is more natural for time-scales
         return np.exp(np.linspace(np.log(lo), np.log(hi), int(grid_n)))
 
-    # --------- Plot combined 2x3 figure (sizer top row, adder bottom row) ---------
+    def _lfc_loglik_eval_local(beta, sigma2_zeta, lfc_data_dict):
+        return _lfc_loglik_eval(beta, sigma2_zeta, lfc_data_dict, percentile=percentile)
+
+    # --------- Plot combined 3x3 figure (sizer row 0, adder row 1, LFC row 2) ---------
     def _plot_combined(ds_name: str,
                        stats_s: dict, theta_hat_s: tuple[float, float, float], ok_s: bool,
                        stats_a: dict, theta_hat_a: tuple[float, float, float], ok_a: bool,
+                       lfc_data: dict | None, theta_hat_lfc: tuple[float, float] | None, ok_lfc: bool,
                        out_path: str):
         _pct_int = int(round(percentile))
-        fig, axes = plt.subplots(2, 3, figsize=(17.2, 10.4), constrained_layout=True)
+        fig, axes = plt.subplots(3, 3, figsize=(17.2, 15.6), constrained_layout=True)
 
         for row_idx, (hyp, stats, theta_hat, ok) in enumerate([
             ("sizer", stats_s, theta_hat_s, ok_s),
@@ -3284,6 +3520,34 @@ def plot_loglik_contours_around_mle_per_dataset(
             axes[row_idx, 2].legend(frameon=False, loc="best")
             fig.colorbar(cs3, ax=axes[row_idx, 2]).set_label(cbar_label)
 
+        # Row 2: LFC contour (beta vs sigma2_zeta)
+        axes[2, 1].set_visible(False)
+        axes[2, 2].set_visible(False)
+        if ok_lfc and lfc_data is not None and theta_hat_lfc is not None:
+            beta0, sigma2_0 = theta_hat_lfc
+            ll0_lfc = _lfc_loglik_eval_local(beta0, sigma2_0, lfc_data)
+            cbar_label_lfc = (f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)"
+                              if plot_delta_ll else f"P{_pct_int} log-likelihood")
+            beta_grid = _lin_grid(max(beta0, 1e-3), frac_mu, floor=1e-6)
+            sigma2_grid = _lin_grid(sigma2_0, frac_sigma, floor=1e-6)
+            X_lfc, Y_lfc = np.meshgrid(beta_grid, sigma2_grid, indexing="xy")
+            Z_lfc = np.zeros_like(X_lfc, dtype=float)
+            for i in range(X_lfc.shape[0]):
+                for j in range(X_lfc.shape[1]):
+                    Z_lfc[i, j] = _lfc_loglik_eval_local(X_lfc[i, j], Y_lfc[i, j], lfc_data)
+            if plot_delta_ll:
+                Z_lfc = Z_lfc - ll0_lfc
+            cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc, levels=levels)
+            axes[2, 0].plot([beta0], [sigma2_0], "k*", ms=10, label="MLE")
+            axes[2, 0].set_xlabel("β (LFC slope)")
+            axes[2, 0].set_ylabel("σ²_ζ (LFC variance)")
+            axes[2, 0].set_title(f"LFC: (β, σ²_ζ) contour around MLE")
+            axes[2, 0].grid(alpha=0.25, linestyle="--")
+            axes[2, 0].legend(frameon=False, loc="best")
+            fig.colorbar(cs_lfc, ax=axes[2, 0]).set_label(cbar_label_lfc)
+        else:
+            axes[2, 0].set_visible(False)
+
         fig.suptitle(f"{ds_name} — P{_pct_int} log-likelihood contours around MLE", fontsize=13)
         fig.savefig(out_path, dpi=dpi)
         plt.close(fig)
@@ -3339,7 +3603,14 @@ def plot_loglik_contours_around_mle_per_dataset(
 
         ok_s = np.isfinite(mu_s) and np.isfinite(tau_s) and np.isfinite(sig_s) and tau_s > 0 and sig_s > 0 and mu_s > 0
         ok_a = np.isfinite(mu_a) and np.isfinite(tau_a) and np.isfinite(sig_a) and tau_a > 0 and sig_a > 0 and mu_a > 0
-        if not ok_s and not ok_a:
+
+        # LFC MLE parameters
+        beta_lfc = float(row["beta_hat_lfc"]) if "beta_hat_lfc" in row.index else np.nan
+        sigma2_lfc = float(row["sigma2_zeta_hat_lfc"]) if "sigma2_zeta_hat_lfc" in row.index else np.nan
+        ok_lfc = np.isfinite(beta_lfc) and np.isfinite(sigma2_lfc) and sigma2_lfc > 0
+        lfc_data = _build_lfc_data(lineages) if ok_lfc else None
+
+        if not ok_s and not ok_a and not ok_lfc:
             continue
 
         # Output folder per dataset (NOT pooled)
@@ -3348,11 +3619,12 @@ def plot_loglik_contours_around_mle_per_dataset(
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
         os.makedirs(out_dir, exist_ok=True)
 
-        # Plot combined 2x3 figure (sizer top row, adder bottom row)
+        # Plot combined 3x3 figure (sizer row 0, adder row 1, LFC row 2)
         _plot_combined(
             ds_name=ds_name,
             stats_s=stats_s, theta_hat_s=(mu_s, tau_s, sig_s), ok_s=ok_s,
             stats_a=stats_a, theta_hat_a=(mu_a, tau_a, sig_a), ok_a=ok_a,
+            lfc_data=lfc_data, theta_hat_lfc=((beta_lfc, sigma2_lfc) if ok_lfc else None), ok_lfc=ok_lfc,
             out_path=os.path.join(out_dir, "loglik_contours.png"),
         )
 
@@ -3563,15 +3835,23 @@ def plot_loglik_contours_full_bounds_per_dataset(
         # log-spaced is more natural for time-scales
         return np.exp(np.linspace(np.log(lo), np.log(hi), int(grid_n)))
 
-    # --------- Plot combined 2x3 figure (sizer top row, adder bottom row) ---------
+    def _build_lfc_data_fb(lineages_list):
+        """Precompute phi = alpha*T and log(xb) arrays for LFC contour evaluation."""
+        return _build_lfc_data(lineages_list)
+
+    def _lfc_loglik_eval_fb(beta, sigma2_zeta, lfc_data_dict):
+        return _lfc_loglik_eval(beta, sigma2_zeta, lfc_data_dict, percentile=percentile)
+
+    # --------- Plot combined 3x3 figure (sizer row 0, adder row 1, LFC row 2) ---------
     def _plot_combined(ds_name: str,
                        stats_s: dict, theta_hat_s: tuple[float, float, float], ok_s: bool,
                        bounds_s: dict,
                        stats_a: dict, theta_hat_a: tuple[float, float, float], ok_a: bool,
                        bounds_a: dict,
+                       lfc_data: dict | None, theta_hat_lfc: tuple[float, float] | None, ok_lfc: bool,
                        out_path: str):
         _pct_int = int(round(percentile))
-        fig, axes = plt.subplots(2, 3, figsize=(17.2, 10.4), constrained_layout=True)
+        fig, axes = plt.subplots(3, 3, figsize=(17.2, 15.6), constrained_layout=True)
 
         for row_idx, (hyp, stats, theta_hat, ok, bds) in enumerate([
             ("sizer", stats_s, theta_hat_s, ok_s, bounds_s),
@@ -3646,6 +3926,34 @@ def plot_loglik_contours_full_bounds_per_dataset(
             axes[row_idx, 2].legend(frameon=False, loc="best")
             fig.colorbar(cs3, ax=axes[row_idx, 2]).set_label(cbar_label)
 
+        # Row 2: LFC contour over full LFC search bounds (beta in [0, 1.1], sigma2 in (0, 1])
+        axes[2, 1].set_visible(False)
+        axes[2, 2].set_visible(False)
+        if ok_lfc and lfc_data is not None and theta_hat_lfc is not None:
+            beta0, sigma2_0 = theta_hat_lfc
+            ll0_lfc = _lfc_loglik_eval_fb(beta0, sigma2_0, lfc_data)
+            cbar_label_lfc = (f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)"
+                              if plot_delta_ll else f"P{_pct_int} log-likelihood")
+            beta_grid_lfc = _full_lin_grid(0.0, 1.1)
+            sigma2_grid_lfc = np.linspace(0.0, 1.0, grid_n + 1)[1:]  # (0, 1]
+            X_lfc, Y_lfc = np.meshgrid(beta_grid_lfc, sigma2_grid_lfc, indexing="xy")
+            Z_lfc = np.zeros_like(X_lfc, dtype=float)
+            for i in range(X_lfc.shape[0]):
+                for j in range(X_lfc.shape[1]):
+                    Z_lfc[i, j] = _lfc_loglik_eval_fb(X_lfc[i, j], Y_lfc[i, j], lfc_data)
+            if plot_delta_ll:
+                Z_lfc = Z_lfc - ll0_lfc
+            cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc, levels=levels)
+            axes[2, 0].plot([beta0], [sigma2_0], "k*", ms=10, label="MLE")
+            axes[2, 0].set_xlabel("β (LFC slope)")
+            axes[2, 0].set_ylabel("σ²_ζ (LFC variance)")
+            axes[2, 0].set_title("LFC: (β, σ²_ζ) contour over full search bounds")
+            axes[2, 0].grid(alpha=0.25, linestyle="--")
+            axes[2, 0].legend(frameon=False, loc="best")
+            fig.colorbar(cs_lfc, ax=axes[2, 0]).set_label(cbar_label_lfc)
+        else:
+            axes[2, 0].set_visible(False)
+
         fig.suptitle(f"{ds_name} — P{_pct_int} log-likelihood contours over full search-bounds", fontsize=13)
         fig.savefig(out_path, dpi=dpi)
         plt.close(fig)
@@ -3701,7 +4009,14 @@ def plot_loglik_contours_full_bounds_per_dataset(
 
         ok_s = np.isfinite(mu_s) and np.isfinite(tau_s) and np.isfinite(sig_s) and tau_s > 0 and sig_s > 0 and mu_s > 0
         ok_a = np.isfinite(mu_a) and np.isfinite(tau_a) and np.isfinite(sig_a) and tau_a > 0 and sig_a > 0 and mu_a > 0
-        if not ok_s and not ok_a:
+
+        # LFC MLE parameters
+        beta_lfc = float(row["beta_hat_lfc"]) if "beta_hat_lfc" in row.index else np.nan
+        sigma2_lfc = float(row["sigma2_zeta_hat_lfc"]) if "sigma2_zeta_hat_lfc" in row.index else np.nan
+        ok_lfc = np.isfinite(beta_lfc) and np.isfinite(sigma2_lfc) and sigma2_lfc > 0
+        lfc_data = _build_lfc_data_fb(lineages) if ok_lfc else None
+
+        if not ok_s and not ok_a and not ok_lfc:
             continue
 
         # Output folder per dataset (NOT pooled)
@@ -3710,11 +4025,12 @@ def plot_loglik_contours_full_bounds_per_dataset(
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
         os.makedirs(out_dir, exist_ok=True)
 
-        # Plot combined 2x3 figure (sizer top row, adder bottom row)
+        # Plot combined 3x3 figure (sizer row 0, adder row 1, LFC row 2)
         _plot_combined(
             ds_name=ds_name,
             stats_s=stats_s, theta_hat_s=(mu_s, tau_s, sig_s), ok_s=ok_s, bounds_s=bounds_sizer,
             stats_a=stats_a, theta_hat_a=(mu_a, tau_a, sig_a), ok_a=ok_a, bounds_a=bounds_adder,
+            lfc_data=lfc_data, theta_hat_lfc=((beta_lfc, sigma2_lfc) if ok_lfc else None), ok_lfc=ok_lfc,
             out_path=os.path.join(out_dir, "loglik_contours_full_bounds.png"),
         )
 
@@ -3881,7 +4197,7 @@ def main():
     
             # Results: one row per dataset
             rows = []
-            conf = {"tp_sizer": 0, "tp_adder": 0, "fp_sizer": 0, "fp_adder": 0, "n_scored": 0}
+            conf = {"tp_sizer": 0, "tp_adder": 0, "tp_lfc": 0, "fp_sizer": 0, "fp_adder": 0, "fp_lfc": 0, "n_scored": 0}
     
             # dataset display names (already computed above)
     
@@ -3936,6 +4252,7 @@ def main():
                         "log_r": np.nan,
                         "ll_sizer": np.nan,
                         "ll_adder": np.nan,
+                        "ll_lfc": np.nan,
                         "ll_sizer_median": np.nan,
                         "ll_adder_median": np.nan,
                         "score_sizer": np.nan,
@@ -3946,6 +4263,10 @@ def main():
                         "mu_hat_adder": np.nan,
                         "tau_hat_adder": np.nan,
                         "sigma_hat_adder": np.nan,
+                        "beta_hat_lfc": np.nan,
+                        "sigma2_zeta_hat_lfc": np.nan,
+                        "log_r_sizer_lfc": np.nan,
+                        "log_r_adder_lfc": np.nan,
                         "U0": U0, "T0": T0,
                         "n_lineages_total": int(L),
                         "n_lineages_used": 0,
@@ -3967,9 +4288,12 @@ def main():
                     restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
                     rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
                 )
+
+                ll_lfc, th_lfc = fit_lfc_mle_dataset(lineages, percentile=args.ll_percentile)
     
                 ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                 ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
+                ok_lfc = (th_lfc is not None) and np.isfinite(ll_lfc) and (ll_lfc > -1e20)
 
                 # Compute per-cell LL medians from the same contributions used for the sum
                 if ok_s:
@@ -4006,32 +4330,31 @@ def main():
                     ll_adder_median = np.nan
                     score_adder = np.nan
 
-                if (not ok_s) and (not ok_a):
+                # 3-way prediction: argmax(ll_sizer, ll_adder, ll_lfc) among valid hypotheses
+                valid_lls = {}
+                if ok_s:
+                    valid_lls["sizer"] = ll_s
+                if ok_a:
+                    valid_lls["adder"] = ll_a
+                if ok_lfc:
+                    valid_lls["lfc"] = ll_lfc
+
+                if len(valid_lls) == 0:
                     pred = "undetermined"
-                    log_r = np.nan
-                elif ok_s and (not ok_a):
-                    pred = "sizer"
-                    log_r = np.inf
-                elif ok_a and (not ok_s):
-                    pred = "adder"
-                    log_r = -np.inf
                 else:
-                    log_r = ll_s - ll_a
-                    pred = "sizer" if log_r > 0 else "adder"
+                    pred = max(valid_lls, key=valid_lls.get)
+
+                log_r = (ll_s - ll_a) if (ok_s and ok_a) else (np.inf if ok_s else (-np.inf if ok_a else np.nan))
+                log_r_sizer_lfc = (ll_s - ll_lfc) if (ok_s and ok_lfc) else (np.inf if ok_s else (-np.inf if ok_lfc else np.nan))
+                log_r_adder_lfc = (ll_a - ll_lfc) if (ok_a and ok_lfc) else (np.inf if ok_a else (-np.inf if ok_lfc else np.nan))
 
                 # Update confusion stats (dataset-level)
-                if truth in ("sizer", "adder") and pred in ("sizer", "adder"):
+                if truth in ("sizer", "adder", "lfc") and pred in ("sizer", "adder", "lfc"):
                     conf["n_scored"] += 1
                     if pred == truth:
-                        if truth == "sizer":
-                            conf["tp_sizer"] += 1
-                        else:
-                            conf["tp_adder"] += 1
+                        conf["tp_" + truth] += 1
                     else:
-                        if pred == "sizer":
-                            conf["fp_sizer"] += 1
-                        else:
-                            conf["fp_adder"] += 1
+                        conf["fp_" + pred] += 1
 
                 # Try to summarize GT if synthetic provides it
                 gt_mu, gt_tau, gt_sig, gt_mu_dim, gt_tau_dim, gt_sig_dim = _try_dataset_gt(gt_theta_u_list, U0, T0)
@@ -4043,6 +4366,7 @@ def main():
                     "log_r": log_r,
                     "ll_sizer": ll_s,
                     "ll_adder": ll_a,
+                    "ll_lfc": ll_lfc,
                     "ll_sizer_median": ll_sizer_median,
                     "ll_adder_median": ll_adder_median,
                     "score_sizer": score_sizer,
@@ -4053,6 +4377,10 @@ def main():
                     "mu_hat_adder": (np.nan if th_a is None else th_a[0]),
                     "tau_hat_adder": (np.nan if th_a is None else th_a[1]),
                     "sigma_hat_adder": (np.nan if th_a is None else th_a[2]),
+                    "beta_hat_lfc": (np.nan if th_lfc is None else th_lfc[0]),
+                    "sigma2_zeta_hat_lfc": (np.nan if th_lfc is None else th_lfc[1]),
+                    "log_r_sizer_lfc": log_r_sizer_lfc,
+                    "log_r_adder_lfc": log_r_adder_lfc,
                     "U0": U0,
                     "T0": T0,
                     "n_lineages_total": int(L),
@@ -4068,7 +4396,7 @@ def main():
                     "gt_sigma_u_dim": gt_sig_dim,
                 })
     
-                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}")
+                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}")
     
             # Write CSV
             out_df = pd.DataFrame(rows)
@@ -4076,16 +4404,18 @@ def main():
             out_df.to_csv(args.out, index=False)
     
             # Write summary JSON
-            denom = conf["tp_sizer"] + conf["tp_adder"] + conf["fp_sizer"] + conf["fp_adder"]
-            acc = (conf["tp_sizer"] + conf["tp_adder"]) / denom if denom > 0 else None
+            denom = conf["tp_sizer"] + conf["tp_adder"] + conf["tp_lfc"] + conf["fp_sizer"] + conf["fp_adder"] + conf["fp_lfc"]
+            acc = (conf["tp_sizer"] + conf["tp_adder"] + conf["tp_lfc"]) / denom if denom > 0 else None
             summary = {
                 "n_datasets": int(len(rows)),
                 "n_scored": int(conf["n_scored"]),
                 "accuracy_scored": acc,
                 "tp_sizer": int(conf["tp_sizer"]),
                 "tp_adder": int(conf["tp_adder"]),
+                "tp_lfc": int(conf["tp_lfc"]),
                 "fp_sizer": int(conf["fp_sizer"]),
                 "fp_adder": int(conf["fp_adder"]),
+                "fp_lfc": int(conf["fp_lfc"]),
                 "notes": "Dataset-level scoring excludes 'undetermined' and 'unknown' truth labels.",
             }
     
@@ -4314,9 +4644,11 @@ def main():
                         rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
                         percentile=args.ll_percentile,
                     )
+                    ll_lfc, th_lfc = fit_lfc_mle_dataset([lin], percentile=args.ll_percentile)
 
                     ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                     ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
+                    ok_lfc = (th_lfc is not None) and np.isfinite(ll_lfc) and (ll_lfc > -1e20)
 
                     # Compute per-cell LL medians from the same contributions used for the sum
                     if ok_s:
@@ -4351,26 +4683,33 @@ def main():
                         ll_adder_median = np.nan
                         score_adder = np.nan
 
-                    if (not ok_s) and (not ok_a):
+                    # 3-way prediction: argmax(ll_sizer, ll_adder, ll_lfc) among valid hypotheses
+                    _valid_lls = {}
+                    if ok_s:
+                        _valid_lls["sizer"] = ll_s
+                    if ok_a:
+                        _valid_lls["adder"] = ll_a
+                    if ok_lfc:
+                        _valid_lls["lfc"] = ll_lfc
+
+                    if len(_valid_lls) == 0:
                         pred = "undetermined"
-                        log_r = np.nan
-                    elif ok_s and (not ok_a):
-                        pred = "sizer"
-                        log_r = np.inf
-                    elif ok_a and (not ok_s):
-                        pred = "adder"
-                        log_r = -np.inf
                     else:
-                        log_r = ll_s - ll_a
-                        pred = "sizer" if log_r > 0 else "adder"
+                        pred = max(_valid_lls, key=_valid_lls.get)
+
+                    log_r = (ll_s - ll_a) if (ok_s and ok_a) else (np.inf if ok_s else (-np.inf if ok_a else np.nan))
+                    log_r_sizer_lfc = (ll_s - ll_lfc) if (ok_s and ok_lfc) else (np.inf if ok_s else (-np.inf if ok_lfc else np.nan))
+                    log_r_adder_lfc = (ll_a - ll_lfc) if (ok_a and ok_lfc) else (np.inf if ok_a else (-np.inf if ok_lfc else np.nan))
 
                     mu_s, tau_s, sig_s = th_s if th_s is not None else (float("nan"), float("nan"), float("nan"))
                     mu_a, tau_a, sig_a = th_a if th_a is not None else (float("nan"), float("nan"), float("nan"))
+                    beta_lfc, sigma2_lfc = th_lfc if th_lfc is not None else (float("nan"), float("nan"))
                     print(
                         f"  [Dataset: {ds_display} | Lineage {lid + 1} / {n_use}]\n"
                         f"    Normalization : U0={U0:.4f}, T0={T0:.4f}\n"
                         f"    Sizer MLE     : mu={mu_s:.3f}, tau={tau_s:.3f}, sigma={sig_s:.3f}  |  ll_sizer={ll_s:.2f}\n"
                         f"    Adder MLE     : mu={mu_a:.3f}, tau={tau_a:.3f}, sigma={sig_a:.3f}  |  ll_adder={ll_a:.2f}\n"
+                        f"    LFC MLE       : beta={beta_lfc:.3f}, sigma2_zeta={sigma2_lfc:.3f}  |  ll_lfc={ll_lfc:.2f}\n"
                         f"    Decision      : pred={pred}, log_r={str(log_r)}"
                     )
 
@@ -4399,6 +4738,7 @@ def main():
                         "log_r": log_r,
                         "ll_sizer": ll_s,
                         "ll_adder": ll_a,
+                        "ll_lfc": ll_lfc,
                         "ll_sizer_median": ll_sizer_median,
                         "ll_adder_median": ll_adder_median,
                         "score_sizer": score_sizer,
@@ -4409,6 +4749,10 @@ def main():
                         "mu_hat_adder": (np.nan if th_a is None else th_a[0]),
                         "tau_hat_adder": (np.nan if th_a is None else th_a[1]),
                         "sigma_hat_adder": (np.nan if th_a is None else th_a[2]),
+                        "beta_hat_lfc": (np.nan if th_lfc is None else th_lfc[0]),
+                        "sigma2_zeta_hat_lfc": (np.nan if th_lfc is None else th_lfc[1]),
+                        "log_r_sizer_lfc": log_r_sizer_lfc,
+                        "log_r_adder_lfc": log_r_adder_lfc,
                         "U0": U0,
                         "T0": T0,
                         "n_cycles": int(lin["T"].shape[0]),
@@ -4791,16 +5135,16 @@ def main():
                     ds_df.to_csv(ds_csv, index=False)
 
                     # Confusion stats for this dataset
-                    _conf = {"tp_sizer": 0, "tp_adder": 0, "fp_sizer": 0, "fp_adder": 0}
+                    _conf = {"tp_sizer": 0, "tp_adder": 0, "tp_lfc": 0, "fp_sizer": 0, "fp_adder": 0, "fp_lfc": 0}
                     for _r in ds_rows:
                         _t, _p = _r["truth"], _r["pred"]
-                        if _t in ("sizer", "adder") and _p in ("sizer", "adder"):
+                        if _t in ("sizer", "adder", "lfc") and _p in ("sizer", "adder", "lfc"):
                             if _p == _t:
                                 _conf["tp_" + _t] += 1
                             else:
                                 _conf["fp_" + _p] += 1
                     _denom = sum(_conf.values())
-                    _acc = (_conf["tp_sizer"] + _conf["tp_adder"]) / _denom if _denom > 0 else None
+                    _acc = (_conf["tp_sizer"] + _conf["tp_adder"] + _conf["tp_lfc"]) / _denom if _denom > 0 else None
                     ds_summary = {
                         "n_lineages": len(ds_rows),
                         "n_scored": int(_denom),
@@ -4830,16 +5174,16 @@ def main():
                 os.makedirs(pl_global_pooled_dir, exist_ok=True)
 
                 # Global confusion
-                _gconf = {"tp_sizer": 0, "tp_adder": 0, "fp_sizer": 0, "fp_adder": 0}
+                _gconf = {"tp_sizer": 0, "tp_adder": 0, "tp_lfc": 0, "fp_sizer": 0, "fp_adder": 0, "fp_lfc": 0}
                 for _r in all_rows:
                     _t, _p = _r["truth"], _r["pred"]
-                    if _t in ("sizer", "adder") and _p in ("sizer", "adder"):
+                    if _t in ("sizer", "adder", "lfc") and _p in ("sizer", "adder", "lfc"):
                         if _p == _t:
                             _gconf["tp_" + _t] += 1
                         else:
                             _gconf["fp_" + _p] += 1
                 _gdenom = sum(_gconf.values())
-                _gacc = (_gconf["tp_sizer"] + _gconf["tp_adder"]) / _gdenom if _gdenom > 0 else None
+                _gacc = (_gconf["tp_sizer"] + _gconf["tp_adder"] + _gconf["tp_lfc"]) / _gdenom if _gdenom > 0 else None
                 global_summary = {
                     "n_lineages_total": len(all_rows),
                     "n_scored": int(_gdenom),
