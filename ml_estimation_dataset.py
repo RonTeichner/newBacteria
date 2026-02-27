@@ -219,15 +219,16 @@ def plot_ml_summary_from_csv(
                     plt.show()
                 plt.close(fig)
 
-        # Percentile LL distributions (sizer vs adder) [lineage level]
+        # Percentile LL distributions (sizer vs adder vs lfc) [lineage level]
         if "ll_sizer" in sub.columns and "ll_adder" in sub.columns:
             _ll_s = _finite(sub["ll_sizer"])
             _ll_a = _finite(sub["ll_adder"])
-            if _ll_s.size > 0 or _ll_a.size > 0:
+            _ll_l = _finite(sub["ll_lfc"]) if "ll_lfc" in sub.columns else np.array([], dtype=float)
+            if _ll_s.size > 0 or _ll_a.size > 0 or _ll_l.size > 0:
                 fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
 
-                # Compute common xlim from both
-                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a] if x.size > 0])
+                # Compute common xlim from all
+                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a, _ll_l] if x.size > 0])
                 _xlim = (float(np.min(_all_ll)), float(np.max(_all_ll)))
                 _pad = 0.03 * (_xlim[1] - _xlim[0]) if _xlim[1] > _xlim[0] else 0.5
                 _xlim = (_xlim[0] - _pad, _xlim[1] + _pad)
@@ -237,7 +238,9 @@ def plot_ml_summary_from_csv(
                     ax_pdf.hist(_ll_s, bins=30, alpha=0.7, color="tab:blue", label="sizer", density=True)
                 if _ll_a.size > 0:
                     ax_pdf.hist(_ll_a, bins=30, alpha=0.7, color="tab:orange", label="adder", density=True)
-                ax_pdf.set_title(f"Percentile LL PDF — sizer vs adder [lineage level]{title_suffix}")
+                if _ll_l.size > 0:
+                    ax_pdf.hist(_ll_l, bins=30, alpha=0.7, color="tab:green", label="lfc", density=True)
+                ax_pdf.set_title(f"Percentile LL PDF — sizer vs adder vs lfc [lineage level]{title_suffix}")
                 ax_pdf.set_xlabel("percentile log-likelihood")
                 ax_pdf.set_ylabel("density")
                 ax_pdf.set_xlim(*_xlim)
@@ -251,6 +254,9 @@ def plot_ml_summary_from_csv(
                 if _ll_a.size > 0:
                     xs_a, ys_a = _ecdf(_ll_a)
                     ax_cdf.plot(xs_a, ys_a, lw=2.0, alpha=0.9, color="tab:orange", label="adder")
+                if _ll_l.size > 0:
+                    xs_l, ys_l = _ecdf(_ll_l)
+                    ax_cdf.plot(xs_l, ys_l, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
                 ax_cdf.set_title(f"Percentile LL CDF (ECDF) [lineage level]{title_suffix}")
                 ax_cdf.set_xlabel("percentile log-likelihood")
                 ax_cdf.set_ylabel("CDF")
@@ -978,10 +984,56 @@ def plot_per_cell_ll_overlay_dataset_level(
     sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
 
     rng = np.random.default_rng(0)
-    pooled_s, pooled_a = [], []
+    pooled_s, pooled_a, pooled_lfc = [], [], []
 
     def _safe_name(s: str) -> str:
         return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+
+    def _compute_lfc_contribs(ds_path, row, device, alpha_cap, normalize_per_lineage):
+        """Compute per-cell LFC log-likelihood contributions for a dataset."""
+        beta_lfc = float(row["beta_hat_lfc"]) if "beta_hat_lfc" in row.index else np.nan
+        sigma2_lfc = float(row["sigma2_zeta_hat_lfc"]) if "sigma2_zeta_hat_lfc" in row.index else np.nan
+        if not (np.isfinite(beta_lfc) and np.isfinite(sigma2_lfc) and sigma2_lfc > 0):
+            return None
+        try:
+            obs_lfc, _gt_lfc, _ids_lfc = load_observations_and_gt(ds_path)
+            _lfc_phi = []
+            _lfc_xb = []
+            if normalize_per_lineage:
+                for i in range(obs_lfc.shape[0]):
+                    try:
+                        obs_n_lin, _U0l, _T0l = normalize_dataset(obs_lfc[i : i + 1])
+                    except ValueError:
+                        continue
+                    lin = lineage_tensors(obs_n_lin[0], device=torch.device(device), alpha_cap=float(alpha_cap))
+                    if lin:
+                        _lfc_phi.append((lin["alpha"] * lin["T"]).cpu().numpy())
+                        _lfc_xb.append(lin["xb"].cpu().numpy())
+            else:
+                obs_n_lfc, _U0l, _T0l = normalize_dataset(obs_lfc)
+                for i in range(obs_n_lfc.shape[0]):
+                    lin = lineage_tensors(obs_n_lfc[i], device=torch.device(device), alpha_cap=float(alpha_cap))
+                    if lin:
+                        _lfc_phi.append((lin["alpha"] * lin["T"]).cpu().numpy())
+                        _lfc_xb.append(lin["xb"].cpu().numpy())
+            if not _lfc_phi:
+                return None
+            _phi_all = np.concatenate(_lfc_phi)
+            _xb_all = np.concatenate(_lfc_xb)
+            _valid = np.isfinite(_phi_all) & np.isfinite(_xb_all) & (_xb_all > 0)
+            _phi_all = _phi_all[_valid]
+            _xb_all = _xb_all[_valid]
+            if len(_phi_all) == 0:
+                return None
+            _sigma2 = max(sigma2_lfc, 1e-12)
+            _log_xb = np.log(np.maximum(_xb_all, 1e-12))
+            _mean = np.log(2.0) - beta_lfc * _log_xb
+            _res = (_phi_all - _mean) / np.sqrt(_sigma2)
+            contribs = -0.5 * np.log(2.0 * np.pi * _sigma2) - 0.5 * _res ** 2
+            contribs = contribs[np.isfinite(contribs)]
+            return contribs if len(contribs) > 0 else None
+        except Exception:
+            return None
 
     for ds_name in names:
         ds_path = path_by_name.get(ds_name, None)
@@ -1016,12 +1068,19 @@ def plot_per_cell_ll_overlay_dataset_level(
             normalize_per_lineage=normalize_per_lineage,
         )
 
+        per_lfc = _compute_lfc_contribs(ds_path, row, device, alpha_cap, normalize_per_lineage)
+
         if per_s.size:
             pooled_s.append(per_s)
         if per_a.size:
             pooled_a.append(per_a)
+        if per_lfc is not None and per_lfc.size:
+            pooled_lfc.append(per_lfc)
 
-        xlim = _xlim_from_data_union([per_s, per_a], q=q_xlim)
+        xlim = _xlim_from_data_union(
+            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) if x.size > 0],
+            q=q_xlim,
+        )
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
         os.makedirs(out_dir, exist_ok=True)
@@ -1032,6 +1091,8 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_pdf.hist(per_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={per_s.size})")
         if per_a.size:
             ax_pdf.hist(per_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={per_a.size})")
+        if per_lfc is not None and per_lfc.size:
+            ax_pdf.hist(per_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={per_lfc.size})")
         ax_pdf.set_title("Per-cell log-likelihood PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1045,6 +1106,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         if per_a.size:
             xs, ys = _ecdf(per_a)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="adder")
+        if per_lfc is not None and per_lfc.size:
+            xs, ys = _ecdf(per_lfc)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
         ax_cdf.set_title("Per-cell log-likelihood CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1068,7 +1132,8 @@ def plot_per_cell_ll_overlay_dataset_level(
 
     pooled_s = np.concatenate(pooled_s) if pooled_s else np.array([], dtype=float)
     pooled_a = np.concatenate(pooled_a) if pooled_a else np.array([], dtype=float)
-    union = np.concatenate([pooled_s, pooled_a]) if (pooled_s.size or pooled_a.size) else np.array([], dtype=float)
+    pooled_lfc = np.concatenate(pooled_lfc) if pooled_lfc else np.array([], dtype=float)
+    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size) else np.array([], dtype=float)
 
     if union.size:
         xlim = _xlim_from_pooled(union, q=q_xlim)
@@ -1076,6 +1141,8 @@ def plot_per_cell_ll_overlay_dataset_level(
 
         ax_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={pooled_s.size})")
         ax_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={pooled_a.size})")
+        if pooled_lfc.size:
+            ax_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})")
         ax_pdf.set_title("POOLED per-cell LL PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1087,6 +1154,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer")
         xs, ys = _ecdf(pooled_a)
         ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="adder")
+        if pooled_lfc.size:
+            xs, ys = _ecdf(pooled_lfc)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
         ax_cdf.set_title("POOLED per-cell LL CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1192,56 +1262,12 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if ratios.size:
             pooled_ratios.append(ratios)
 
-        # LFC per-cell LL contributions (if LFC MLE is available)
-        beta_lfc = float(row["beta_hat_lfc"]) if "beta_hat_lfc" in row.index else np.nan
-        sigma2_lfc = float(row["sigma2_zeta_hat_lfc"]) if "sigma2_zeta_hat_lfc" in row.index else np.nan
-        ok_lfc_row = np.isfinite(beta_lfc) and np.isfinite(sigma2_lfc) and sigma2_lfc > 0
-        lfc_contribs = None
-        if ok_lfc_row:
-            try:
-                obs_lfc, _gt_lfc, _ids_lfc = load_observations_and_gt(ds_path)
-                _lfc_phi = []
-                _lfc_xb = []
-                if normalize_per_lineage:
-                    for i in range(obs_lfc.shape[0]):
-                        try:
-                            obs_n_lin, _U0l, _T0l = normalize_dataset(obs_lfc[i : i + 1])
-                        except ValueError:
-                            continue
-                        lin = lineage_tensors(obs_n_lin[0], device=torch.device(device), alpha_cap=float(alpha_cap))
-                        if lin:
-                            _lfc_phi.append((lin["alpha"] * lin["T"]).cpu().numpy())
-                            _lfc_xb.append(lin["xb"].cpu().numpy())
-                else:
-                    obs_n_lfc, _U0l, _T0l = normalize_dataset(obs_lfc)
-                    for i in range(obs_n_lfc.shape[0]):
-                        lin = lineage_tensors(obs_n_lfc[i], device=torch.device(device), alpha_cap=float(alpha_cap))
-                        if lin:
-                            _lfc_phi.append((lin["alpha"] * lin["T"]).cpu().numpy())
-                            _lfc_xb.append(lin["xb"].cpu().numpy())
-                if _lfc_phi:
-                    _phi_all = np.concatenate(_lfc_phi)
-                    _xb_all = np.concatenate(_lfc_xb)
-                    _valid = np.isfinite(_phi_all) & np.isfinite(_xb_all) & (_xb_all > 0)
-                    _phi_all = _phi_all[_valid]
-                    _xb_all = _xb_all[_valid]
-                    if len(_phi_all) > 0:
-                        _sigma2 = max(sigma2_lfc, 1e-12)
-                        _log_xb = np.log(np.maximum(_xb_all, 1e-12))
-                        _mean = np.log(2.0) - beta_lfc * _log_xb
-                        _res = (_phi_all - _mean) / np.sqrt(_sigma2)
-                        lfc_contribs = -0.5 * np.log(2.0 * np.pi * _sigma2) - 0.5 * _res ** 2
-                        lfc_contribs = lfc_contribs[np.isfinite(lfc_contribs)]
-            except Exception:
-                lfc_contribs = None
-
         xlim = _xlim_from_pooled(ratios, q=q_xlim) if ratios.size else None
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
         os.makedirs(out_dir, exist_ok=True)
 
-        n_rows = 2 if (lfc_contribs is not None and lfc_contribs.size > 0) else 1
-        fig, axes = plt.subplots(n_rows, 2, figsize=(13.2, 4.6 * n_rows), squeeze=False)
+        fig, axes = plt.subplots(1, 2, figsize=(13.2, 4.6), squeeze=False)
 
         ax_pdf, ax_cdf = axes[0, 0], axes[0, 1]
         ax_pdf.hist(ratios, bins=bins, density=True, alpha=0.85)
@@ -1263,26 +1289,6 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if xlim is not None:
             ax_pdf.set_xlim(*xlim)
             ax_cdf.set_xlim(*xlim)
-
-        if n_rows == 2 and lfc_contribs is not None:
-            xlim_lfc = _xlim_from_pooled(lfc_contribs, q=q_xlim)
-            ax_lpdf, ax_lcdf = axes[1, 0], axes[1, 1]
-            ax_lpdf.hist(lfc_contribs, bins=bins, density=True, alpha=0.85, color="C2")
-            ax_lpdf.set_title("LFC per-cell LL PDF: log N(φ | log2−β·log(xb), σ²_ζ)")
-            ax_lpdf.set_xlabel("per-cell LFC log-likelihood")
-            ax_lpdf.set_ylabel("density")
-            ax_lpdf.grid(alpha=0.25, linestyle="--")
-
-            xs_l, ys_l = _ecdf(lfc_contribs)
-            ax_lcdf.plot(xs_l, ys_l, lw=2.0, alpha=0.9, color="C2")
-            ax_lcdf.set_title("LFC per-cell LL CDF: log N(φ | log2−β·log(xb), σ²_ζ)")
-            ax_lcdf.set_xlabel("per-cell LFC log-likelihood")
-            ax_lcdf.set_ylabel("CDF")
-            ax_lcdf.set_ylim(-0.02, 1.02)
-            ax_lcdf.grid(alpha=0.25, linestyle="--")
-            if xlim_lfc is not None:
-                ax_lpdf.set_xlim(*xlim_lfc)
-                ax_lcdf.set_xlim(*xlim_lfc)
 
         fig.suptitle(f"{ds_name} — per-cycle LL ratio (include_initial={include_initial})", fontsize=13)
         fig.tight_layout(rect=[0, 0.02, 1, 0.92])
@@ -1641,9 +1647,55 @@ def plot_theta_u_scatter_pairs_dataset_level(
             plt.show()
         plt.close(fig)
 
-    # Make both plots (each with dataset-name legend)
+    def _plot_lfc():
+        beta_c = "beta_hat_lfc"
+        sig2_c = "sigma2_zeta_hat_lfc"
+        out = os.path.join(pooled_dir, "theta_u_scatter_pairs_lfc.png")
+
+        s = df.copy()
+        for c in [beta_c, sig2_c]:
+            if c not in s.columns:
+                return
+            s[c] = pd.to_numeric(s[c], errors="coerce")
+        s = s[np.isfinite(s[beta_c]) & np.isfinite(s[sig2_c]) & (s[sig2_c] > 0)]
+        if len(s) == 0:
+            return
+
+        beta = s[beta_c].to_numpy(dtype=float)
+        sig2 = s[sig2_c].to_numpy(dtype=float)
+
+        colors = [ds_to_color[name] for name in s["dataset"].astype(str).to_list()]
+
+        fig, ax = plt.subplots(1, 1, figsize=(6.5, 5.1))
+        ax.scatter(beta, sig2, s=48, alpha=0.75, linewidths=0, c=colors)
+        ax.set_xlabel("beta_hat_lfc")
+        ax.set_ylabel("sigma2_zeta_hat_lfc")
+        ax.set_title("lfc: (beta, sigma2_zeta)")
+        ax.grid(alpha=0.25, linestyle="--")
+
+        fig.legend(
+            handles=handles,
+            title="dataset",
+            frameon=False,
+            fontsize=9,
+            title_fontsize=10,
+            ncol=legend_ncol,
+            bbox_to_anchor=(1.01, 1.0),
+            loc="upper left",
+        )
+
+        fig.suptitle("Dataset-level θu scatter pairs — lfc", fontsize=13)
+        fig.tight_layout(rect=[0, 0.02, 0.84, 0.92])
+        fig.savefig(out, dpi=dpi, bbox_inches="tight")
+
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    # Make all plots (each with dataset-name legend)
     _plot_one("sizer")
     _plot_one("adder")
+    _plot_lfc()
 
     return save_dir
 
