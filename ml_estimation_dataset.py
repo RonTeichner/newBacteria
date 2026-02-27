@@ -1026,8 +1026,8 @@ def plot_per_cell_ll_overlay_dataset_level(
             if len(_phi_all) == 0:
                 return None
             _sigma2 = max(sigma2_lfc, 1e-12)
-            _log_xb = np.log(np.maximum(_xb_all, 1e-12))
-            _mean = np.log(2.0) - beta_lfc * _log_xb
+            _log_2xb = np.log(np.maximum(2.0 * _xb_all, 1e-12))
+            _mean = np.log(2.0) - beta_lfc * _log_2xb
             _res = (_phi_all - _mean) / np.sqrt(_sigma2)
             contribs = -0.5 * np.log(2.0 * np.pi * _sigma2) - 0.5 * _res ** 2
             contribs = contribs[np.isfinite(contribs)]
@@ -2676,7 +2676,7 @@ def _lfc_per_cell_contribs(
 ) -> np.ndarray:
     """Per-cell Gaussian log-pdf contributions for the LFC hypothesis.
 
-    phi^k = alpha^k * T^k ~ N(log(2) - beta * log(x_b^k), sigma2_zeta)
+    phi^k = alpha^k * T^k ~ N(log(2) - beta * log(2 * x_b^k), sigma2_zeta)
 
     Returns a 1-D numpy array of per-cell log-pdf values.
     """
@@ -2703,8 +2703,8 @@ def _lfc_per_cell_contribs(
         return np.array([], dtype=float)
 
     sigma2 = max(float(sigma2_zeta), 1e-12)
-    log_xb = np.log(np.maximum(xb_all, 1e-12))
-    mean = np.log(2.0) - float(beta) * log_xb
+    log_2xb = np.log(np.maximum(2.0 * xb_all, 1e-12))
+    mean = np.log(2.0) - float(beta) * log_2xb
     residuals = (phi_all - mean) / np.sqrt(sigma2)
     return -0.5 * np.log(2.0 * np.pi * sigma2) - 0.5 * residuals ** 2
 
@@ -2729,7 +2729,7 @@ def _build_lfc_data(lineages: List[Dict[str, torch.Tensor]]) -> Optional[dict]:
     valid = np.isfinite(phi_all) & np.isfinite(xb_all) & (xb_all > 0)
     if not valid.any():
         return None
-    return {"phi": phi_all[valid], "log_xb": np.log(np.maximum(xb_all[valid], 1e-12))}
+    return {"phi": phi_all[valid], "log_xb": np.log(np.maximum(2.0 * xb_all[valid], 1e-12))}
 
 
 def _lfc_loglik_eval(
@@ -2768,7 +2768,7 @@ def fit_lfc_mle_dataset(
 ) -> Tuple[float, Optional[Tuple[float, float]]]:
     """MLE for the LFC hypothesis using a two-stage 100x100 coarse-to-fine grid search.
 
-    phi^k = alpha^k * T^k ~ N(log(2) - beta * log(x_b^k), sigma2_zeta)
+    phi^k = alpha^k * T^k ~ N(log(2) - beta * log(2 * x_b^k), sigma2_zeta)
 
     Parameters
     ----------
