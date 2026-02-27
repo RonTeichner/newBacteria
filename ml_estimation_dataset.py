@@ -2977,19 +2977,19 @@ def plot_loglik_contours_around_mle_per_dataset(
 ) -> str:
     """
     For EACH dataset (no pooled figure), create contour maps of the dataset log-likelihood
-    around the MLE, separately for each mechanism (sizer/adderr).
+    around the MLE, for both mechanisms (sizer/adder) in a single 2x3 figure.
 
-    Each mechanism figure is 1x3 subplots:
-      1) vary (mu, tau), fix sigma at MLE
-      2) vary (mu, sigma), fix tau at MLE
-      3) vary (tau, sigma), fix mu at MLE
+    Figure layout (2 rows x 3 columns):
+      Row 0 (sizer) / Row 1 (adder):
+        col 0: vary (mu, tau), fix sigma at MLE
+        col 1: vary (mu, sigma), fix tau at MLE
+        col 2: vary (tau, sigma), fix mu at MLE
 
     The likelihood is computed using the same surrogate-based generalized-gamma FPT likelihood:
       ll = sum_lineages [ ll0 + sum_k log f_FPT(Tk | features(theta_u)) ]  [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
 
     Saves:
-      <save_dir>/<dataset_name>/loglik_contours_sizer.png
-      <save_dir>/<dataset_name>/loglik_contours_adder.png
+      <save_dir>/<dataset_name>/loglik_contours.png
 
     Notes:
       - Uses theta_hat_{hyp} from results_csv_path, which are dimensionless (fit on normalized data). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
@@ -3184,88 +3184,88 @@ def plot_loglik_contours_around_mle_per_dataset(
         # log-spaced is more natural for time-scales
         return np.exp(np.linspace(np.log(lo), np.log(hi), int(grid_n)))
 
-    # --------- Plot one mechanism figure ---------
-    def _plot_mech(ds_name: str, hyp: str, stats: dict, theta_hat: tuple[float, float, float], out_path: str):
-        mu0, tau0, sig0 = theta_hat
-        # Baseline LL at MLE
-        ll0 = _loglik_from_stats(theta_hat, hyp, stats, sur_sizer if hyp == "sizer" else sur_adder)
-
-        # Parameter grids
-        mu_grid = _lin_grid(mu0, frac_mu, floor=1e-6)
-        sig_grid = _lin_grid(sig0, frac_sigma, floor=1e-6)
-        tau_grid = _tau_grid(tau0, frac_tau_log, floor=1e-6)
-
-        # Evaluate LL on 2D grid
-        def eval_grid(xvals, yvals, mode: str):
-            """
-            mode indicates which two params vary:
-              'mu_tau' with sigma fixed
-              'mu_sig' with tau fixed
-              'tau_sig' with mu fixed
-            Returns X, Y, Z (grid_n x grid_n).
-            """
-            X, Y = np.meshgrid(xvals, yvals, indexing="xy")
-            Z = np.zeros_like(X, dtype=float)
-
-            # Iterate (simple + robust)
-            for i in range(X.shape[0]):
-                for j in range(X.shape[1]):
-                    if mode == "mu_tau":
-                        th = (X[i, j], Y[i, j], sig0)
-                    elif mode == "mu_sig":
-                        th = (X[i, j], tau0, Y[i, j])
-                    elif mode == "tau_sig":
-                        th = (mu0, X[i, j], Y[i, j])
-                    else:
-                        raise ValueError("bad mode")
-
-                    Z[i, j] = _loglik_from_stats(th, hyp, stats, sur_sizer if hyp == "sizer" else sur_adder)
-
-            if plot_delta_ll:
-                Z = Z - ll0
-            return X, Y, Z
-
-        # Make figure
-        fig, axes = plt.subplots(1, 3, figsize=(17.2, 5.2), constrained_layout=True)
-
-        # 1) (mu, tau), sigma fixed
-        X, Y, Z = eval_grid(mu_grid, tau_grid, "mu_tau")
-        cs = axes[0].contourf(X, Y, Z, levels=levels)
-        axes[0].plot([mu0], [tau0], "k*", ms=10, label="MLE")
-        axes[0].set_xlabel("mu_u (dimensionless)")
-        axes[0].set_ylabel("tau_u (dimensionless)")
-        axes[0].set_title(f"(mu, tau) vary; sigma={sig0:.3g}")
-        axes[0].grid(alpha=0.25, linestyle="--")
-
-        # 2) (mu, sigma), tau fixed
-        X, Y, Z = eval_grid(mu_grid, sig_grid, "mu_sig")
-        cs2 = axes[1].contourf(X, Y, Z, levels=levels)
-        axes[1].plot([mu0], [sig0], "k*", ms=10, label="MLE")
-        axes[1].set_xlabel("mu_u (dimensionless)")
-        axes[1].set_ylabel("sigma_u (dimensionless)")
-        axes[1].set_title(f"(mu, sigma) vary; tau={tau0:.3g}")
-        axes[1].grid(alpha=0.25, linestyle="--")
-
-        # 3) (tau, sigma), mu fixed
-        X, Y, Z = eval_grid(tau_grid, sig_grid, "tau_sig")
-        cs3 = axes[2].contourf(X, Y, Z, levels=levels)
-        axes[2].plot([tau0], [sig0], "k*", ms=10, label="MLE")
-        axes[2].set_xlabel("tau_u (dimensionless)")
-        axes[2].set_ylabel("sigma_u (dimensionless)")
-        axes[2].set_title(f"(tau, sigma) vary; mu={mu0:.3g}")
-        axes[2].grid(alpha=0.25, linestyle="--")
-
-        # One colorbar shared (use the first contourf)
-        cbar = fig.colorbar(cs, ax=axes.ravel().tolist(), fraction=0.022, pad=0.02)
+    # --------- Plot combined 2x3 figure (sizer top row, adder bottom row) ---------
+    def _plot_combined(ds_name: str,
+                       stats_s: dict, theta_hat_s: tuple[float, float, float], ok_s: bool,
+                       stats_a: dict, theta_hat_a: tuple[float, float, float], ok_a: bool,
+                       out_path: str):
         _pct_int = int(round(percentile))
-        cbar.set_label(f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)" if plot_delta_ll else f"P{_pct_int} log-likelihood")
+        fig, axes = plt.subplots(2, 3, figsize=(17.2, 10.4), constrained_layout=True)
 
-        # Legend
-        for ax in axes:
-            ax.legend(frameon=False, loc="best")
+        for row_idx, (hyp, stats, theta_hat, ok) in enumerate([
+            ("sizer", stats_s, theta_hat_s, ok_s),
+            ("adder", stats_a, theta_hat_a, ok_a),
+        ]):
+            if not ok:
+                for col in range(3):
+                    axes[row_idx, col].set_visible(False)
+                continue
 
-        fig.suptitle(f"{ds_name} — {hyp} P{_pct_int} log-likelihood contours around MLE", fontsize=13)
-        #fig.tight_layout(rect=[0, 0.02, 1, 0.92])
+            mu0, tau0, sig0 = theta_hat
+            surrogate = sur_sizer if hyp == "sizer" else sur_adder
+            ll0 = _loglik_from_stats(theta_hat, hyp, stats, surrogate)
+
+            # Parameter grids
+            mu_grid = _lin_grid(mu0, frac_mu, floor=1e-6)
+            sig_grid = _lin_grid(sig0, frac_sigma, floor=1e-6)
+            tau_grid = _tau_grid(tau0, frac_tau_log, floor=1e-6)
+
+            def eval_grid(xvals, yvals, mode: str, _mu0=mu0, _tau0=tau0, _sig0=sig0,
+                          _hyp=hyp, _stats=stats, _sur=surrogate, _ll0=ll0):
+                X, Y = np.meshgrid(xvals, yvals, indexing="xy")
+                Z = np.zeros_like(X, dtype=float)
+                for i in range(X.shape[0]):
+                    for j in range(X.shape[1]):
+                        if mode == "mu_tau":
+                            th = (X[i, j], Y[i, j], _sig0)
+                        elif mode == "mu_sig":
+                            th = (X[i, j], _tau0, Y[i, j])
+                        elif mode == "tau_sig":
+                            th = (_mu0, X[i, j], Y[i, j])
+                        else:
+                            raise ValueError("bad mode")
+                        Z[i, j] = _loglik_from_stats(th, _hyp, _stats, _sur)
+                if plot_delta_ll:
+                    Z = Z - _ll0
+                return X, Y, Z
+
+            cbar_label = (f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)"
+                          if plot_delta_ll else f"P{_pct_int} log-likelihood")
+
+            # col 0: (mu, tau) vary; sigma fixed
+            X, Y, Z = eval_grid(mu_grid, tau_grid, "mu_tau")
+            cs = axes[row_idx, 0].contourf(X, Y, Z, levels=levels)
+            axes[row_idx, 0].plot([mu0], [tau0], "k*", ms=10, label="MLE")
+            axes[row_idx, 0].set_xlabel("mu_u (dimensionless)")
+            axes[row_idx, 0].set_ylabel("tau_u (dimensionless)")
+            axes[row_idx, 0].set_title(f"{hyp}: (mu, tau) vary; sigma={sig0:.3g}")
+            axes[row_idx, 0].grid(alpha=0.25, linestyle="--")
+            axes[row_idx, 0].legend(frameon=False, loc="best")
+            fig.colorbar(cs, ax=axes[row_idx, 0]).set_label(cbar_label)
+
+            # col 1: (mu, sigma) vary; tau fixed
+            X, Y, Z = eval_grid(mu_grid, sig_grid, "mu_sig")
+            cs2 = axes[row_idx, 1].contourf(X, Y, Z, levels=levels)
+            axes[row_idx, 1].plot([mu0], [sig0], "k*", ms=10, label="MLE")
+            axes[row_idx, 1].set_xlabel("mu_u (dimensionless)")
+            axes[row_idx, 1].set_ylabel("sigma_u (dimensionless)")
+            axes[row_idx, 1].set_title(f"{hyp}: (mu, sigma) vary; tau={tau0:.3g}")
+            axes[row_idx, 1].grid(alpha=0.25, linestyle="--")
+            axes[row_idx, 1].legend(frameon=False, loc="best")
+            fig.colorbar(cs2, ax=axes[row_idx, 1]).set_label(cbar_label)
+
+            # col 2: (tau, sigma) vary; mu fixed
+            X, Y, Z = eval_grid(tau_grid, sig_grid, "tau_sig")
+            cs3 = axes[row_idx, 2].contourf(X, Y, Z, levels=levels)
+            axes[row_idx, 2].plot([tau0], [sig0], "k*", ms=10, label="MLE")
+            axes[row_idx, 2].set_xlabel("tau_u (dimensionless)")
+            axes[row_idx, 2].set_ylabel("sigma_u (dimensionless)")
+            axes[row_idx, 2].set_title(f"{hyp}: (tau, sigma) vary; mu={mu0:.3g}")
+            axes[row_idx, 2].grid(alpha=0.25, linestyle="--")
+            axes[row_idx, 2].legend(frameon=False, loc="best")
+            fig.colorbar(cs3, ax=axes[row_idx, 2]).set_label(cbar_label)
+
+        fig.suptitle(f"{ds_name} — P{_pct_int} log-likelihood contours around MLE", fontsize=13)
         fig.savefig(out_path, dpi=dpi)
         plt.close(fig)
 
@@ -3319,25 +3319,13 @@ def plot_loglik_contours_around_mle_per_dataset(
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
         os.makedirs(out_dir, exist_ok=True)
 
-        # Plot sizer mechanism likelihood contours around its MLE
-        if ok_s:
-            _plot_mech(
-                ds_name=ds_name,
-                hyp="sizer",
-                stats=stats_s,
-                theta_hat=(mu_s, tau_s, sig_s),
-                out_path=os.path.join(out_dir, "loglik_contours_sizer.png"),
-            )
-
-        # Plot adder mechanism likelihood contours around its MLE
-        if ok_a:
-            _plot_mech(
-                ds_name=ds_name,
-                hyp="adder",
-                stats=stats_a,
-                theta_hat=(mu_a, tau_a, sig_a),
-                out_path=os.path.join(out_dir, "loglik_contours_adder.png"),
-            )
+        # Plot combined 2x3 figure (sizer top row, adder bottom row)
+        _plot_combined(
+            ds_name=ds_name,
+            stats_s=stats_s, theta_hat_s=(mu_s, tau_s, sig_s), ok_s=ok_s,
+            stats_a=stats_a, theta_hat_a=(mu_a, tau_a, sig_a), ok_a=ok_a,
+            out_path=os.path.join(out_dir, "loglik_contours.png"),
+        )
 
     return save_dir
 
@@ -3365,16 +3353,16 @@ def plot_loglik_contours_full_bounds_per_dataset(
 ) -> str:
     """
     For EACH dataset (no pooled figure), create contour maps of the dataset log-likelihood
-    over the full hard-coded search bounds, separately for each mechanism (sizer/adder).
+    over the full hard-coded search bounds, for both mechanisms (sizer/adder) in a single 2x3 figure.
 
-    Each mechanism figure is 1x3 subplots:
-      1) vary (mu, tau), fix sigma at MLE
-      2) vary (mu, sigma), fix tau at MLE
-      3) vary (tau, sigma), fix mu at MLE
+    Figure layout (2 rows x 3 columns):
+      Row 0 (sizer) / Row 1 (adder):
+        col 0: vary (mu, tau), fix sigma at MLE
+        col 1: vary (mu, sigma), fix tau at MLE
+        col 2: vary (tau, sigma), fix mu at MLE
 
     Saves:
-      <save_dir>/<dataset_name>/loglik_contours_full_bounds_sizer.png
-      <save_dir>/<dataset_name>/loglik_contours_full_bounds_adder.png
+      <save_dir>/<dataset_name>/loglik_contours_full_bounds.png
     """
     import os
     from pathlib import Path
@@ -3545,80 +3533,90 @@ def plot_loglik_contours_full_bounds_per_dataset(
         # log-spaced is more natural for time-scales
         return np.exp(np.linspace(np.log(lo), np.log(hi), int(grid_n)))
 
-    # --------- Plot one mechanism figure ---------
-    def _plot_mech(ds_name: str, hyp: str, stats: dict, theta_hat: tuple[float, float, float],
-                   bounds: dict, out_path: str):
-        mu0, tau0, sig0 = theta_hat
-        # Baseline LL at MLE
-        ll0 = _loglik_from_stats(theta_hat, hyp, stats, sur_sizer if hyp == "sizer" else sur_adder)
-
-        # Parameter grids spanning full bounds
-        mu_grid = _full_lin_grid(*bounds["mu"])
-        sig_grid = _full_lin_grid(*bounds["sigma"])
-        tau_grid = _full_tau_grid(*bounds["tau"])
-
-        # Evaluate LL on 2D grid
-        def eval_grid(xvals, yvals, mode: str):
-            X, Y = np.meshgrid(xvals, yvals, indexing="xy")
-            Z = np.zeros_like(X, dtype=float)
-
-            for i in range(X.shape[0]):
-                for j in range(X.shape[1]):
-                    if mode == "mu_tau":
-                        th = (X[i, j], Y[i, j], sig0)
-                    elif mode == "mu_sig":
-                        th = (X[i, j], tau0, Y[i, j])
-                    elif mode == "tau_sig":
-                        th = (mu0, X[i, j], Y[i, j])
-                    else:
-                        raise ValueError("bad mode")
-
-                    Z[i, j] = _loglik_from_stats(th, hyp, stats, sur_sizer if hyp == "sizer" else sur_adder)
-
-            if plot_delta_ll:
-                Z = Z - ll0
-            return X, Y, Z
-
-        # Make figure
-        fig, axes = plt.subplots(1, 3, figsize=(17.2, 5.2), constrained_layout=True)
-
-        # 1) (mu, tau), sigma fixed
-        X, Y, Z = eval_grid(mu_grid, tau_grid, "mu_tau")
-        cs = axes[0].contourf(X, Y, Z, levels=levels)
-        axes[0].plot([mu0], [tau0], "k*", ms=10, label="MLE")
-        axes[0].set_xlabel("mu_u (dimensionless)")
-        axes[0].set_ylabel("tau_u (dimensionless)")
-        axes[0].set_title(f"(mu, tau) vary; sigma={sig0:.3g}")
-        axes[0].grid(alpha=0.25, linestyle="--")
-
-        # 2) (mu, sigma), tau fixed
-        X, Y, Z = eval_grid(mu_grid, sig_grid, "mu_sig")
-        cs2 = axes[1].contourf(X, Y, Z, levels=levels)
-        axes[1].plot([mu0], [sig0], "k*", ms=10, label="MLE")
-        axes[1].set_xlabel("mu_u (dimensionless)")
-        axes[1].set_ylabel("sigma_u (dimensionless)")
-        axes[1].set_title(f"(mu, sigma) vary; tau={tau0:.3g}")
-        axes[1].grid(alpha=0.25, linestyle="--")
-
-        # 3) (tau, sigma), mu fixed
-        X, Y, Z = eval_grid(tau_grid, sig_grid, "tau_sig")
-        cs3 = axes[2].contourf(X, Y, Z, levels=levels)
-        axes[2].plot([tau0], [sig0], "k*", ms=10, label="MLE")
-        axes[2].set_xlabel("tau_u (dimensionless)")
-        axes[2].set_ylabel("sigma_u (dimensionless)")
-        axes[2].set_title(f"(tau, sigma) vary; mu={mu0:.3g}")
-        axes[2].grid(alpha=0.25, linestyle="--")
-
-        # One colorbar shared (use the first contourf)
-        cbar = fig.colorbar(cs, ax=axes.ravel().tolist(), fraction=0.022, pad=0.02)
+    # --------- Plot combined 2x3 figure (sizer top row, adder bottom row) ---------
+    def _plot_combined(ds_name: str,
+                       stats_s: dict, theta_hat_s: tuple[float, float, float], ok_s: bool,
+                       bounds_s: dict,
+                       stats_a: dict, theta_hat_a: tuple[float, float, float], ok_a: bool,
+                       bounds_a: dict,
+                       out_path: str):
         _pct_int = int(round(percentile))
-        cbar.set_label(f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)" if plot_delta_ll else f"P{_pct_int} log-likelihood")
+        fig, axes = plt.subplots(2, 3, figsize=(17.2, 10.4), constrained_layout=True)
 
-        # Legend
-        for ax in axes:
-            ax.legend(frameon=False, loc="best")
+        for row_idx, (hyp, stats, theta_hat, ok, bds) in enumerate([
+            ("sizer", stats_s, theta_hat_s, ok_s, bounds_s),
+            ("adder", stats_a, theta_hat_a, ok_a, bounds_a),
+        ]):
+            if not ok:
+                for col in range(3):
+                    axes[row_idx, col].set_visible(False)
+                continue
 
-        fig.suptitle(f"{ds_name} — {hyp} P{_pct_int} log-likelihood contours over full search-bounds", fontsize=13)
+            mu0, tau0, sig0 = theta_hat
+            surrogate = sur_sizer if hyp == "sizer" else sur_adder
+            ll0 = _loglik_from_stats(theta_hat, hyp, stats, surrogate)
+
+            # Parameter grids spanning full bounds
+            mu_grid = _full_lin_grid(*bds["mu"])
+            sig_grid = _full_lin_grid(*bds["sigma"])
+            tau_grid = _full_tau_grid(*bds["tau"])
+
+            def eval_grid(xvals, yvals, mode: str, _mu0=mu0, _tau0=tau0, _sig0=sig0,
+                          _hyp=hyp, _stats=stats, _sur=surrogate, _ll0=ll0):
+                X, Y = np.meshgrid(xvals, yvals, indexing="xy")
+                Z = np.zeros_like(X, dtype=float)
+                for i in range(X.shape[0]):
+                    for j in range(X.shape[1]):
+                        if mode == "mu_tau":
+                            th = (X[i, j], Y[i, j], _sig0)
+                        elif mode == "mu_sig":
+                            th = (X[i, j], _tau0, Y[i, j])
+                        elif mode == "tau_sig":
+                            th = (_mu0, X[i, j], Y[i, j])
+                        else:
+                            raise ValueError("bad mode")
+                        Z[i, j] = _loglik_from_stats(th, _hyp, _stats, _sur)
+                if plot_delta_ll:
+                    Z = Z - _ll0
+                return X, Y, Z
+
+            cbar_label = (f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)"
+                          if plot_delta_ll else f"P{_pct_int} log-likelihood")
+
+            # col 0: (mu, tau) vary; sigma fixed
+            X, Y, Z = eval_grid(mu_grid, tau_grid, "mu_tau")
+            cs = axes[row_idx, 0].contourf(X, Y, Z, levels=levels)
+            axes[row_idx, 0].plot([mu0], [tau0], "k*", ms=10, label="MLE")
+            axes[row_idx, 0].set_xlabel("mu_u (dimensionless)")
+            axes[row_idx, 0].set_ylabel("tau_u (dimensionless)")
+            axes[row_idx, 0].set_title(f"{hyp}: (mu, tau) vary; sigma={sig0:.3g}")
+            axes[row_idx, 0].grid(alpha=0.25, linestyle="--")
+            axes[row_idx, 0].legend(frameon=False, loc="best")
+            fig.colorbar(cs, ax=axes[row_idx, 0]).set_label(cbar_label)
+
+            # col 1: (mu, sigma) vary; tau fixed
+            X, Y, Z = eval_grid(mu_grid, sig_grid, "mu_sig")
+            cs2 = axes[row_idx, 1].contourf(X, Y, Z, levels=levels)
+            axes[row_idx, 1].plot([mu0], [sig0], "k*", ms=10, label="MLE")
+            axes[row_idx, 1].set_xlabel("mu_u (dimensionless)")
+            axes[row_idx, 1].set_ylabel("sigma_u (dimensionless)")
+            axes[row_idx, 1].set_title(f"{hyp}: (mu, sigma) vary; tau={tau0:.3g}")
+            axes[row_idx, 1].grid(alpha=0.25, linestyle="--")
+            axes[row_idx, 1].legend(frameon=False, loc="best")
+            fig.colorbar(cs2, ax=axes[row_idx, 1]).set_label(cbar_label)
+
+            # col 2: (tau, sigma) vary; mu fixed
+            X, Y, Z = eval_grid(tau_grid, sig_grid, "tau_sig")
+            cs3 = axes[row_idx, 2].contourf(X, Y, Z, levels=levels)
+            axes[row_idx, 2].plot([tau0], [sig0], "k*", ms=10, label="MLE")
+            axes[row_idx, 2].set_xlabel("tau_u (dimensionless)")
+            axes[row_idx, 2].set_ylabel("sigma_u (dimensionless)")
+            axes[row_idx, 2].set_title(f"{hyp}: (tau, sigma) vary; mu={mu0:.3g}")
+            axes[row_idx, 2].grid(alpha=0.25, linestyle="--")
+            axes[row_idx, 2].legend(frameon=False, loc="best")
+            fig.colorbar(cs3, ax=axes[row_idx, 2]).set_label(cbar_label)
+
+        fig.suptitle(f"{ds_name} — P{_pct_int} log-likelihood contours over full search-bounds", fontsize=13)
         fig.savefig(out_path, dpi=dpi)
         plt.close(fig)
 
@@ -3672,27 +3670,13 @@ def plot_loglik_contours_full_bounds_per_dataset(
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
         os.makedirs(out_dir, exist_ok=True)
 
-        # Plot sizer mechanism likelihood contours over full search bounds
-        if ok_s:
-            _plot_mech(
-                ds_name=ds_name,
-                hyp="sizer",
-                stats=stats_s,
-                theta_hat=(mu_s, tau_s, sig_s),
-                bounds=bounds_sizer,
-                out_path=os.path.join(out_dir, "loglik_contours_full_bounds_sizer.png"),
-            )
-
-        # Plot adder mechanism likelihood contours over full search bounds
-        if ok_a:
-            _plot_mech(
-                ds_name=ds_name,
-                hyp="adder",
-                stats=stats_a,
-                theta_hat=(mu_a, tau_a, sig_a),
-                bounds=bounds_adder,
-                out_path=os.path.join(out_dir, "loglik_contours_full_bounds_adder.png"),
-            )
+        # Plot combined 2x3 figure (sizer top row, adder bottom row)
+        _plot_combined(
+            ds_name=ds_name,
+            stats_s=stats_s, theta_hat_s=(mu_s, tau_s, sig_s), ok_s=ok_s, bounds_s=bounds_sizer,
+            stats_a=stats_a, theta_hat_a=(mu_a, tau_a, sig_a), ok_a=ok_a, bounds_a=bounds_adder,
+            out_path=os.path.join(out_dir, "loglik_contours_full_bounds.png"),
+        )
 
     return save_dir
 
