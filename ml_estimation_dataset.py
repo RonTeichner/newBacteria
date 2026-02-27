@@ -3776,7 +3776,7 @@ def main():
     ap.add_argument("--batch-size", type=int, default=200000, help="Chunk size for surrogate forward pass (dataset likelihood).")
 
     ap.add_argument("--verbose", action="store_true")
-    ap.add_argument("--ll-percentile", type=float, default=15.0,
+    ap.add_argument("--ll-percentile", type=float, default=5.0,
                     help="Percentile of per-cell log-likelihood distribution used as optimization objective (default: 85.0).")
     ap.add_argument(
         "--perLineage",
