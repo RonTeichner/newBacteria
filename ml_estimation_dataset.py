@@ -2763,15 +2763,17 @@ def _lfc_loglik_eval(
 
 def fit_lfc_mle_dataset(
     lineages: List[Dict[str, torch.Tensor]],
+    bounds_lfc: Dict[str, Tuple[float, float]],
     percentile: float = 85.0,
 ) -> Tuple[float, Optional[Tuple[float, float]]]:
-    """MLE for the LFC hypothesis using a two-stage 25x25 coarse-to-fine grid search.
+    """MLE for the LFC hypothesis using a two-stage 100x100 coarse-to-fine grid search.
 
     phi^k = alpha^k * T^k ~ N(log(2) - beta * log(x_b^k), sigma2_zeta)
 
     Parameters
     ----------
     lineages : list of lineage dicts (from lineage_tensors)
+    bounds_lfc : dict with keys "beta" and "sigma2_zeta", each a (lo, hi) tuple
     percentile : trimmed-mean percentile threshold (same as sizer/adder)
 
     Returns
@@ -2779,13 +2781,15 @@ def fit_lfc_mle_dataset(
     (ll_lfc, (beta_hat, sigma2_zeta_hat))  or  (-1e30, None) on failure
     """
     # Search bounds
-    beta_lo, beta_hi = -0.2, 1.2
-    sigma2_lo_open, sigma2_hi = 0.0, 1.0  # sigma2 in (0, 1]
+    beta_lo, beta_hi = bounds_lfc["beta"]
+    sigma2_lo, sigma2_hi = bounds_lfc["sigma2_zeta"]
 
-    # Stage 1: 25 x 25 coarse grid
-    beta_coarse = np.linspace(beta_lo, beta_hi, 25)
-    # 25 values in (0, 1] by using linspace(0, 1, 26)[1:]
-    sigma2_coarse = np.linspace(sigma2_lo_open, sigma2_hi, 26)[1:]
+    # Stage 1: 100 x 100 coarse grid
+    beta_coarse = np.linspace(beta_lo, beta_hi, 100)
+    # 100 log-spaced values in (sigma2_lo, sigma2_hi]; _s2_lo_safe avoids log(0),
+    # and the max(...) ensures a valid range if sigma2_hi is very close to sigma2_lo.
+    _s2_lo_safe = max(sigma2_lo, 1e-12)  # avoid log(0)
+    sigma2_coarse = np.logspace(np.log10(_s2_lo_safe), np.log10(max(sigma2_hi, _s2_lo_safe * 1.01)), 100)
 
     def _eval(b, s2):
         contribs = _lfc_per_cell_contribs(lineages, b, s2)
@@ -2808,17 +2812,20 @@ def fit_lfc_mle_dataset(
                 best_beta = b
                 best_sigma2 = s2
 
-    # Stage 2: 25 x 25 fine grid centered on Stage-1 peak (±1 coarse step, clipped)
-    coarse_beta_step = (beta_hi - beta_lo) / 24.0
-    coarse_sigma2_step = sigma2_hi / 25.0  # step of linspace(0, 1, 26)
+    # Stage 2: 100 x 100 fine grid centered on Stage-1 peak (±1 coarse step, clipped)
+    coarse_beta_step = (beta_hi - beta_lo) / 99.0
+    coarse_log_sigma2_step = (np.log10(max(sigma2_hi, _s2_lo_safe * 1.01)) - np.log10(_s2_lo_safe)) / 99.0
 
     b_lo2 = max(beta_lo, best_beta - coarse_beta_step)
     b_hi2 = min(beta_hi, best_beta + coarse_beta_step)
-    s_lo2 = max(1e-12, best_sigma2 - coarse_sigma2_step)
-    s_hi2 = min(sigma2_hi, best_sigma2 + coarse_sigma2_step)
 
-    beta_fine = np.linspace(b_lo2, b_hi2, 25)
-    sigma2_fine = np.linspace(s_lo2, s_hi2, 25)
+    # Fine grid for sigma2: ±1 coarse step in log-space, clipped to bounds
+    s_lo2 = max(_s2_lo_safe, best_sigma2 * 10**(-coarse_log_sigma2_step))
+    s_hi2 = min(sigma2_hi, best_sigma2 * 10**(coarse_log_sigma2_step))
+    s_hi2 = max(s_hi2, s_lo2 * (1 + 1e-10))  # ensure s_hi2 > s_lo2 for logspace
+
+    beta_fine = np.linspace(b_lo2, b_hi2, 100)
+    sigma2_fine = np.logspace(np.log10(s_lo2), np.log10(s_hi2), 100)
 
     for b in beta_fine:
         for s2 in sigma2_fine:
@@ -3703,6 +3710,7 @@ def plot_loglik_contours_full_bounds_per_dataset(
     scaler_adder: str,
     bounds_sizer: dict,
     bounds_adder: dict,
+    bounds_lfc: dict,
     device: str = "cpu",
     save_dir: str | None = None,
     dpi: int = 160,
@@ -3988,7 +3996,7 @@ def plot_loglik_contours_full_bounds_per_dataset(
             axes[row_idx, 2].legend(frameon=False, loc="best")
             fig.colorbar(cs3, ax=axes[row_idx, 2]).set_label(cbar_label)
 
-        # Row 2: LFC contour over full LFC search bounds (beta in [0, 1.1], sigma2 in (0, 1])
+        # Row 2: LFC contour over full LFC search bounds
         axes[2, 1].set_visible(False)
         axes[2, 2].set_visible(False)
         if ok_lfc and lfc_data is not None and theta_hat_lfc is not None:
@@ -3996,8 +4004,9 @@ def plot_loglik_contours_full_bounds_per_dataset(
             ll0_lfc = _lfc_loglik_eval_fb(beta0, sigma2_0, lfc_data)
             cbar_label_lfc = (f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)"
                               if plot_delta_ll else f"P{_pct_int} log-likelihood")
-            beta_grid_lfc = _full_lin_grid(0.0, 1.1)
-            sigma2_grid_lfc = np.linspace(0.0, 1.0, grid_n + 1)[1:]  # (0, 1]
+            beta_grid_lfc = _full_lin_grid(*bounds_lfc["beta"])
+            _s2_lo_safe = max(bounds_lfc["sigma2_zeta"][0], 1e-12)
+            sigma2_grid_lfc = np.logspace(np.log10(_s2_lo_safe), np.log10(bounds_lfc["sigma2_zeta"][1]), grid_n)
             X_lfc, Y_lfc = np.meshgrid(beta_grid_lfc, sigma2_grid_lfc, indexing="xy")
             Z_lfc = np.zeros_like(X_lfc, dtype=float)
             for i in range(X_lfc.shape[0]):
@@ -4245,6 +4254,7 @@ def main():
     bounds_all = {
         "sizer": {"mu": (0.8, 1.3), "tau": (0.01, 8.0), "sigma": (0.075, 0.3)},
         "adder": {"mu": (0.40, 0.7), "tau": (0.01, 8.0), "sigma": (0.0375, 0.15)},
+        "lfc": {"beta": (-0.2, 1.2), "sigma2_zeta": (0.0, 0.1)},
     }
 
     if not args.perLineage:
@@ -4351,7 +4361,7 @@ def main():
                     rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
                 )
 
-                ll_lfc, th_lfc = fit_lfc_mle_dataset(lineages, percentile=args.ll_percentile)
+                ll_lfc, th_lfc = fit_lfc_mle_dataset(lineages, bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
     
                 ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                 ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
@@ -4617,6 +4627,7 @@ def main():
             grid_n=30,
             bounds_sizer=bounds_all["sizer"],
             bounds_adder=bounds_all["adder"],
+            bounds_lfc=bounds_all["lfc"],
             levels=25,
             alpha_cap=args.alpha_cap,
             batch_size=200000,
@@ -4706,7 +4717,7 @@ def main():
                         rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
                         percentile=args.ll_percentile,
                     )
-                    ll_lfc, th_lfc = fit_lfc_mle_dataset([lin], percentile=args.ll_percentile)
+                    ll_lfc, th_lfc = fit_lfc_mle_dataset([lin], bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
 
                     ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                     ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
