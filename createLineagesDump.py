@@ -21,11 +21,11 @@ sigma_eta = 0.05
 outputDir = '/Users/ron.teichner/Library/CloudStorage/OneDrive-Technion/Dropbox/KuheliBacteria/datasets for paper/Synthetic_data/'
 
 nGenerations_all = [25]
-nLineages = 50
+nLineages = 10
 repeatTimes = 1
 
 enable_sample_params = True
-enable_singeSetPerDataset = False
+enable_singeSetPerDataset = True
 enable_createLineages = True
 
 

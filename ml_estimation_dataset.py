@@ -2717,7 +2717,7 @@ def fit_lfc_mle_dataset(
     (ll_lfc, (beta_hat, sigma2_zeta_hat))  or  (-1e30, None) on failure
     """
     # Search bounds
-    beta_lo, beta_hi = 0.0, 1.1
+    beta_lo, beta_hi = -0.2, 1.2
     sigma2_lo_open, sigma2_hi = 0.0, 1.0  # sigma2 in (0, 1]
 
     # Stage 1: 25 x 25 coarse grid
