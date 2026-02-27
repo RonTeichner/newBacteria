@@ -661,6 +661,7 @@ def compute_per_cell_arrays_for_dataset(
     include_initial_ratio: bool = True,
     max_cells: int | None = None,
     rng: np.random.Generator | None = None,
+    normalize_per_lineage: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Returns flattened arrays over ALL lineages in the dataset:
@@ -677,7 +678,8 @@ def compute_per_cell_arrays_for_dataset(
     dev = torch.device(device)
 
     obs, _gt, _ids = load_observations_and_gt(ds_path)
-    obs_n, _U0, _T0 = normalize_dataset(obs)
+    if not normalize_per_lineage:
+        obs_n, _U0, _T0 = normalize_dataset(obs)
 
     mu_s, tau_s, sig_s = theta_sizer
     mu_a, tau_a, sig_a = theta_adder
@@ -686,8 +688,16 @@ def compute_per_cell_arrays_for_dataset(
     adder_parts = []
     ratio_parts = []
 
-    for i in range(obs_n.shape[0]):
-        lin = lineage_tensors(obs_n[i], device=dev, alpha_cap=float(alpha_cap))
+    n_lineages = obs.shape[0] if normalize_per_lineage else obs_n.shape[0]
+    for i in range(n_lineages):
+        if normalize_per_lineage:
+            try:
+                obs_n_lin, _U0_lin, _T0_lin = normalize_dataset(obs[i : i + 1])
+            except ValueError:
+                continue
+            lin = lineage_tensors(obs_n_lin[0], device=dev, alpha_cap=float(alpha_cap))
+        else:
+            lin = lineage_tensors(obs_n[i], device=dev, alpha_cap=float(alpha_cap))
         if not lin:
             continue
 
@@ -747,6 +757,7 @@ def plot_per_cell_ll_distributions_dataset_level(
     include_initial: bool = False,
     alpha_cap: float = 50.0,
     outdirName: str = "summary_plots_dataset_level",
+    normalize_per_lineage: bool = False,
 ) -> str:
     """
     (5) Per-cell log-likelihood contribution distributions
@@ -808,6 +819,7 @@ def plot_per_cell_ll_distributions_dataset_level(
             include_initial_ratio=False,
             max_cells=max_cells_per_dataset,
             rng=rng,
+            normalize_per_lineage=normalize_per_lineage,
         )
 
         if per_s.size:
@@ -941,6 +953,7 @@ def plot_per_cell_ll_overlay_dataset_level(
     include_initial: bool = False,
     alpha_cap: float = 50.0,
     outdirName: str = "summary_plots_dataset_level",
+    normalize_per_lineage: bool = False,
 ) -> str:
     """
     (6) Per-cell LL overlay (sizer vs adder)
@@ -1000,6 +1013,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             include_initial_ratio=False,
             max_cells=max_cells_per_dataset,
             rng=rng,
+            normalize_per_lineage=normalize_per_lineage,
         )
 
         if per_s.size:
@@ -1110,6 +1124,7 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
     include_initial: bool = True,
     alpha_cap: float = 50.0,
     outdirName: str = "summary_plots_dataset_level",
+    normalize_per_lineage: bool = False,
 ) -> str:
     """
     (7) Per-cell log-likelihood ratio distributions
@@ -1171,6 +1186,7 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
             include_initial_ratio=include_initial,
             max_cells=max_cells_per_dataset,
             rng=rng,
+            normalize_per_lineage=normalize_per_lineage,
         )
 
         if ratios.size:
@@ -1262,6 +1278,7 @@ def plot_per_cell_ll_ratio_with_dataset_curves_dataset_level(
     include_initial: bool = True,
     alpha_cap: float = 50.0,
     outdirName: str = "summary_plots_dataset_level",
+    normalize_per_lineage: bool = False,
 ) -> str:
     """
     (8) Pooled per-cell ratio plot with per-dataset curves + pooled union curve.
@@ -1319,6 +1336,7 @@ def plot_per_cell_ll_ratio_with_dataset_curves_dataset_level(
             include_initial_ratio=include_initial,
             max_cells=max_cells_per_dataset,
             rng=rng,
+            normalize_per_lineage=normalize_per_lineage,
         )
 
         if ratios.size:
@@ -2974,6 +2992,7 @@ def plot_loglik_contours_around_mle_per_dataset(
     plot_delta_ll: bool = True,  # plot LL - LL(MLE) for readability
     outdirName: str = "summary_plots_dataset_level",
     percentile: float = 85.0,
+    normalize_per_lineage: bool = False,
 ) -> str:
     """
     For EACH dataset (no pooled figure), create contour maps of the dataset log-likelihood
@@ -3283,13 +3302,23 @@ def plot_loglik_contours_around_mle_per_dataset(
         # Load dataset and normalize (dimensionless), then build lineage tensors
         ds_path = path_by_name[ds_name]
         obs, _gt, _ids = load_observations_and_gt(ds_path)
-        obs_n, U0, T0 = normalize_dataset(obs)
 
         lineages = []
-        for i in range(obs_n.shape[0]):
-            lin = lineage_tensors(obs_n[i], device=dev, alpha_cap=float(alpha_cap))
-            if lin:
-                lineages.append(lin)
+        if normalize_per_lineage:
+            for i in range(obs.shape[0]):
+                try:
+                    obs_n_lin, _U0_lin, _T0_lin = normalize_dataset(obs[i : i + 1])
+                except ValueError:
+                    continue
+                lin = lineage_tensors(obs_n_lin[0], device=dev, alpha_cap=float(alpha_cap))
+                if lin:
+                    lineages.append(lin)
+        else:
+            obs_n, _U0, _T0 = normalize_dataset(obs)
+            for i in range(obs_n.shape[0]):
+                lin = lineage_tensors(obs_n[i], device=dev, alpha_cap=float(alpha_cap))
+                if lin:
+                    lineages.append(lin)
         if len(lineages) == 0:
             continue
 
@@ -3350,6 +3379,7 @@ def plot_loglik_contours_full_bounds_per_dataset(
     plot_delta_ll: bool = True,
     outdirName: str = "summary_plots_dataset_level",
     percentile: float = 85.0,
+    normalize_per_lineage: bool = False,
 ) -> str:
     """
     For EACH dataset (no pooled figure), create contour maps of the dataset log-likelihood
@@ -3634,13 +3664,23 @@ def plot_loglik_contours_full_bounds_per_dataset(
         # Load dataset and normalize (dimensionless), then build lineage tensors
         ds_path = path_by_name[ds_name]
         obs, _gt, _ids = load_observations_and_gt(ds_path)
-        obs_n, U0, T0 = normalize_dataset(obs)
 
         lineages = []
-        for i in range(obs_n.shape[0]):
-            lin = lineage_tensors(obs_n[i], device=dev, alpha_cap=float(alpha_cap))
-            if lin:
-                lineages.append(lin)
+        if normalize_per_lineage:
+            for i in range(obs.shape[0]):
+                try:
+                    obs_n_lin, _U0_lin, _T0_lin = normalize_dataset(obs[i : i + 1])
+                except ValueError:
+                    continue
+                lin = lineage_tensors(obs_n_lin[0], device=dev, alpha_cap=float(alpha_cap))
+                if lin:
+                    lineages.append(lin)
+        else:
+            obs_n, _U0, _T0 = normalize_dataset(obs)
+            for i in range(obs_n.shape[0]):
+                lin = lineage_tensors(obs_n[i], device=dev, alpha_cap=float(alpha_cap))
+                if lin:
+                    lineages.append(lin)
         if len(lineages) == 0:
             continue
 
@@ -3749,6 +3789,17 @@ def main():
         ),
     )
     ap.add_argument(
+        "--normalize-per-lineage",
+        action="store_true",
+        help=(
+            "Compute normalization constants U0, T0 independently for each lineage "
+            "instead of using dataset-wide pooled values. This controls ONLY how "
+            "U0 and T0 are computed, independently of whether MLE is per-dataset "
+            "or per-lineage (--perLineage). When active, per-lineage U0 and T0 "
+            "are recorded in the output CSV(s)."
+        ),
+    )
+    ap.add_argument(
         "--out-cell-ll-sizer",
         default=None,
         help=(
@@ -3839,21 +3890,42 @@ def main():
                 print(f"\n=== Dataset: {ds_path} (truth={truth}) ===")
     
                 obs, gt_theta_u_list, lineage_ids = load_observations_and_gt(ds_path)
-                obs_n, U0, T0 = normalize_dataset(obs)
-                L, G, _ = obs_n.shape
-                print(f"Loaded obs: lineages={L}, generations(max)={G}. Normalization U0={U0:.4g}, T0={T0:.4g}")
-    
-                # Build lineage tensors for all valid lineages (or subset up to max-lineages)
+                L, _, _ = obs.shape
                 n_use = min(L, int(args.max_lineages))
+
+                if args.normalize_per_lineage:
+                    # Normalize each lineage independently; track per-lineage U0/T0
+                    # Also compute dataset-wide values for display and CSV reference
+                    _obs_n_full, U0, T0 = normalize_dataset(obs)  # dataset-wide (for display/CSV reference)
+                    G = _obs_n_full.shape[1]
+                    print(f"Loaded obs: lineages={L}, generations(max)={G}. Dataset-wide U0={U0:.4g}, T0={T0:.4g} (per-lineage normalization active)")
+                else:
+                    obs_n, U0, T0 = normalize_dataset(obs)
+                    G = obs_n.shape[1]
+                    print(f"Loaded obs: lineages={L}, generations(max)={G}. Normalization U0={U0:.4g}, T0={T0:.4g}")
+
+                # Build lineage tensors for all valid lineages (or subset up to max-lineages)
                 lineages = []
+                # per_lineage_norm_constants[i] holds (U0_i, T0_i) for lineages[i] when normalize_per_lineage
+                per_lineage_norm_constants: list[tuple[float, float]] = []
                 n_skipped = 0
                 for lid in range(n_use):
-                    lin_np = obs_n[lid]
+                    if args.normalize_per_lineage:
+                        try:
+                            obs_n_lin, U0_lin, T0_lin = normalize_dataset(obs[lid : lid + 1])
+                        except ValueError:
+                            n_skipped += 1
+                            continue
+                        lin_np = obs_n_lin[0]
+                    else:
+                        lin_np = obs_n[lid]
+                        U0_lin, T0_lin = U0, T0
                     lin = lineage_tensors(lin_np, device=dev, alpha_cap=float(args.alpha_cap))
                     if not lin:
                         n_skipped += 1
                         continue
                     lineages.append(lin)
+                    per_lineage_norm_constants.append((U0_lin, T0_lin))
     
                 print(f"Valid lineages used in fit: {len(lineages)} (skipped={n_skipped})")
                 if len(lineages) == 0:
@@ -4045,6 +4117,7 @@ def main():
             max_cells_per_dataset=None,
             alpha_cap=float(args.alpha_cap),
             save_dir=plot_save_dir,
+            normalize_per_lineage=args.normalize_per_lineage,
         )
 
         # (6) Overlay LL distributions (1x2)
@@ -4062,6 +4135,7 @@ def main():
             max_cells_per_dataset=None,
             alpha_cap=float(args.alpha_cap),
             save_dir=plot_save_dir,
+            normalize_per_lineage=args.normalize_per_lineage,
         )
 
         # (7) Per-cell ratio distributions (1x2)
@@ -4079,6 +4153,7 @@ def main():
             max_cells_per_dataset=None,
             alpha_cap=float(args.alpha_cap),
             save_dir=plot_save_dir,
+            normalize_per_lineage=args.normalize_per_lineage,
         )
 
         # (8) Pooled ratio plot with per-dataset curves
@@ -4096,6 +4171,7 @@ def main():
             max_cells_per_dataset=None,
             alpha_cap=float(args.alpha_cap),
             save_dir=plot_save_dir,
+            normalize_per_lineage=args.normalize_per_lineage,
         )
 
         # (9) θu scatter-pair plots (across datasets)
@@ -4134,6 +4210,7 @@ def main():
             batch_size=200000,
             save_dir=plot_save_dir,
             percentile=args.ll_percentile,
+            normalize_per_lineage=args.normalize_per_lineage,
         )
 
         plot_loglik_contours_full_bounds_per_dataset(
@@ -4153,6 +4230,7 @@ def main():
             batch_size=200000,
             save_dir=plot_save_dir,
             percentile=args.ll_percentile,
+            normalize_per_lineage=args.normalize_per_lineage,
         )
 
         print(f"Saved dataset-level summary plots to: {plot_dir}")
@@ -4184,19 +4262,36 @@ def main():
                 L, _G, _ = obs.shape
                 n_use = min(L, int(args.max_lineages))
 
+                # When normalize_per_lineage is off, compute dataset-wide U0/T0 once
+                if not args.normalize_per_lineage:
+                    try:
+                        obs_n_full, U0_ds, T0_ds = normalize_dataset(obs)
+                    except ValueError:
+                        print(f"[perLineage] Could not normalize dataset {ds_display}, skipping.")
+                        continue
+                else:
+                    # normalize_per_lineage is True: per-lineage normalization done inside the loop below
+                    obs_n_full = None
+                    U0_ds = T0_ds = None
+
                 ds_rows: List[dict] = []
                 ds_safe = _safe_name(ds_display)
                 ds_pl_dir = os.path.join(plot_save_dir, ds_safe, "per_lineage")
                 ds_pooled_dir = os.path.join(plot_save_dir, ds_safe)
 
                 for lid in tqdm(range(n_use), desc=f"[perLineage] {Path(ds_path).name}", unit="lin"):
-                    # Normalize this lineage independently
-                    obs_lin_slice = obs[lid : lid + 1]
-                    try:
-                        obs_n_lin, U0, T0 = normalize_dataset(obs_lin_slice)
-                    except ValueError:
-                        continue
-                    lin_np = obs_n_lin[0]  # shape (G, 4)
+                    if args.normalize_per_lineage:
+                        # Normalize this lineage independently
+                        obs_lin_slice = obs[lid : lid + 1]
+                        try:
+                            obs_n_lin, U0, T0 = normalize_dataset(obs_lin_slice)
+                        except ValueError:
+                            continue
+                        lin_np = obs_n_lin[0]  # shape (G, 4)
+                    else:
+                        # Use dataset-wide normalization constants
+                        U0, T0 = U0_ds, T0_ds
+                        lin_np = obs_n_full[lid]  # shape (G, 4)
 
                     lin = lineage_tensors(lin_np, device=dev_pl, alpha_cap=float(args.alpha_cap))
                     if not lin:
@@ -4801,9 +4896,15 @@ def main():
 
                 # Cache loaded observations per dataset to avoid reloading repeatedly
                 _obs_cache: Dict[str, tuple] = {}
+                # Cache dataset-wide normalized observations (only needed when normalize_per_lineage is off)
+                _obs_n_cache: Dict[str, tuple] = {}
                 for _ds_path, _ds_display in zip(args.datasets, names):
                     try:
-                        _obs_cache[_ds_display] = load_observations_and_gt(_ds_path)
+                        _loaded = load_observations_and_gt(_ds_path)
+                        _obs_cache[_ds_display] = _loaded
+                        if not args.normalize_per_lineage:
+                            _obs_n_full, _U0_ds, _T0_ds = normalize_dataset(_loaded[0])
+                            _obs_n_cache[_ds_display] = (_obs_n_full, _U0_ds, _T0_ds)
                     except Exception as _exc:
                         print(f"[per-cell LL] Cannot load dataset {_ds_display}: {_exc}")
 
@@ -4834,13 +4935,20 @@ def main():
                     if _lid >= _obs.shape[0]:
                         continue
 
-                    # Re-normalize this lineage independently (same as in the MLE loop)
-                    _obs_lin_slice = _obs[_lid : _lid + 1]
-                    try:
-                        _obs_n_lin, _U0_lin, _T0_lin = normalize_dataset(_obs_lin_slice)
-                    except ValueError:
-                        continue
-                    _lin = lineage_tensors(_obs_n_lin[0], device=_dev_pc, alpha_cap=float(args.alpha_cap))
+                    # Re-normalize this lineage (same as in the MLE loop)
+                    if args.normalize_per_lineage:
+                        _obs_lin_slice = _obs[_lid : _lid + 1]
+                        try:
+                            _obs_n_lin, _U0_lin, _T0_lin = normalize_dataset(_obs_lin_slice)
+                        except ValueError:
+                            continue
+                        _lin_np = _obs_n_lin[0]
+                    else:
+                        if _ds_display not in _obs_n_cache:
+                            continue
+                        _obs_n_full, _U0_lin, _T0_lin = _obs_n_cache[_ds_display]
+                        _lin_np = _obs_n_full[_lid]
+                    _lin = lineage_tensors(_lin_np, device=_dev_pc, alpha_cap=float(args.alpha_cap))
                     if not _lin:
                         continue
 
