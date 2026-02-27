@@ -1082,7 +1082,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             q=q_xlim,
         )
         if xlim is not None:
-            xlim = (min(xlim[0], -2.5), xlim[1])
+            xlim = (max(xlim[0], -2.5), xlim[1])
         else:
             xlim = (-2.5, 1.0)
 
@@ -1143,7 +1143,7 @@ def plot_per_cell_ll_overlay_dataset_level(
     if union.size:
         xlim = _xlim_from_pooled(union, q=q_xlim)
         if xlim is not None:
-            xlim = (min(xlim[0], -2.5), xlim[1])
+            xlim = (max(xlim[0], -2.5), xlim[1])
         else:
             xlim = (-2.5, 1.0)
         fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
