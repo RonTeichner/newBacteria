@@ -3208,6 +3208,434 @@ def train_mlp_and_plot_gengamma_w1(
     }
 
 
+def train_mlp_NLL(
+    mechanism: str,
+    dirs: dict,
+    *,
+    in_name: str = "gengamma_with_logparams.csv",
+    pkl_name: str | None = None,  # defaults to f"{mechanism}_trainData.pkl"
+    val_frac: float = 0.2,
+    batch_size: int = 64,
+    n_fpt_per_entry: int = 1000,
+    max_epochs: int = 500,
+    patience: int = 30,
+    lr: float = 1e-3,
+    weight_decay: float = 1e-5,
+    hidden_sizes: tuple = (64, 64),
+    dropout: float = 0.0,
+    # Phase 2 NLL
+    phase2_epochs: int = 200,
+    phase2_lr: float = 1e-4,
+    phase2_patience: int = 50,
+    # Numerical safety
+    eps: float = 1e-12,
+    # Outputs
+    model_out_name: str = "mlp_gengamma_predictor.pt",
+    scalers_out_name: str = "mlp_gengamma_scalers.npz",
+    val_predictions_out_name: str = "mlp_gengamma_val_predictions.csv",
+    train_predictions_out_name: str = "mlp_gengamma_train_predictions.csv",
+) -> dict:
+    """
+    Trains a 3-head MLP to predict generalized gamma parameters (a, c, scale) using:
+    - Phase 1: MSE warm-start on log-space gengamma parameters from the CSV.
+    - Phase 2: NLL fine-tuning directly on FPT samples from the PKL file.
+
+    Saves model checkpoint, scalers, and validation/training predictions CSVs with
+    the same format as train_mlp_and_plot_gengamma_w1, so SurrogateGengamma can load
+    the output unchanged.
+    """
+    import os
+    import pickle
+    import numpy as np
+    import pandas as pd
+
+    try:
+        from sklearn.model_selection import train_test_split
+        from sklearn.preprocessing import StandardScaler
+    except Exception as e:
+        raise RuntimeError("scikit-learn is required for this function.") from e
+
+    try:
+        import torch
+        import torch.nn as nn
+        from torch.utils.data import TensorDataset, DataLoader
+    except Exception as e:
+        raise RuntimeError("PyTorch is required for this function.") from e
+
+    def gengamma_logpdf(T, a, c, scale, _eps=1e-12):
+        T = torch.clamp(T, min=_eps)
+        a = torch.clamp(a, min=_eps)
+        c = torch.clamp(c, min=_eps)
+        scale = torch.clamp(scale, min=_eps)
+        x_over_s = torch.clamp(T / scale, min=_eps, max=1e12)
+        log_x_over_s = torch.log(x_over_s)
+        pow_term = torch.clamp(torch.pow(x_over_s, c), max=1e12)
+        logpdf = torch.log(c) - torch.log(scale) - torch.lgamma(a)
+        logpdf = logpdf + (a * c - 1.0) * log_x_over_s - pow_term
+        return logpdf
+
+    seed = int.from_bytes(os.urandom(4), "little")
+    out_dir = dirs["mechanism"]
+    os.makedirs(out_dir, exist_ok=True)
+
+    in_csv = os.path.join(out_dir, in_name)
+    if not os.path.exists(in_csv):
+        raise FileNotFoundError(f"Missing input CSV: {in_csv}")
+
+    if pkl_name is None:
+        pkl_name = f"{mechanism}_trainData.pkl"
+    pkl_path = pkl_name if os.path.isabs(pkl_name) else os.path.join(os.getcwd(), pkl_name)
+    if not os.path.exists(pkl_path):
+        raise FileNotFoundError(f"Missing training PKL: {pkl_path}")
+
+    # ------------------------ Load CSV data ------------------------
+    df = pd.read_csv(in_csv)
+    base_cols = ["u0", "xb", "alpha", "mu_u", "sigma_u", "tau_u"]
+    true_cols = ["gengamma_param_a", "gengamma_param_c", "gengamma_param_scale"]
+
+    missing = [c for c in base_cols + true_cols if c not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required columns in {in_csv}: {missing}")
+
+    Xraw = df[base_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    Xlog = np.log(np.maximum(Xraw, eps))
+    X = np.concatenate([Xraw, Xlog], axis=1)  # (N, 12)
+
+    a_true = pd.to_numeric(df["gengamma_param_a"], errors="coerce").to_numpy(dtype=float)
+    c_true = pd.to_numeric(df["gengamma_param_c"], errors="coerce").to_numpy(dtype=float)
+    s_true = pd.to_numeric(df["gengamma_param_scale"], errors="coerce").to_numpy(dtype=float)
+
+    valid = (
+        np.all(np.isfinite(X), axis=1)
+        & np.isfinite(a_true) & np.isfinite(c_true) & np.isfinite(s_true)
+        & (a_true > 0) & (c_true > 0) & (s_true > 0)
+    )
+
+    # Track original CSV indices so we can align with PKL FTPs_list
+    orig_indices = np.where(valid)[0]
+    df_valid = df.loc[valid].reset_index(drop=True)
+    X = X[valid]
+    a_true = a_true[valid]
+    c_true = c_true[valid]
+    s_true = s_true[valid]
+
+    if X.shape[0] < 50:
+        raise ValueError(f"Too few valid rows after filtering: n={X.shape[0]}")
+
+    # ------------------------ Load PKL FPT samples ------------------------
+    with open(pkl_path, "rb") as f:
+        training_data = pickle.load(f)
+    fpts_list_raw = training_data["FTPs_list"]
+
+    # Build aligned FPTs list (one entry per valid CSV row, by original index)
+    fpts_list = []
+    for orig_i in orig_indices:
+        if orig_i < len(fpts_list_raw):
+            arr = fpts_list_raw[orig_i]
+            if isinstance(arr, torch.Tensor):
+                arr = arr.detach().cpu().numpy()
+            else:
+                arr = np.asarray(arr, dtype=float)
+            arr = arr[np.isfinite(arr) & (arr > 0)]
+        else:
+            arr = np.array([], dtype=float)
+        fpts_list.append(arr)
+
+    # Targets in log-space
+    Y = np.stack([np.log(a_true), np.log(c_true), np.log(s_true)], axis=1)
+
+    # ------------------------ Train/Val split ------------------------
+    idx_all = np.arange(X.shape[0])
+    idx_tr, idx_va = train_test_split(idx_all, test_size=val_frac, random_state=seed, shuffle=True)
+
+    x_scaler = StandardScaler()
+    y_scaler = StandardScaler()
+    Xtr = x_scaler.fit_transform(X[idx_tr])
+    Xva = x_scaler.transform(X[idx_va])
+    Ytr = y_scaler.fit_transform(Y[idx_tr])
+    Yva = y_scaler.transform(Y[idx_va])
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    Xtr_t = torch.tensor(Xtr, dtype=torch.float32)
+    Ytr_t = torch.tensor(Ytr, dtype=torch.float32)
+    Xva_t = torch.tensor(Xva, dtype=torch.float32)
+    Yva_t = torch.tensor(Yva, dtype=torch.float32)
+
+    # ------------------------ Model ------------------------
+    class MLP3HeadDeep(nn.Module):
+        def __init__(self, in_dim=12, hidden=(64, 64), head_hidden=32, dropout=0.0, out_dim=3):
+            super().__init__()
+            layers = []
+            d = in_dim
+            for h in hidden:
+                layers += [nn.Linear(d, h), nn.BatchNorm1d(h), nn.LeakyReLU()]
+                if dropout and dropout > 0:
+                    layers.append(nn.Dropout(dropout))
+                d = h
+            self.trunk = nn.Sequential(*layers)
+
+            def head():
+                return nn.Sequential(
+                    nn.Linear(d, head_hidden),
+                    nn.LeakyReLU(),
+                    nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
+                    nn.Linear(head_hidden, 1),
+                )
+
+            self.head_a = head()
+            self.head_c = head()
+            self.head_s = head()
+
+        def forward(self, x):
+            z = self.trunk(x)
+            return torch.cat([self.head_a(z), self.head_c(z), self.head_s(z)], dim=-1)
+
+    # ------------------------ Phase 1: MSE warm-start ------------------------
+    train_loader = DataLoader(
+        TensorDataset(Xtr_t, Ytr_t),
+        batch_size=batch_size, shuffle=True, drop_last=False,
+    )
+    val_loader = DataLoader(
+        TensorDataset(Xva_t, Yva_t),
+        batch_size=batch_size, shuffle=False, drop_last=False,
+    )
+
+    head_hidden = 32
+    model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, head_hidden=head_hidden, dropout=dropout, out_dim=3).to(device)
+    opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    loss_fn = nn.MSELoss()
+
+    best_val = float("inf")
+    best_state = None
+    best_epoch = -1
+    wait = 0
+
+    for epoch in range(1, max_epochs + 1):
+        model.train()
+        for xb, yb in train_loader:
+            xb, yb = xb.to(device), yb.to(device)
+            opt.zero_grad()
+            loss = loss_fn(model(xb), yb)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+
+        model.eval()
+        va_sum = 0.0
+        va_n = 0
+        with torch.no_grad():
+            for xb, yb in val_loader:
+                xb, yb = xb.to(device), yb.to(device)
+                va_sum += float(loss_fn(model(xb), yb).item()) * xb.shape[0]
+                va_n += xb.shape[0]
+
+        val_loss = va_sum / max(1, va_n)
+
+        if val_loss < best_val - 1e-6:
+            best_val = val_loss
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best_epoch = epoch
+            wait = 0
+        else:
+            wait += 1
+            if wait >= patience:
+                break
+
+    if best_state is not None:
+        model.load_state_dict(best_state)
+
+    print(
+        f"Phase 1 complete (best_epoch={best_epoch}, best_val_mse={best_val:.6g}). "
+        f"Starting Phase 2 (NLL loss)..."
+    )
+
+    # ------------------------ Phase 2: NLL fine-tuning ------------------------
+    phase2_best_epoch = None
+    phase2_best_val_loss = None
+
+    if phase2_epochs > 0:
+        print(f"Phase 2 (NLL loss): starting {phase2_epochs} epochs with lr={phase2_lr} (cosine annealing to 0)")
+
+        y_mean_t = torch.tensor(y_scaler.mean_, dtype=torch.float32).to(device)
+        y_scale_t = torch.tensor(y_scaler.scale_, dtype=torch.float32).to(device)
+
+        opt2 = torch.optim.Adam(model.parameters(), lr=phase2_lr, weight_decay=weight_decay)
+        scheduler2 = torch.optim.lr_scheduler.CosineAnnealingLR(opt2, T_max=phase2_epochs, eta_min=0)
+        p2_best_val = float("inf")
+        p2_best_state = None
+        p2_wait = 0
+
+        rng = np.random.default_rng(seed)
+
+        for epoch2 in range(1, phase2_epochs + 1):
+            model.train()
+            # Shuffle training indices each epoch
+            epoch_order = rng.permutation(len(idx_tr))
+            batch_start = 0
+            while batch_start < len(epoch_order):
+                batch_idx = epoch_order[batch_start: batch_start + batch_size]
+                batch_start += batch_size
+
+                xb_np = Xtr[batch_idx]
+                xb = torch.tensor(xb_np, dtype=torch.float32).to(device)
+
+                opt2.zero_grad()
+                yhat_scaled = model(xb)
+                yhat = yhat_scaled * y_scale_t + y_mean_t
+                a_p = torch.exp(yhat[:, 0])
+                c_p = torch.exp(yhat[:, 1])
+                s_p = torch.exp(yhat[:, 2])
+
+                # Collect subsampled FPTs for each entry in the batch
+                all_T = []
+                all_a = []
+                all_c = []
+                all_s = []
+                for local_j, global_j in enumerate(idx_tr[batch_idx]):
+                    arr = fpts_list[global_j]
+                    if len(arr) == 0:
+                        continue
+                    n_sub = min(n_fpt_per_entry, len(arr))
+                    chosen = rng.choice(len(arr), size=n_sub, replace=False)
+                    T_sub = torch.tensor(arr[chosen], dtype=torch.float32).to(device)
+                    all_T.append(T_sub)
+                    all_a.append(a_p[local_j].expand(n_sub))
+                    all_c.append(c_p[local_j].expand(n_sub))
+                    all_s.append(s_p[local_j].expand(n_sub))
+
+                if not all_T:
+                    continue
+
+                T_cat = torch.cat(all_T)
+                a_cat = torch.cat(all_a)
+                c_cat = torch.cat(all_c)
+                s_cat = torch.cat(all_s)
+
+                nll = -gengamma_logpdf(T_cat, a_cat, c_cat, s_cat, _eps=eps).mean()
+                nll.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt2.step()
+
+            # Validation NLL
+            model.eval()
+            va_nll_sum = 0.0
+            va_nll_n = 0
+            with torch.no_grad():
+                for local_j, global_j in enumerate(idx_va):
+                    arr = fpts_list[global_j]
+                    if len(arr) == 0:
+                        continue
+                    xv = torch.tensor(Xva[local_j: local_j + 1], dtype=torch.float32).to(device)
+                    yhat_scaled_v = model(xv)
+                    yhat_v = yhat_scaled_v * y_scale_t + y_mean_t
+                    a_v = torch.exp(yhat_v[0, 0])
+                    c_v = torch.exp(yhat_v[0, 1])
+                    s_v = torch.exp(yhat_v[0, 2])
+                    n_sub = min(n_fpt_per_entry, len(arr))
+                    chosen = rng.choice(len(arr), size=n_sub, replace=False)
+                    T_sub = torch.tensor(arr[chosen], dtype=torch.float32).to(device)
+                    nll_v = -gengamma_logpdf(T_sub, a_v.expand(n_sub), c_v.expand(n_sub), s_v.expand(n_sub), _eps=eps).mean()
+                    va_nll_sum += float(nll_v.item()) * n_sub
+                    va_nll_n += n_sub
+
+            val_nll = va_nll_sum / max(1, va_nll_n)
+            scheduler2.step()
+
+            if val_nll < p2_best_val - 1e-6:
+                p2_best_val = val_nll
+                p2_best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                phase2_best_epoch = epoch2
+                phase2_best_val_loss = p2_best_val
+                p2_wait = 0
+            else:
+                p2_wait += 1
+                if p2_wait >= phase2_patience:
+                    break
+
+        if p2_best_state is not None:
+            model.load_state_dict(p2_best_state)
+            phase2_best_val_loss = p2_best_val
+
+        print(f"Phase 2 complete (best_epoch={phase2_best_epoch}, best_val_nll={phase2_best_val_loss:.6g}).")
+
+    # ------------------------ Save model & scalers ------------------------
+    model_path = os.path.join(out_dir, model_out_name)
+    torch.save({
+        "state_dict": model.state_dict(),
+        "in_dim": int(X.shape[1]),
+        "hidden_sizes": tuple(hidden_sizes),
+        "dropout": float(dropout),
+        "head_hidden": int(head_hidden),
+    }, model_path)
+
+    scaler_path = os.path.join(out_dir, scalers_out_name)
+    np.savez(
+        scaler_path,
+        x_mean=x_scaler.mean_, x_scale=x_scaler.scale_,
+        y_mean=y_scaler.mean_, y_scale=y_scaler.scale_,
+        feature_names=np.array(base_cols + [f"log_{c}" for c in base_cols], dtype=object),
+        target_names=np.array(["log_a", "log_c", "log_scale"], dtype=object),
+    )
+
+    # ------------------------ Validation predictions CSV ------------------------
+    model.eval()
+    with torch.no_grad():
+        Yhat_scaled = model(Xva_t.to(device)).cpu().numpy()
+    Yhat = y_scaler.inverse_transform(Yhat_scaled)
+    a_pred = np.exp(Yhat[:, 0])
+    c_pred = np.exp(Yhat[:, 1])
+    s_pred = np.exp(Yhat[:, 2])
+
+    val_df = df_valid.iloc[idx_va][base_cols].copy().reset_index(drop=True)
+    val_df["a"] = a_true[idx_va]
+    val_df["c"] = c_true[idx_va]
+    val_df["scale"] = s_true[idx_va]
+    val_df["a_pred"] = a_pred
+    val_df["c_pred"] = c_pred
+    val_df["scale_pred"] = s_pred
+
+    val_pred_path = os.path.join(out_dir, val_predictions_out_name)
+    val_df.to_csv(val_pred_path, index=False)
+
+    # ------------------------ Training predictions CSV ------------------------
+    model.eval()
+    with torch.no_grad():
+        Yhat_tr_scaled = model(Xtr_t.to(device)).cpu().numpy()
+    Yhat_tr = y_scaler.inverse_transform(Yhat_tr_scaled)
+    a_pred_tr = np.exp(Yhat_tr[:, 0])
+    c_pred_tr = np.exp(Yhat_tr[:, 1])
+    s_pred_tr = np.exp(Yhat_tr[:, 2])
+
+    train_df = df_valid.iloc[idx_tr][base_cols].copy().reset_index(drop=True)
+    train_df["a"] = a_true[idx_tr]
+    train_df["c"] = c_true[idx_tr]
+    train_df["scale"] = s_true[idx_tr]
+    train_df["a_pred"] = a_pred_tr
+    train_df["c_pred"] = c_pred_tr
+    train_df["scale_pred"] = s_pred_tr
+
+    train_pred_path = os.path.join(out_dir, train_predictions_out_name)
+    train_df.to_csv(train_pred_path, index=False)
+
+    print(f"✓ Saved model:            {model_path}")
+    print(f"✓ Saved scalers:          {scaler_path}")
+    print(f"✓ Saved val predictions:  {val_pred_path}")
+    print(f"✓ Saved train predictions: {train_pred_path}")
+
+    return {
+        "mechanism": mechanism,
+        "model_path": model_path,
+        "scalers_path": scaler_path,
+        "val_predictions_path": val_pred_path,
+        "train_predictions_path": train_pred_path,
+        "best_epoch": int(best_epoch),
+        "best_val_loss": float(best_val),
+        "phase2_best_epoch": int(phase2_best_epoch) if phase2_best_epoch is not None else None,
+        "phase2_best_val_loss": float(phase2_best_val_loss) if phase2_best_val_loss is not None else None,
+    }
+
+
 def plot_w1_from_val_predictions(
     mechanism: str,
     dirs: dict,
@@ -4042,6 +4470,9 @@ Examples:
                     help="Enable fitting only generalized gamma distribution.")
     parser.add_argument("--forceMLPtrain", action="store_true",
                     help="Enable fitting only generalized gamma distribution.")
+    parser.add_argument("--mlp_train_mode", type=str, default="nll",
+                    choices=["nll", "w1"],
+                    help="MLP training method: 'nll' (negative log-likelihood on FPT samples, default) or 'w1' (W1 distance on gengamma params).")
 
     
     args = parser.parse_args()
@@ -4103,23 +4534,41 @@ Examples:
             )
         
         if args.forceRecomputeAll or args.forceMLPtrain or not(os.path.exists(os.path.join(dirs['mechanism'], 'mlp_gengamma_predictor.pt'))):
-            train_mlp_and_plot_gengamma_w1(
-                mechanism, dirs,
-                val_frac=0.2,
-                hidden_sizes=(128, 128, 64),
-                lr=3e-4,
-                weight_decay=1e-5,
-                dropout=0.02,
-                batch_size=64,
-                max_epochs=50,
-                patience=20,
-                # Phase 2 (W1 loss)
-                phase2_epochs=1000,
-                phase2_lr=1e-3,
-                phase2_patience=200,
-                n_samples_w1=20000,
-                w1_alpha=1.0,
-            )
+            if args.mlp_train_mode == "nll":
+                train_mlp_NLL(
+                    mechanism, dirs,
+                    val_frac=0.2,
+                    hidden_sizes=(128, 128, 64),
+                    lr=3e-4,
+                    weight_decay=1e-5,
+                    dropout=0.02,
+                    batch_size=64,
+                    max_epochs=50,
+                    patience=20,
+                    # Phase 2 NLL
+                    phase2_epochs=1000,
+                    phase2_lr=1e-3,
+                    phase2_patience=200,
+                    n_fpt_per_entry=1000,
+                )
+            else:
+                train_mlp_and_plot_gengamma_w1(
+                    mechanism, dirs,
+                    val_frac=0.2,
+                    hidden_sizes=(128, 128, 64),
+                    lr=3e-4,
+                    weight_decay=1e-5,
+                    dropout=0.02,
+                    batch_size=64,
+                    max_epochs=50,
+                    patience=20,
+                    # Phase 2 (W1 loss)
+                    phase2_epochs=1000,
+                    phase2_lr=1e-3,
+                    phase2_patience=200,
+                    n_samples_w1=20000,
+                    w1_alpha=1.0,
+                )
 
         val_pred_csv = os.path.join(dirs['mechanism'], 'mlp_gengamma_val_predictions.csv')
         if os.path.exists(val_pred_csv):
