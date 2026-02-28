@@ -4120,14 +4120,15 @@ Examples:
             train_mlp_and_plot_gengamma_w1(
                 mechanism, dirs,
                 val_frac=0.2,
-                hidden_sizes=(128, 128, 64),
+                hidden_sizes=(256, 128),        # wider trunk: was (128, 128, 64)
+                head_hidden=64,                  # new param: was hardcoded 32
+                head_depth=2,                    # new param: 2 hidden layers per head
                 lr=3e-4,
                 weight_decay=1e-5,
                 dropout=0.02,
                 batch_size=64,
-                max_epochs=0, # Phase 1 epochs
+                max_epochs=0,
                 patience=20,
-                # Phase 2 (W1 loss)
                 phase2_epochs=1000,
                 phase2_lr=1e-3,
                 phase2_patience=200,
