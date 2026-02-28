@@ -3029,8 +3029,9 @@ def train_mlp_and_plot_gengamma_w1(
                 va_n += xb.shape[0]
 
         val_loss = va_sum / max(1, va_n)
+        train_mse = tr_sum / max(1, tr_n)
         if epoch % 50 == 0 or epoch == 1:
-            print(f"  Phase 1 epoch {epoch}/{max_epochs}: val_mse={val_loss:.6g}, best_mse={best_val:.6g}")
+            print(f"  Phase 1 epoch {epoch}/{max_epochs}: train_mse={train_mse:.6g}, val_mse={val_loss:.6g}, best_mse={best_val:.6g}")
 
         if val_loss < best_val - 1e-6:
             best_val = val_loss
@@ -3069,6 +3070,8 @@ def train_mlp_and_plot_gengamma_w1(
 
         for epoch2 in range(1, phase2_epochs + 1):
             model.train()
+            tr_w1_sum = 0.0
+            tr_w1_n = 0
             for xb, yb in train_loader:
                 xb, yb = xb.to(device), yb.to(device)
                 opt2.zero_grad()
@@ -3091,6 +3094,8 @@ def train_mlp_and_plot_gengamma_w1(
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt2.step()
+                tr_w1_sum += float(w1_loss.item()) * xb.shape[0]
+                tr_w1_n += xb.shape[0]
 
             model.eval()
             va_w1_sum = 0.0
@@ -3112,12 +3117,13 @@ def train_mlp_and_plot_gengamma_w1(
                     va_w1_n += xb.shape[0]
 
             val_w1 = va_w1_sum / max(1, va_w1_n)
+            train_w1 = tr_w1_sum / max(1, tr_w1_n)
 
             scheduler2.step()
 
-            if True:#epoch2 % 50 == 0 or epoch2 == 1:
+            if epoch2 % 50 == 0 or epoch2 == 1:
                 cur_lr = scheduler2.get_last_lr()[0]
-                print(f"  Phase 2 epoch {epoch2}/{phase2_epochs}: val_w1={val_w1:.6g}, best_w1={p2_best_val:.6g}, lr={cur_lr:.2e}")
+                print(f"  Phase 2 epoch {epoch2}/{phase2_epochs}: train_w1={train_w1:.6g}, val_w1={val_w1:.6g}, best_w1={p2_best_val:.6g}, lr={cur_lr:.2e}")
 
             if val_w1 < p2_best_val - 1e-6:
                 p2_best_val = val_w1
