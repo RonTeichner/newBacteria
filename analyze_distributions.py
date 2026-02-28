@@ -2835,7 +2835,7 @@ def w1_gengamma_loss(
     # W1 = mean |sorted_pred - sorted_true| per batch element, then mean over batch
     w1_per_sample = (x_pred_sorted - x_true_sorted).abs().mean(dim=0)  # (B,)
 
-    return w1_per_sample.mean()
+    return w1_per_sample.mean(), w1_per_sample
 
 
 def train_mlp_and_plot_gengamma_w1(
@@ -3086,7 +3086,7 @@ def train_mlp_and_plot_gengamma_w1(
                 a_t = torch.exp(y_true[:, 0])
                 c_t = torch.exp(y_true[:, 1])
                 s_t = torch.exp(y_true[:, 2])
-                w1_loss = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_samples=n_samples_w1)
+                w1_loss, _ = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_samples=n_samples_w1)
                 if use_mixed_loss:
                     mse_loss = loss_fn(yhat_scaled, yb)
                     loss = w1_alpha * w1_loss + (1.0 - w1_alpha) * mse_loss
@@ -3101,6 +3101,7 @@ def train_mlp_and_plot_gengamma_w1(
             model.eval()
             va_w1_sum = 0.0
             va_w1_n = 0
+            va_w1_all = []
             with torch.no_grad():
                 for xb, yb in val_loader:
                     xb, yb = xb.to(device), yb.to(device)
@@ -3113,19 +3114,22 @@ def train_mlp_and_plot_gengamma_w1(
                     a_t = torch.exp(y_true[:, 0])
                     c_t = torch.exp(y_true[:, 1])
                     s_t = torch.exp(y_true[:, 2])
-                    batch_w1 = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_samples=n_samples_w1)
+                    batch_w1, batch_w1_per_sample = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_samples=n_samples_w1)
                     #batch_w1 = w1_gengamma_loss(a_t, c_t, s_t, a_t, c_t, s_t, n_samples=n_samples_w1)
                     va_w1_sum += float(batch_w1.item()) * xb.shape[0]
                     va_w1_n += xb.shape[0]
+                    va_w1_all.append(batch_w1_per_sample.detach().cpu())
 
             val_w1 = va_w1_sum / max(1, va_w1_n)
+            va_w1_all_t = torch.cat(va_w1_all)
+            val_w1_q80 = float(torch.quantile(va_w1_all_t, 0.8).item())
             train_w1 = tr_w1_sum / max(1, tr_w1_n)
 
             scheduler2.step()
 
             if True:#epoch2 % 50 == 0 or epoch2 == 1:
                 cur_lr = scheduler2.get_last_lr()[0]
-                print(f"  Phase 2 epoch {epoch2}/{phase2_epochs}: train_w1={train_w1:.6g}, val_w1={val_w1:.6g}, best_w1={p2_best_val:.6g}, lr={cur_lr:.2e}")
+                print(f"  Phase 2 epoch {epoch2}/{phase2_epochs}: train_w1={train_w1:.6g}, val_w1={val_w1:.6g}, val_w1_q80={val_w1_q80:.6g}, best_w1={p2_best_val:.6g}, lr={cur_lr:.2e}")
 
             if val_w1 < p2_best_val - 1e-6:
                 p2_best_val = val_w1
