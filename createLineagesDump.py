@@ -22,11 +22,17 @@ outputDir = '/Users/ron.teichner/Library/CloudStorage/OneDrive-Technion/Dropbox/
 
 nGenerations_all = [25]
 nLineages = 20
-repeatTimes = 5
+repeatTimes = 50
 
 enable_sample_params = True
 enable_singeSetPerDataset = True
 enable_createLineages = True
+enable_constantThr = True
+
+if enable_constantThr:
+    thrStr = 'constantThr'
+else:
+    thrStr = ''
 
 
 for nGenerations in nGenerations_all:
@@ -81,7 +87,9 @@ for nGenerations in nGenerations_all:
                         
                         print(f'mechanismType={mechanismType}, r={r}, lineage={b}, mu_u={mu_u}, sigma_u={sigma_u}, tau_u={tau_u}')
                     
-                        
+                    if enable_constantThr:
+                        sigma_u = 0
+                        tau_u = np.inf
                     
                     if enable_createLineages:
                         observations, u, ts = createLineages(
@@ -111,7 +119,7 @@ for nGenerations in nGenerations_all:
                                 titleStr=f"Complete lineage (gens 1..{nGenerations-1})" + ' ' + mechanismType
                             )
                     
-                filename = outputDir + 'largeDB_' + mechanismType + '_' + str(nGenerations) + '_generations' + str(nLineages) + '_lineages_repeat_' + str(r) + '.pt'
+                filename = outputDir + 'largeDB_' + thrStr +  mechanismType + '_' + str(nGenerations) + '_generations' + str(nLineages) + '_lineages_repeat_' + str(r) + '.pt'
                 if enable_createLineages:
                     pickle.dump({'observations': observations_all, 'u': u_all, 'ts': ts, 'gt_theta_u_list': gt_theta_u_list}, open(filename, 'wb'))
                 
