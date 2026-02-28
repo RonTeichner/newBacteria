@@ -3115,7 +3115,7 @@ def train_mlp_and_plot_gengamma_w1(
 
             scheduler2.step()
 
-            if epoch2 % 50 == 0 or epoch2 == 1:
+            if True:#epoch2 % 50 == 0 or epoch2 == 1:
                 cur_lr = scheduler2.get_last_lr()[0]
                 print(f"  Phase 2 epoch {epoch2}/{phase2_epochs}: val_w1={val_w1:.6g}, best_w1={p2_best_val:.6g}, lr={cur_lr:.2e}")
 
