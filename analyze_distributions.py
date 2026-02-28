@@ -3029,7 +3029,8 @@ def train_mlp_and_plot_gengamma_w1(
                 va_n += xb.shape[0]
 
         val_loss = va_sum / max(1, va_n)
-        #print(f"epoch = {epoch}, val_loss = {val_loss:.6g}")
+        if epoch % 50 == 0 or epoch == 1:
+            print(f"  Phase 1 epoch {epoch}/{max_epochs}: val_mse={val_loss:.6g}, best_mse={best_val:.6g}")
 
         if val_loss < best_val - 1e-6:
             best_val = val_loss
@@ -3113,6 +3114,10 @@ def train_mlp_and_plot_gengamma_w1(
             val_w1 = va_w1_sum / max(1, va_w1_n)
 
             scheduler2.step()
+
+            if epoch2 % 50 == 0 or epoch2 == 1:
+                cur_lr = scheduler2.get_last_lr()[0]
+                print(f"  Phase 2 epoch {epoch2}/{phase2_epochs}: val_w1={val_w1:.6g}, best_w1={p2_best_val:.6g}, lr={cur_lr:.2e}")
 
             if val_w1 < p2_best_val - 1e-6:
                 p2_best_val = val_w1
