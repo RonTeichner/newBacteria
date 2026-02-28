@@ -3113,6 +3113,7 @@ def train_mlp_and_plot_gengamma_w1(
                     c_t = torch.exp(y_true[:, 1])
                     s_t = torch.exp(y_true[:, 2])
                     batch_w1 = w1_gengamma_loss(a_t, c_t, s_t, a_p, c_p, s_p, n_samples=n_samples_w1)
+                    #batch_w1 = w1_gengamma_loss(a_t, c_t, s_t, a_t, c_t, s_t, n_samples=n_samples_w1)
                     va_w1_sum += float(batch_w1.item()) * xb.shape[0]
                     va_w1_n += xb.shape[0]
 
