@@ -29,6 +29,7 @@ enable_singeSetPerDataset = True
 enable_createLineages = True
 enable_constantThr = True
 
+
 if enable_constantThr:
     thrStr = 'constantThr'
 else:
@@ -67,7 +68,7 @@ for nGenerations in nGenerations_all:
                     
                     if enable_constantThr:
                         sigma_u = 1e-1
-                        tau_u = 12
+                        tau_u = 1e-1
                     
                     print(f'mechanismType={mechanismType}, r={r}, mu_u={mu_u}, sigma_u={sigma_u}, tau_u={tau_u}')
                 

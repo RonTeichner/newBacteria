@@ -4117,7 +4117,7 @@ Examples:
                 phase2_epochs=1000,
                 phase2_lr=1e-3,
                 phase2_patience=200,
-                n_samples_w1=500,
+                n_samples_w1=20000,
                 w1_alpha=1.0,
             )
 
