@@ -2850,8 +2850,10 @@ def train_mlp_and_plot_gengamma_w1(
     patience: int = 30,
     lr: float = 1e-3,
     weight_decay: float = 1e-5,
-    hidden_sizes: tuple = (64, 64),
+    hidden_sizes: tuple = (256, 128),
     dropout: float = 0.0,
+    head_hidden: int = 64,
+    head_depth: int = 2,
     # --- Phase 2 (W1 loss)
     phase2_epochs: int = 200,
     phase2_lr: float = 1e-4,
@@ -2958,7 +2960,7 @@ def train_mlp_and_plot_gengamma_w1(
 
     # ------------------------ Model ------------------------
     class MLP3HeadDeep(nn.Module):
-        def __init__(self, in_dim=12, hidden=(64, 64), head_hidden=32, dropout=0.0, out_dim=3):
+        def __init__(self, in_dim=12, hidden=(256, 128), head_hidden=64, head_depth=2, dropout=0.0, out_dim=3):
             super().__init__()
             layers = []
             d = in_dim
@@ -2970,12 +2972,12 @@ def train_mlp_and_plot_gengamma_w1(
             self.trunk = nn.Sequential(*layers)
 
             def head():
-                return nn.Sequential(
-                    nn.Linear(d, head_hidden),
-                    nn.LeakyReLU(),
-                    nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
-                    nn.Linear(head_hidden, 1),
-                )
+                head_layers = [nn.Linear(d, head_hidden), nn.LeakyReLU()]
+                for _ in range(head_depth - 1):
+                    head_layers += [nn.Linear(head_hidden, head_hidden), nn.LeakyReLU()]
+                head_layers.append(nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity())
+                head_layers.append(nn.Linear(head_hidden, 1))
+                return nn.Sequential(*head_layers)
 
             self.head_a = head()
             self.head_c = head()
@@ -2995,8 +2997,7 @@ def train_mlp_and_plot_gengamma_w1(
         batch_size=batch_size, shuffle=False, drop_last=False,
     )
 
-    head_hidden = 32
-    model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, head_hidden=head_hidden, dropout=dropout, out_dim=3).to(device)
+    model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, head_hidden=head_hidden, head_depth=head_depth, dropout=dropout, out_dim=3).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
     loss_fn = nn.MSELoss()
 
@@ -3151,6 +3152,7 @@ def train_mlp_and_plot_gengamma_w1(
         "hidden_sizes": tuple(hidden_sizes),
         "dropout": float(dropout),
         "head_hidden": int(head_hidden),
+        "head_depth": int(head_depth),
     }, model_path)
 
     scaler_path = os.path.join(out_dir, scalers_out_name)
