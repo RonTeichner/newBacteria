@@ -22,7 +22,7 @@ outputDir = '/Users/ron.teichner/Library/CloudStorage/OneDrive-Technion/Dropbox/
 
 nGenerations_all = [25]
 nLineages = 20
-repeatTimes = 50
+repeatTimes = 1
 
 enable_sample_params = True
 enable_singeSetPerDataset = True
@@ -65,6 +65,10 @@ for nGenerations in nGenerations_all:
                     gamma_shape = float(sampled_params["gamma_shape"])
                     gamma_scale = float(sampled_params["gamma_scale"])
                     
+                    if enable_constantThr:
+                        sigma_u = 1e-1
+                        tau_u = 12
+                    
                     print(f'mechanismType={mechanismType}, r={r}, mu_u={mu_u}, sigma_u={sigma_u}, tau_u={tau_u}')
                 
                 for b in range(nLineages):
@@ -85,11 +89,13 @@ for nGenerations in nGenerations_all:
                         gamma_shape = float(sampled_params["gamma_shape"])
                         gamma_scale = float(sampled_params["gamma_scale"])
                         
+                        if enable_constantThr:
+                            sigma_u = 1e-3
+                            tau_u = 12
+                        
                         print(f'mechanismType={mechanismType}, r={r}, lineage={b}, mu_u={mu_u}, sigma_u={sigma_u}, tau_u={tau_u}')
                     
-                    if enable_constantThr:
-                        sigma_u = 0
-                        tau_u = np.inf
+                    
                     
                     if enable_createLineages:
                         observations, u, ts = createLineages(
