@@ -4127,7 +4127,7 @@ Examples:
                 weight_decay=1e-5,
                 dropout=0.02,
                 batch_size=64,
-                max_epochs=0,
+                max_epochs=50,
                 patience=20,
                 phase2_epochs=1000,
                 phase2_lr=1e-3,
