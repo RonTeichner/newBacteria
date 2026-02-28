@@ -4725,7 +4725,7 @@ def main():
                     _phi_ds = _alpha_ds * _T_ds
                     _valid_ds = np.isfinite(_phi_ds) & np.isfinite(_xb_ds) & (_xb_ds > 0)
                     if _valid_ds.any():
-                        _mu_lfc_ds = np.log(2.0) - _beta_lfc_ds * np.log(_xb_ds[_valid_ds])
+                        _mu_lfc_ds = np.log(2.0) - _beta_lfc_ds * np.log(np.maximum(2.0 * _xb_ds[_valid_ds], 1e-12))
                         _ll_lfc_valid_ds = (
                             -0.5 * np.log(2 * np.pi * _sigma2_lfc_ds)
                             - 0.5 * (_phi_ds[_valid_ds] - _mu_lfc_ds) ** 2 / _sigma2_lfc_ds
@@ -5411,7 +5411,7 @@ def main():
                             _phi_lfc = _alpha_lfc * _T_lfc
                             _valid_lfc = np.isfinite(_phi_lfc) & np.isfinite(_xb_lfc) & (_xb_lfc > 0)
                             if _valid_lfc.any():
-                                _mu_lfc = np.log(2.0) - beta_lfc * np.log(_xb_lfc[_valid_lfc])
+                                _mu_lfc = np.log(2.0) - beta_lfc * np.log(np.maximum(2.0 * _xb_lfc[_valid_lfc], 1e-12))
                                 _ll_lfc_cells_valid = (
                                     -0.5 * np.log(2 * np.pi * sigma2_lfc)
                                     - 0.5 * (_phi_lfc[_valid_lfc] - _mu_lfc) ** 2 / sigma2_lfc
