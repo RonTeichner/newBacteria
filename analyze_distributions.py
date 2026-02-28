@@ -3473,6 +3473,8 @@ def train_mlp_NLL(
             # Shuffle training indices each epoch
             epoch_order = rng.permutation(len(idx_tr))
             batch_start = 0
+            tr_nll_sum = 0.0
+            tr_nll_n = 0
             while batch_start < len(epoch_order):
                 batch_idx = epoch_order[batch_start: batch_start + batch_size]
                 batch_start += batch_size
@@ -3513,6 +3515,8 @@ def train_mlp_NLL(
                 s_cat = torch.cat(all_s)
 
                 nll = -gengamma_logpdf(T_cat, a_cat, c_cat, s_cat, _eps=eps).mean()
+                tr_nll_sum += float(nll.item()) * len(T_cat)
+                tr_nll_n += len(T_cat)
                 nll.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt2.step()
@@ -3540,6 +3544,7 @@ def train_mlp_NLL(
                     va_nll_n += n_sub
 
             val_nll = va_nll_sum / max(1, va_nll_n)
+            train_nll = tr_nll_sum / max(1, tr_nll_n)
             scheduler2.step()
 
             if val_nll < p2_best_val - 1e-6:
@@ -3552,6 +3557,14 @@ def train_mlp_NLL(
                 p2_wait += 1
                 if p2_wait >= phase2_patience:
                     break
+
+            current_lr = opt2.param_groups[0]['lr']
+            print(
+                f"Phase 2 epoch {epoch2}/{phase2_epochs}: "
+                f"train_nll={train_nll:.6g}, val_nll={val_nll:.6g}, "
+                f"best_val_nll={p2_best_val:.6g}, lr={current_lr:.3e}, "
+                f"patience={p2_wait}/{phase2_patience}"
+            )
 
         if p2_best_state is not None:
             model.load_state_dict(p2_best_state)
