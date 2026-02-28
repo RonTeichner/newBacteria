@@ -13,6 +13,7 @@ Usage:
     python analyze_distributions.py --mechanism both --n_samples 500
 """
 
+import time
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -2988,6 +2989,17 @@ def train_mlp_and_plot_gengamma_w1(
             return torch.cat([self.head_a(z), self.head_c(z), self.head_s(z)], dim=-1)
 
     # ------------------------ Training ------------------------
+    def _fmt_eta(seconds):
+        s = int(seconds)
+        h, s = divmod(s, 3600)
+        m, s = divmod(s, 60)
+        if h > 0:
+            return f"{h}h {m:02d}m {s:02d}s"
+        elif m > 0:
+            return f"{m}m {s:02d}s"
+        else:
+            return f"{s}s"
+
     train_loader = DataLoader(
         TensorDataset(Xtr_t, Ytr_t),
         batch_size=batch_size, shuffle=True, drop_last=False,
@@ -3006,6 +3018,7 @@ def train_mlp_and_plot_gengamma_w1(
     best_epoch = -1
     wait = 0
 
+    phase1_start_time = time.time()
     for epoch in range(1, max_epochs + 1):
         model.train()
         tr_sum = 0.0
@@ -3032,13 +3045,33 @@ def train_mlp_and_plot_gengamma_w1(
         val_loss = va_sum / max(1, va_n)
         train_mse = tr_sum / max(1, tr_n)
         if epoch % 50 == 0 or epoch == 1:
-            print(f"  Phase 1 epoch {epoch}/{max_epochs}: train_mse={train_mse:.6g}, val_mse={val_loss:.6g}, best_mse={best_val:.6g}")
+            elapsed1 = time.time() - phase1_start_time
+            avg_per_epoch1 = elapsed1 / epoch
+            eta1 = _fmt_eta(avg_per_epoch1 * (max_epochs - epoch))
+            print(f"  Phase 1 epoch {epoch}/{max_epochs}: train_mse={train_mse:.6g}, val_mse={val_loss:.6g}, best_mse={best_val:.6g}, eta={eta1}")
 
         if val_loss < best_val - 1e-6:
             best_val = val_loss
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             best_epoch = epoch
             wait = 0
+            torch.save({
+                "state_dict": best_state,
+                "in_dim": int(X.shape[1]),
+                "hidden_sizes": tuple(hidden_sizes),
+                "dropout": float(dropout),
+                "head_hidden": int(head_hidden),
+                "head_depth": int(head_depth),
+                "best_epoch": best_epoch,
+                "best_val_mse": float(best_val),
+            }, os.path.join(out_dir, model_out_name))
+            np.savez(
+                os.path.join(out_dir, scalers_out_name),
+                x_mean=x_scaler.mean_, x_scale=x_scaler.scale_,
+                y_mean=y_scaler.mean_, y_scale=y_scaler.scale_,
+                feature_names=np.array(base_cols + [f"log_{c}" for c in base_cols], dtype=object),
+                target_names=np.array(["log_a", "log_c", "log_scale"], dtype=object),
+            )
         else:
             wait += 1
             if wait >= patience:
@@ -3069,6 +3102,7 @@ def train_mlp_and_plot_gengamma_w1(
         p2_wait = 0
         use_mixed_loss = w1_alpha < 1.0
 
+        phase2_start_time = time.time()
         for epoch2 in range(1, phase2_epochs + 1):
             model.train()
             tr_w1_sum = 0.0
@@ -3129,7 +3163,10 @@ def train_mlp_and_plot_gengamma_w1(
 
             if True:#epoch2 % 50 == 0 or epoch2 == 1:
                 cur_lr = scheduler2.get_last_lr()[0]
-                print(f"  Phase 2 epoch {epoch2}/{phase2_epochs}: train_w1={train_w1:.6g}, val_w1={val_w1:.6g}, val_w1_q80={val_w1_q80:.6g}, best_w1={p2_best_val:.6g}, lr={cur_lr:.2e}")
+                elapsed2 = time.time() - phase2_start_time
+                avg_per_epoch2 = elapsed2 / epoch2
+                eta2 = _fmt_eta(avg_per_epoch2 * (phase2_epochs - epoch2))
+                print(f"  Phase 2 epoch {epoch2}/{phase2_epochs}: train_w1={train_w1:.6g}, val_w1={val_w1:.6g}, val_w1_q80={val_w1_q80:.6g}, best_w1={p2_best_val:.6g}, lr={cur_lr:.2e}, eta={eta2}")
 
             if val_w1 < p2_best_val - 1e-6:
                 p2_best_val = val_w1
@@ -3137,6 +3174,23 @@ def train_mlp_and_plot_gengamma_w1(
                 phase2_best_epoch = epoch2
                 phase2_best_val_loss = p2_best_val
                 p2_wait = 0
+                torch.save({
+                    "state_dict": p2_best_state,
+                    "in_dim": int(X.shape[1]),
+                    "hidden_sizes": tuple(hidden_sizes),
+                    "dropout": float(dropout),
+                    "head_hidden": int(head_hidden),
+                    "head_depth": int(head_depth),
+                    "best_epoch": phase2_best_epoch,
+                    "best_val_w1": float(p2_best_val),
+                }, os.path.join(out_dir, model_out_name))
+                np.savez(
+                    os.path.join(out_dir, scalers_out_name),
+                    x_mean=x_scaler.mean_, x_scale=x_scaler.scale_,
+                    y_mean=y_scaler.mean_, y_scale=y_scaler.scale_,
+                    feature_names=np.array(base_cols + [f"log_{c}" for c in base_cols], dtype=object),
+                    target_names=np.array(["log_a", "log_c", "log_scale"], dtype=object),
+                )
             else:
                 p2_wait += 1
                 if p2_wait >= phase2_patience:
