@@ -2542,6 +2542,8 @@ def presample_seeds_dataset(
     # enforce positivity due to log(mu) feature
     mu_lo = max(mu_lo, 1e-6)
     mu_hi = max(mu_hi, mu_lo * 1.01)
+    sig_lo = max(sig_lo, 1e-6)
+    sig_hi = max(sig_hi, sig_lo * 1.01)
 
     device = lineages[0]["xb"].device
     dtype = torch.get_default_dtype()
@@ -2551,7 +2553,7 @@ def presample_seeds_dataset(
     print(f"  [{hyp}] Stage 1: coarse grid 25³ = 15,625 points...")
     mu_grid = np.linspace(mu_lo, mu_hi, 25)
     tau_grid = np.logspace(np.log10(tau_lo), np.log10(tau_hi), 25)
-    sig_grid = np.linspace(sig_lo, sig_hi, 25)
+    sig_grid = np.logspace(np.log10(sig_lo), np.log10(sig_hi), 25)
 
     for mu, tau, sig in itertools.product(mu_grid, tau_grid, sig_grid):
         mu_t = torch.tensor(float(mu), device=device, dtype=dtype)
@@ -2577,7 +2579,7 @@ def presample_seeds_dataset(
     print(f"  [{hyp}] Stage 2: fine grid 25³ = 15,625 points around coarse peak...")
     d_mu = (mu_hi - mu_lo) / (25 - 1)
     d_log_tau = (np.log10(tau_hi) - np.log10(tau_lo)) / (25 - 1)
-    d_sig = (sig_hi - sig_lo) / (25 - 1)
+    d_log_sig = (np.log10(sig_hi) - np.log10(sig_lo)) / (25 - 1)
 
     mu_fine_lo = max(mu_star - d_mu, mu_lo)
     mu_fine_hi = min(mu_star + d_mu, mu_hi)
@@ -2588,9 +2590,10 @@ def presample_seeds_dataset(
     tau_fine_hi = max(tau_fine_hi, tau_fine_lo * (1 + 1e-10))
     tau_fine = np.logspace(np.log10(tau_fine_lo), np.log10(tau_fine_hi), 25)
 
-    sig_fine_lo = max(sig_star - d_sig, sig_lo)
-    sig_fine_hi = min(sig_star + d_sig, sig_hi)
-    sig_fine = np.linspace(sig_fine_lo, sig_fine_hi, 25)
+    sig_fine_lo = max(sig_star * 10 ** (-d_log_sig), sig_lo)
+    sig_fine_hi = min(sig_star * 10 ** d_log_sig, sig_hi)
+    sig_fine_hi = max(sig_fine_hi, sig_fine_lo * (1 + 1e-10))
+    sig_fine = np.logspace(np.log10(sig_fine_lo), np.log10(sig_fine_hi), 25)
 
     for mu, tau, sig in itertools.product(mu_fine, tau_fine, sig_fine):
         mu_t = torch.tensor(float(mu), device=device, dtype=dtype)
