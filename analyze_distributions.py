@@ -3011,6 +3011,7 @@ def train_mlp_and_plot_gengamma_w1(
 
     model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, head_hidden=head_hidden, head_depth=head_depth, dropout=dropout, out_dim=3).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    scheduler1 = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode='min', factor=0.5, patience=10, verbose=False)
     loss_fn = nn.MSELoss()
 
     best_val = float("inf")
@@ -3044,11 +3045,13 @@ def train_mlp_and_plot_gengamma_w1(
 
         val_loss = va_sum / max(1, va_n)
         train_mse = tr_sum / max(1, tr_n)
+        scheduler1.step(val_loss)
         if True:#epoch % 50 == 0 or epoch == 1:
             elapsed1 = time.time() - phase1_start_time
             avg_per_epoch1 = elapsed1 / epoch
             eta1 = _fmt_eta(avg_per_epoch1 * (max_epochs - epoch))
-            print(f"  Phase 1 epoch {epoch}/{max_epochs}: train_mse={train_mse:.6g}, val_mse={val_loss:.6g}, best_mse={best_val:.6g}, eta={eta1}")
+            cur_lr1 = opt.param_groups[0]['lr']
+            print(f"  Phase 1 epoch {epoch}/{max_epochs}: train_mse={train_mse:.6g}, val_mse={val_loss:.6g}, best_mse={best_val:.6g}, lr={cur_lr1:.2e}, eta={eta1}")
 
         if val_loss < best_val - 1e-6:
             best_val = val_loss
