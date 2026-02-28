@@ -3028,7 +3028,7 @@ def train_mlp_and_plot_gengamma_w1(
             opt.zero_grad()
             loss = loss_fn(model(xb), yb)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            #torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             tr_sum += float(loss.item()) * xb.shape[0]
             tr_n += xb.shape[0]
@@ -3044,7 +3044,7 @@ def train_mlp_and_plot_gengamma_w1(
 
         val_loss = va_sum / max(1, va_n)
         train_mse = tr_sum / max(1, tr_n)
-        if epoch % 50 == 0 or epoch == 1:
+        if True:#epoch % 50 == 0 or epoch == 1:
             elapsed1 = time.time() - phase1_start_time
             avg_per_epoch1 = elapsed1 / epoch
             eta1 = _fmt_eta(avg_per_epoch1 * (max_epochs - epoch))
@@ -3127,7 +3127,7 @@ def train_mlp_and_plot_gengamma_w1(
                 else:
                     loss = w1_loss
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                #torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt2.step()
                 tr_w1_sum += float(w1_loss.item()) * xb.shape[0]
                 tr_w1_n += xb.shape[0]
@@ -4178,17 +4178,17 @@ Examples:
             train_mlp_and_plot_gengamma_w1(
                 mechanism, dirs,
                 val_frac=0.2,
-                hidden_sizes=(256, 128),        # wider trunk: was (128, 128, 64)
+                hidden_sizes=(256, 128, 128),        # wider trunk: was (128, 128, 64)
                 head_hidden=64,                  # new param: was hardcoded 32
                 head_depth=2,                    # new param: 2 hidden layers per head
-                lr=3e-4,
+                lr=1e-3,
                 weight_decay=1e-5,
                 dropout=0.02,
                 batch_size=64,
-                max_epochs=50,
-                patience=20,
-                phase2_epochs=1000,
-                phase2_lr=1e-3,
+                max_epochs=500,
+                patience=2000,
+                phase2_epochs=50,
+                phase2_lr=1e-5,
                 phase2_patience=200,
                 n_samples_w1=args.n_samples_w1,
                 w1_alpha=1.0,
