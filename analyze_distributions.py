@@ -3121,7 +3121,7 @@ def train_mlp_and_plot_gengamma_w1(
 
             scheduler2.step()
 
-            if epoch2 % 50 == 0 or epoch2 == 1:
+            if True:#epoch2 % 50 == 0 or epoch2 == 1:
                 cur_lr = scheduler2.get_last_lr()[0]
                 print(f"  Phase 2 epoch {epoch2}/{phase2_epochs}: train_w1={train_w1:.6g}, val_w1={val_w1:.6g}, best_w1={p2_best_val:.6g}, lr={cur_lr:.2e}")
 
@@ -4122,7 +4122,7 @@ Examples:
                 weight_decay=1e-5,
                 dropout=0.02,
                 batch_size=64,
-                max_epochs=50,
+                max_epochs=0, # Phase 1 epochs
                 patience=20,
                 # Phase 2 (W1 loss)
                 phase2_epochs=1000,
