@@ -3598,7 +3598,12 @@ def plot_loglik_contours_around_mle_per_dataset(
             cbar_label_lfc = (f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)"
                               if plot_delta_ll else f"P{_pct_int} log-likelihood")
             beta_grid = _lin_grid(max(beta0, 1e-3), frac_mu, floor=1e-6)
-            sigma2_grid = _lin_grid(sigma2_0, frac_sigma, floor=1e-6)
+            # Start grid near zero so MLE is always inside even when sigma2_0 ≈ 0.
+            # Upper bound: at least frac_sigma above MLE, at least +0.1 absolute headroom,
+            # and at least 1e-10 so the range is non-trivially wide.
+            _s2_lo = 1e-12
+            _s2_hi = max(sigma2_0 * (1.0 + frac_sigma), sigma2_0 + 0.1, _s2_lo * 100)
+            sigma2_grid = np.linspace(_s2_lo, _s2_hi, int(grid_n))
             X_lfc, Y_lfc = np.meshgrid(beta_grid, sigma2_grid, indexing="xy")
             Z_lfc = np.zeros_like(X_lfc, dtype=float)
             for i in range(X_lfc.shape[0]):
