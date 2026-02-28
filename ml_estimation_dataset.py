@@ -4209,6 +4209,15 @@ def main():
             "Only written when --perLineage is active."
         ),
     )
+    ap.add_argument(
+        "--out-cell-ll-dataset",
+        default=None,
+        help=(
+            "Output CSV for per-cell log-likelihood under dataset-level MLE theta "
+            "(default: <outdirName>/ml_dataset_level_cell_ll.csv). "
+            "Only written when running in dataset-level mode (without --perLineage)."
+        ),
+    )
     args = ap.parse_args()
 
     # Derive display names early (needed before the ML loop)
@@ -4234,6 +4243,8 @@ def main():
         args.out_cell_ll_sizer = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_sizer.csv")
     if args.out_cell_ll_adder is None:
         args.out_cell_ll_adder = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_adder.csv")
+    if args.out_cell_ll_dataset is None:
+        args.out_cell_ll_dataset = os.path.join(plot_save_dir, "ml_dataset_level_cell_ll.csv")
 
     # Pooled overview plot (before any ML fitting)
     pooled_save_dir = os.path.join(plot_save_dir, "POOLED")
@@ -4879,6 +4890,117 @@ def main():
                     _ax_zoom_ds.grid(alpha=0.25, linestyle="--")
                 _fig_ds.savefig(os.path.join(_lin_dir_ds, "per_cell_ll_overlay.png"), dpi=_dpl_ds)
                 plt.close(_fig_ds)
+
+        # ---- Dataset-level per-cell LL CSV ----
+        # Guard: only generate if the output CSV is missing.
+        if not os.path.exists(args.out_cell_ll_dataset):
+            if not os.path.exists(args.out):
+                print(f"[per-cell LL] Skipping dataset-level cell LL CSV: results not found at {args.out}")
+            else:
+                print(f"[per-cell LL] Generating dataset-level cell LL CSV from {args.out} ...")
+                _cell_rows: List[dict] = []
+                for _ds_path_c, _ds_display_c in zip(args.datasets, names):
+                    _ds_row_c = _ds_results_df[_ds_results_df["dataset"].astype(str) == str(_ds_display_c)]
+                    if len(_ds_row_c) == 0:
+                        continue
+                    _ds_row_c = _ds_row_c.iloc[0]
+
+                    _mu_s_c = float(_ds_row_c.get("mu_hat_sizer", np.nan))
+                    _tau_s_c = float(_ds_row_c.get("tau_hat_sizer", np.nan))
+                    _sig_s_c = float(_ds_row_c.get("sigma_hat_sizer", np.nan))
+                    _mu_a_c = float(_ds_row_c.get("mu_hat_adder", np.nan))
+                    _tau_a_c = float(_ds_row_c.get("tau_hat_adder", np.nan))
+                    _sig_a_c = float(_ds_row_c.get("sigma_hat_adder", np.nan))
+                    _beta_lfc_c = float(_ds_row_c.get("beta_hat_lfc", np.nan))
+                    _sigma2_lfc_c = float(_ds_row_c.get("sigma2_zeta_hat_lfc", np.nan))
+                    _truth_c = str(_ds_row_c.get("truth", ""))
+
+                    _ok_s_c = np.isfinite(_mu_s_c) and np.isfinite(_tau_s_c) and np.isfinite(_sig_s_c)
+                    _ok_a_c = np.isfinite(_mu_a_c) and np.isfinite(_tau_a_c) and np.isfinite(_sig_a_c)
+                    _ok_lfc_c = np.isfinite(_beta_lfc_c) and np.isfinite(_sigma2_lfc_c) and _sigma2_lfc_c > 0
+
+                    try:
+                        _obs_c, _, _ids_c = load_observations_and_gt(_ds_path_c)
+                    except Exception as _exc_c:
+                        print(f"[per-cell LL] Cannot load dataset {_ds_display_c}: {_exc_c}")
+                        continue
+
+                    _L_c = _obs_c.shape[0]
+                    _n_use_c = min(_L_c, int(args.max_lineages))
+                    if not args.normalize_per_lineage:
+                        try:
+                            _obs_n_c, _U0_ds_c, _T0_ds_c = normalize_dataset(_obs_c)
+                        except ValueError:
+                            continue
+
+                    for _lid_c in range(_n_use_c):
+                        if args.normalize_per_lineage:
+                            try:
+                                _obs_n_lin_c, _U0_c, _T0_c = normalize_dataset(_obs_c[_lid_c : _lid_c + 1])
+                            except ValueError:
+                                continue
+                            _lin_np_c = _obs_n_lin_c[0]
+                        else:
+                            _lin_np_c = _obs_n_c[_lid_c]
+                            _U0_c, _T0_c = _U0_ds_c, _T0_ds_c
+
+                        _lin_c = lineage_tensors(_lin_np_c, device=_dev_ds, alpha_cap=float(args.alpha_cap))
+                        if not _lin_c:
+                            continue
+
+                        _lineage_id_c = int(_ids_c[_lid_c]) if _lid_c < len(_ids_c) else _lid_c
+
+                        _ll_s_c = (
+                            per_cell_contribs_for_lineage(
+                                "sizer", _lin_c, _sur_sizer_ds, _mu_s_c, _tau_s_c, _sig_s_c, include_initial=True
+                            )
+                            if _ok_s_c else None
+                        )
+                        _ll_a_c = (
+                            per_cell_contribs_for_lineage(
+                                "adder", _lin_c, _sur_adder_ds, _mu_a_c, _tau_a_c, _sig_a_c, include_initial=True
+                            )
+                            if _ok_a_c else None
+                        )
+                        _ll_lfc_c = None
+                        if _ok_lfc_c:
+                            _alpha_c = _lin_c["alpha"].cpu().numpy()
+                            _T_c = _lin_c["T"].cpu().numpy()
+                            _xb_c = _lin_c["xb"].cpu().numpy()
+                            _phi_c = _alpha_c * _T_c
+                            _valid_c = np.isfinite(_phi_c) & np.isfinite(_xb_c) & (_xb_c > 0)
+                            _ll_lfc_c = np.full(len(_phi_c), np.nan)
+                            if _valid_c.any():
+                                _log_2xb_c = np.log(np.maximum(2.0 * _xb_c[_valid_c], 1e-12))
+                                _mean_c = np.log(2.0) - _beta_lfc_c * _log_2xb_c
+                                _ll_lfc_c[_valid_c] = (
+                                    -0.5 * np.log(2 * np.pi * _sigma2_lfc_c)
+                                    - 0.5 * (_phi_c[_valid_c] - _mean_c) ** 2 / _sigma2_lfc_c
+                                )
+
+                        _n_cells_c = len(_lin_c["T"])
+                        for _cell_idx_c in range(_n_cells_c):
+                            _row_c = {
+                                "dataset": _ds_display_c,
+                                "lineage_id": _lineage_id_c,
+                                "lineage_idx": _lid_c,
+                                "cell_idx": _cell_idx_c,
+                                "truth": _truth_c,
+                                "U0": _U0_c,
+                                "T0": _T0_c,
+                            }
+                            if _ok_s_c and _ll_s_c is not None and _cell_idx_c < len(_ll_s_c):
+                                _row_c["ll_cell_sizer"] = float(_ll_s_c[_cell_idx_c])
+                            if _ok_a_c and _ll_a_c is not None and _cell_idx_c < len(_ll_a_c):
+                                _row_c["ll_cell_adder"] = float(_ll_a_c[_cell_idx_c])
+                            if _ok_lfc_c and _ll_lfc_c is not None and _cell_idx_c < len(_ll_lfc_c):
+                                _row_c["ll_cell_lfc"] = float(_ll_lfc_c[_cell_idx_c])
+                            _cell_rows.append(_row_c)
+
+                os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_dataset)), exist_ok=True)
+                pd.DataFrame(_cell_rows).to_csv(args.out_cell_ll_dataset, index=False)
+                print(f"[per-cell LL] Saved dataset-level cell LL CSV: {args.out_cell_ll_dataset} ({len(_cell_rows)} rows)")
+
 
     # ----------------------------------------------------------------
     # Per-lineage mode (--perLineage)
