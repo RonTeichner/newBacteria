@@ -4037,8 +4037,8 @@ Examples:
     parser.add_argument('--mechanism', type=str, default='both', required=False,
                        choices=['sizer', 'adder', 'both'],
                        help='Which mechanism to analyze')
-    parser.add_argument('--n_samples', type=int, default=1000,
-                       help='Number of samples to analyze (default: 100)')
+    parser.add_argument('--n_samples', type=int, default=1000, help='Number of samples to analyze (default: 100)')
+    parser.add_argument('--n_samples_w1', type=int, default=1000, help='Number of samples to analyze (default: 100)')
     parser.add_argument('--max_plots', type=int, default=30,
                        help='Maximum number of individual plots to generate (default: 10)')    
     parser.add_argument("--onlyGenGamma", action="store_true",
@@ -4122,7 +4122,7 @@ Examples:
                 phase2_epochs=1000,
                 phase2_lr=1e-3,
                 phase2_patience=200,
-                n_samples_w1=20000,
+                n_samples_w1=args.n_samples_w1,
                 w1_alpha=1.0,
             )
 
