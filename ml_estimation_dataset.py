@@ -297,9 +297,10 @@ def _plot_cell_ll_distributions(
     show: bool = False,
     per_dataset: bool = True,
     per_dataset_base_dir: str | None = None,
+    lfc_cell_csv: str | None = None,
 ) -> None:
     """
-    Plot per-cell log-likelihood distributions (PDF + CDF) for sizer vs adder [cell level].
+    Plot per-cell log-likelihood distributions (PDF + CDF) for sizer, adder, and optionally LFC [cell level].
 
     Reads the per-cell LL CSVs and generates:
     - cell_ll_pdf_cdf.png in save_dir (pooled across all datasets)
@@ -314,8 +315,15 @@ def _plot_cell_ll_distributions(
     except (OSError, pd.errors.ParserError, pd.errors.EmptyDataError):
         return
 
-    def _make_fig(s_vals: np.ndarray, a_vals: np.ndarray, out_dir: str, sfx: str) -> None:
-        all_finite = np.concatenate([s_vals, a_vals])
+    lfc_df = None
+    if lfc_cell_csv is not None and os.path.exists(lfc_cell_csv):
+        try:
+            lfc_df = pd.read_csv(lfc_cell_csv)
+        except Exception:
+            lfc_df = None
+
+    def _make_fig(s_vals: np.ndarray, a_vals: np.ndarray, out_dir: str, sfx: str, lfc_vals: np.ndarray | None = None) -> None:
+        all_finite = np.concatenate([s_vals, a_vals] + ([lfc_vals] if lfc_vals is not None and lfc_vals.size > 0 else []))
         if all_finite.size == 0:
             return
         q_lo, q_hi = np.percentile(all_finite, [1, 99])
@@ -328,7 +336,9 @@ def _plot_cell_ll_distributions(
             ax_pdf.hist(s_vals, bins=50, alpha=0.7, color="tab:blue", label="sizer", density=True, range=xlim)
         if a_vals.size > 0:
             ax_pdf.hist(a_vals, bins=50, alpha=0.7, color="tab:orange", label="adder", density=True, range=xlim)
-        ax_pdf.set_title(f"Per-cell LL PDF — sizer vs adder [cell level]{sfx}")
+        if lfc_vals is not None and lfc_vals.size > 0:
+            ax_pdf.hist(lfc_vals, bins=50, alpha=0.7, color="tab:green", label="lfc", density=True, range=xlim)
+        ax_pdf.set_title(f"Per-cell LL PDF — sizer vs adder vs lfc [cell level]{sfx}")
         ax_pdf.set_xlabel("cell log-likelihood")
         ax_pdf.set_ylabel("density")
         ax_pdf.set_xlim(*xlim)
@@ -341,7 +351,10 @@ def _plot_cell_ll_distributions(
             ax_cdf.plot(xs_s, ys_s, lw=2.0, color="tab:blue", label="sizer")
         if xs_a.size > 0:
             ax_cdf.plot(xs_a, ys_a, lw=2.0, color="tab:orange", label="adder")
-        ax_cdf.set_title(f"Per-cell LL CDF (ECDF) — sizer vs adder [cell level]{sfx}")
+        if lfc_vals is not None and lfc_vals.size > 0:
+            xs_l, ys_l = _ecdf(lfc_vals)
+            ax_cdf.plot(xs_l, ys_l, lw=2.0, color="tab:green", label="lfc")
+        ax_cdf.set_title(f"Per-cell LL CDF (ECDF) — sizer vs adder vs lfc [cell level]{sfx}")
         ax_cdf.set_xlabel("cell log-likelihood")
         ax_cdf.set_ylabel("CDF")
         ax_cdf.set_xlim(*xlim)
@@ -358,7 +371,8 @@ def _plot_cell_ll_distributions(
     # Pooled figure
     s_all = _finite(sizer_df["ll_cell_sizer"]) if "ll_cell_sizer" in sizer_df.columns else np.array([])
     a_all = _finite(adder_df["ll_cell_adder"]) if "ll_cell_adder" in adder_df.columns else np.array([])
-    _make_fig(s_all, a_all, save_dir, title_suffix)
+    l_all = _finite(lfc_df["ll_cell_lfc"]) if lfc_df is not None and "ll_cell_lfc" in lfc_df.columns else np.array([])
+    _make_fig(s_all, a_all, save_dir, title_suffix, lfc_vals=l_all if l_all.size > 0 else None)
 
     # Per-dataset figures
     if per_dataset and "dataset" in sizer_df.columns and "dataset" in adder_df.columns:
@@ -368,11 +382,16 @@ def _plot_cell_ll_distributions(
             a_sub = adder_df[adder_df["dataset"] == ds_name]
             s_vals = _finite(s_sub["ll_cell_sizer"]) if "ll_cell_sizer" in s_sub.columns else np.array([])
             a_vals = _finite(a_sub["ll_cell_adder"]) if "ll_cell_adder" in a_sub.columns else np.array([])
+            l_vals: np.ndarray | None = None
+            if lfc_df is not None and "dataset" in lfc_df.columns and "ll_cell_lfc" in lfc_df.columns:
+                l_sub = lfc_df[lfc_df["dataset"] == ds_name]
+                l_arr = _finite(l_sub["ll_cell_lfc"])
+                l_vals = l_arr if l_arr.size > 0 else None
             ds_dir = os.path.join(save_dir, _safe_name(ds_name))
-            _make_fig(s_vals, a_vals, ds_dir, f" — {ds_name}")
+            _make_fig(s_vals, a_vals, ds_dir, f" — {ds_name}", lfc_vals=l_vals)
             if per_dataset_base_dir is not None:
                 extra_dir = os.path.join(per_dataset_base_dir, _safe_name(ds_name))
-                _make_fig(s_vals, a_vals, extra_dir, f" — {ds_name}")
+                _make_fig(s_vals, a_vals, extra_dir, f" — {ds_name}", lfc_vals=l_vals)
 
 
 def _plot_theta_u_scatter_pairs_lineage(
@@ -4334,6 +4353,15 @@ def main():
         ),
     )
     ap.add_argument(
+        "--out-cell-ll-lfc",
+        default=None,
+        help=(
+            "Output CSV for per-cell log-likelihood under LFC MLE parameters "
+            "(default: <outdirName>/ml_per_lineage_cell_ll_lfc.csv). "
+            "Only written when --perLineage is active."
+        ),
+    )
+    ap.add_argument(
         "--out-cell-ll-dataset",
         default=None,
         help=(
@@ -4367,6 +4395,8 @@ def main():
         args.out_cell_ll_sizer = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_sizer.csv")
     if args.out_cell_ll_adder is None:
         args.out_cell_ll_adder = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_adder.csv")
+    if args.out_cell_ll_lfc is None:
+        args.out_cell_ll_lfc = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_lfc.csv")
     if args.out_cell_ll_dataset is None:
         args.out_cell_ll_dataset = os.path.join(plot_save_dir, "ml_dataset_level_cell_ll.csv")
 
@@ -5813,6 +5843,43 @@ def main():
                 _plot_theta_u_scatter_pairs_lineage(all_df, save_dir=pl_global_pooled_dir,
                                                     color_by_dataset=True, dpi=160)
                 _plot_gt_vs_mle_lineage(all_df, save_dir=pl_global_pooled_dir, dpi=160)
+                plot_loglik_contours_around_mle_per_dataset(
+                    results_csv_path=pl_out,
+                    datasets=args.datasets,
+                    names=args.names,
+                    model_sizer=args.model_sizer,
+                    scaler_sizer=args.scaler_sizer,
+                    model_adder=args.model_adder,
+                    scaler_adder=args.scaler_adder,
+                    device=args.device,
+                    grid_n=30,
+                    levels=25,
+                    alpha_cap=args.alpha_cap,
+                    batch_size=200000,
+                    save_dir=pl_global_pooled_dir,
+                    percentile=args.ll_percentile,
+                    normalize_per_lineage=args.normalize_per_lineage,
+                )
+                plot_loglik_contours_full_bounds_per_dataset(
+                    results_csv_path=pl_out,
+                    datasets=args.datasets,
+                    names=args.names,
+                    model_sizer=args.model_sizer,
+                    scaler_sizer=args.scaler_sizer,
+                    model_adder=args.model_adder,
+                    scaler_adder=args.scaler_adder,
+                    device=args.device,
+                    grid_n=30,
+                    bounds_sizer=bounds_all["sizer"],
+                    bounds_adder=bounds_all["adder"],
+                    bounds_lfc=bounds_all["lfc"],
+                    levels=25,
+                    alpha_cap=args.alpha_cap,
+                    batch_size=200000,
+                    save_dir=pl_global_pooled_dir,
+                    percentile=args.ll_percentile,
+                    normalize_per_lineage=args.normalize_per_lineage,
+                )
 
                 print(f"\nSaved perLineage (perLineage mode) global results to: {pl_out}")
                 print(f"Saved perLineage global summary to: {pl_global_summary_path}")
@@ -5834,10 +5901,47 @@ def main():
                 _plot_theta_u_scatter_pairs_lineage(_replot_df, save_dir=pl_global_pooled_dir,
                                                     color_by_dataset=True, dpi=160)
                 _plot_gt_vs_mle_lineage(_replot_df, save_dir=pl_global_pooled_dir, dpi=160)
+                plot_loglik_contours_around_mle_per_dataset(
+                    results_csv_path=pl_out,
+                    datasets=args.datasets,
+                    names=args.names,
+                    model_sizer=args.model_sizer,
+                    scaler_sizer=args.scaler_sizer,
+                    model_adder=args.model_adder,
+                    scaler_adder=args.scaler_adder,
+                    device=args.device,
+                    grid_n=30,
+                    levels=25,
+                    alpha_cap=args.alpha_cap,
+                    batch_size=200000,
+                    save_dir=pl_global_pooled_dir,
+                    percentile=args.ll_percentile,
+                    normalize_per_lineage=args.normalize_per_lineage,
+                )
+                plot_loglik_contours_full_bounds_per_dataset(
+                    results_csv_path=pl_out,
+                    datasets=args.datasets,
+                    names=args.names,
+                    model_sizer=args.model_sizer,
+                    scaler_sizer=args.scaler_sizer,
+                    model_adder=args.model_adder,
+                    scaler_adder=args.scaler_adder,
+                    device=args.device,
+                    grid_n=30,
+                    bounds_sizer=bounds_all["sizer"],
+                    bounds_adder=bounds_all["adder"],
+                    bounds_lfc=bounds_all["lfc"],
+                    levels=25,
+                    alpha_cap=args.alpha_cap,
+                    batch_size=200000,
+                    save_dir=pl_global_pooled_dir,
+                    percentile=args.ll_percentile,
+                    normalize_per_lineage=args.normalize_per_lineage,
+                )
 
         # ---- Per-cell (per-cycle) LL CSVs at each lineage's MLE theta ----
         # Guard: if either CSV is missing, regenerate both together (they form a coherent pair).
-        if not os.path.exists(args.out_cell_ll_sizer) or not os.path.exists(args.out_cell_ll_adder):
+        if not os.path.exists(args.out_cell_ll_sizer) or not os.path.exists(args.out_cell_ll_adder) or not os.path.exists(args.out_cell_ll_lfc):
             if not os.path.exists(pl_out):
                 print(f"[per-cell LL] Skipping: perLineage results not found at {pl_out}")
             else:
@@ -5865,6 +5969,7 @@ def main():
 
                 sizer_cell_rows: List[dict] = []
                 adder_cell_rows: List[dict] = []
+                lfc_cell_rows: List[dict] = []
 
                 for _, _row in pl_df.iterrows():
                     _ds_display = str(_row["dataset"])
@@ -5884,7 +5989,11 @@ def main():
                     _sig_a = float(_row["sigma_hat_adder"])
                     _ok_a = np.isfinite(_mu_a) and np.isfinite(_tau_a) and np.isfinite(_sig_a)
 
-                    if not _ok_s and not _ok_a:
+                    _beta_lfc = float(_row["beta_hat_lfc"]) if "beta_hat_lfc" in _row.index else np.nan
+                    _sigma2_lfc = float(_row["sigma2_zeta_hat_lfc"]) if "sigma2_zeta_hat_lfc" in _row.index else np.nan
+                    _ok_lfc = np.isfinite(_beta_lfc) and np.isfinite(_sigma2_lfc) and _sigma2_lfc > 0
+
+                    if not _ok_s and not _ok_a and not _ok_lfc:
                         continue
 
                     if _lid >= _obs.shape[0]:
@@ -5942,12 +6051,41 @@ def main():
                                 "ll_cell_adder": float(_ll_val),
                             })
 
+                    if _ok_lfc:
+                        _alpha_pc = _lin["alpha"].cpu().numpy()
+                        _T_pc = _lin["T"].cpu().numpy()
+                        _xb_pc = _lin["xb"].cpu().numpy()
+                        _phi_pc = _alpha_pc * _T_pc
+                        _valid_pc = np.isfinite(_phi_pc) & np.isfinite(_xb_pc) & (_xb_pc > 0)
+                        _ll_lfc_pc = np.full(len(_phi_pc), np.nan)
+                        if _valid_pc.any():
+                            _log_2xb_pc = np.log(np.maximum(2.0 * _xb_pc[_valid_pc], 1e-12))
+                            _mean_pc = np.log(2.0) - _beta_lfc * _log_2xb_pc
+                            _ll_lfc_pc[_valid_pc] = (
+                                -0.5 * np.log(2 * np.pi * _sigma2_lfc)
+                                - 0.5 * (_phi_pc[_valid_pc] - _mean_pc) ** 2 / _sigma2_lfc
+                            )
+                        for _cell_idx, _ll_val in enumerate(_ll_lfc_pc):
+                            lfc_cell_rows.append({
+                                "dataset": _ds_display,
+                                "lineage_id": _lineage_id,
+                                "lineage_idx": _lid,
+                                "cell_idx": _cell_idx,
+                                "truth": _truth,
+                                "U0": _U0_lin,
+                                "T0": _T0_lin,
+                                "ll_cell_lfc": float(_ll_val),
+                            })
+
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_sizer)), exist_ok=True)
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_adder)), exist_ok=True)
+                os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_lfc)), exist_ok=True)
                 pd.DataFrame(sizer_cell_rows).to_csv(args.out_cell_ll_sizer, index=False)
                 pd.DataFrame(adder_cell_rows).to_csv(args.out_cell_ll_adder, index=False)
+                pd.DataFrame(lfc_cell_rows).to_csv(args.out_cell_ll_lfc, index=False)
                 print(f"[per-cell LL] Saved sizer CSV: {args.out_cell_ll_sizer} ({len(sizer_cell_rows)} rows)")
                 print(f"[per-cell LL] Saved adder CSV: {args.out_cell_ll_adder} ({len(adder_cell_rows)} rows)")
+                print(f"[per-cell LL] Saved LFC CSV: {args.out_cell_ll_lfc} ({len(lfc_cell_rows)} rows)")
                 # Cell-level LL distribution plots
                 _plot_cell_ll_distributions(
                     args.out_cell_ll_sizer,
@@ -5958,6 +6096,7 @@ def main():
                     show=False,
                     per_dataset=True,
                     per_dataset_base_dir=plot_save_dir,
+                    lfc_cell_csv=args.out_cell_ll_lfc,
                 )
 
 
