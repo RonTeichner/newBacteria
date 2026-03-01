@@ -3055,6 +3055,33 @@ def plot_pooled_dataset_overview(
         ax.grid(True, alpha=0.3)
         ax.legend(loc="lower right", fontsize=8)
 
+    def _scatter2d_panel(ax, key_x, key_y, title, xlabel, ylabel, *, mechs=("sizer", "adder", "unknown")):
+        """2-D density panel: hexbin per mechanism, overlaid with transparency."""
+        has_data = False
+        for mech in mechs:
+            raw_x = pooled[mech][key_x]
+            raw_y = pooled[mech][key_y]
+            mask = np.isfinite(raw_x) & np.isfinite(raw_y)
+            raw_x = raw_x[mask]
+            raw_y = raw_y[mask]
+            if raw_x.size == 0:
+                continue
+            x = _clip(raw_x)
+            y = _clip(raw_y)
+            if x.size == 0 or y.size == 0:
+                continue
+            has_data = True
+            ax.hexbin(x, y, gridsize=30, alpha=0.5, cmap=(
+                "Blues" if mech == "sizer" else "Oranges" if mech == "adder" else "Greys"
+            ), label=mech.capitalize(), mincnt=1)
+        if not has_data:
+            ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
+        ax.set_title(title, fontsize=11, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=10)
+        ax.set_ylabel(ylabel, fontsize=10)
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc="best", fontsize=8)
+
     fig, axes = plt.subplots(3, 3, figsize=(21, 15))
 
     _panel(axes[0, 0], "T", "T (FPT) — PDF", "T (dimensionless)")
@@ -3062,7 +3089,12 @@ def plot_pooled_dataset_overview(
     _panel(axes[0, 2], "xd", r"$x_d$ distribution", r"$x_d$ (dimensionless)")
     _panel(axes[1, 0], "xb", r"$x_b$ distribution", r"$x_b$ (dimensionless)")
     _panel(axes[1, 1], "alpha", r"$\alpha$ distribution", r"$\alpha$ (dimensionless)")
-    _panel(axes[1, 2], "alpha_T", r"$\alpha \cdot T$ distribution", r"$\alpha \cdot T$ (dimensionless)")
+    _scatter2d_panel(
+        axes[1, 2], "alpha_T", "xb",
+        r"$\alpha \cdot T$ vs $x_b$",
+        r"$\alpha \cdot T$ (dimensionless)",
+        r"$x_b$ (dimensionless)",
+    )
 
     mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"
     sig_title = r"$\sigma_u$ GT distribution (Adder shown as $2\sigma_u$)"
@@ -3251,6 +3283,33 @@ def plot_pooled_dataset_overview_physical(
         ax.grid(True, alpha=0.3)
         ax.legend(loc="lower right", fontsize=8)
 
+    def _scatter2d_panel(ax, key_x, key_y, title, xlabel, ylabel, *, mechs=("sizer", "adder", "unknown")):
+        """2-D density panel: hexbin per mechanism, overlaid with transparency."""
+        has_data = False
+        for mech in mechs:
+            raw_x = pooled[mech][key_x]
+            raw_y = pooled[mech][key_y]
+            mask = np.isfinite(raw_x) & np.isfinite(raw_y)
+            raw_x = raw_x[mask]
+            raw_y = raw_y[mask]
+            if raw_x.size == 0:
+                continue
+            x = _clip(raw_x)
+            y = _clip(raw_y)
+            if x.size == 0 or y.size == 0:
+                continue
+            has_data = True
+            ax.hexbin(x, y, gridsize=30, alpha=0.5, cmap=(
+                "Blues" if mech == "sizer" else "Oranges" if mech == "adder" else "Greys"
+            ), label=mech.capitalize(), mincnt=1)
+        if not has_data:
+            ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
+        ax.set_title(title, fontsize=11, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=10)
+        ax.set_ylabel(ylabel, fontsize=10)
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc="best", fontsize=8)
+
     fig, axes = plt.subplots(3, 3, figsize=(21, 15))
 
     _panel(axes[0, 0], "T", "T (FPT) — PDF", "T (physical units)")
@@ -3258,7 +3317,12 @@ def plot_pooled_dataset_overview_physical(
     _panel(axes[0, 2], "xd", r"$x_d$ distribution", r"$x_d$ (physical units)")
     _panel(axes[1, 0], "xb", r"$x_b$ distribution", r"$x_b$ (physical units)")
     _panel(axes[1, 1], "alpha", r"$\alpha$ distribution", r"$\alpha$ (physical units)")
-    _panel(axes[1, 2], "alpha_T", r"$\alpha \cdot T$ distribution", r"$\alpha \cdot T$ (physical units)")
+    _scatter2d_panel(
+        axes[1, 2], "alpha_T", "xb",
+        r"$\alpha \cdot T$ vs $x_b$",
+        r"$\alpha \cdot T$ (physical units)",
+        r"$x_b$ (physical units)",
+    )
 
     mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"
     sig_title = r"$\sigma_u$ GT distribution (Adder shown as $2\sigma_u$)"
