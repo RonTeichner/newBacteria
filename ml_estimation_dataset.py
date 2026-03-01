@@ -999,6 +999,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             obs_lfc, _gt_lfc, _ids_lfc = load_observations_and_gt(ds_path)
             _lfc_phi = []
             _lfc_xb = []
+            _lfc_alpha = []
             if normalize_per_lineage:
                 for i in range(obs_lfc.shape[0]):
                     try:
@@ -1009,6 +1010,7 @@ def plot_per_cell_ll_overlay_dataset_level(
                     if lin:
                         _lfc_phi.append((lin["alpha"] * lin["T"]).cpu().numpy())
                         _lfc_xb.append(lin["xb"].cpu().numpy())
+                        _lfc_alpha.append(lin["alpha"].cpu().numpy())
             else:
                 obs_n_lfc, _U0l, _T0l = normalize_dataset(obs_lfc)
                 for i in range(obs_n_lfc.shape[0]):
@@ -1016,16 +1018,19 @@ def plot_per_cell_ll_overlay_dataset_level(
                     if lin:
                         _lfc_phi.append((lin["alpha"] * lin["T"]).cpu().numpy())
                         _lfc_xb.append(lin["xb"].cpu().numpy())
+                        _lfc_alpha.append(lin["alpha"].cpu().numpy())
             if not _lfc_phi:
                 return None
             _phi_all = np.concatenate(_lfc_phi)
             _xb_all = np.concatenate(_lfc_xb)
-            _valid = np.isfinite(_phi_all) & np.isfinite(_xb_all) & (_xb_all > 0)
+            _alpha_all = np.concatenate(_lfc_alpha)
+            _valid = np.isfinite(_phi_all) & np.isfinite(_xb_all) & (_xb_all > 0) & (_alpha_all > 0)
             _phi_all = _phi_all[_valid]
             _xb_all = _xb_all[_valid]
+            _alpha_all = _alpha_all[_valid]
             if len(_phi_all) == 0:
                 return None
-            contribs = lfc_loglik_per_cell(_phi_all, _xb_all, beta_lfc, sigma2_lfc)
+            contribs = lfc_loglik_per_cell(_phi_all, _xb_all, beta_lfc, sigma2_lfc, _alpha_all)
             contribs = contribs[np.isfinite(contribs)]
             return contribs if len(contribs) > 0 else None
         except Exception:
@@ -2675,11 +2680,18 @@ def lfc_loglik_per_cell(
     xb: np.ndarray,
     beta: float,
     sigma2: float,
+    alpha: np.ndarray,
 ) -> np.ndarray:
     """
-    Per-cell LFC log-likelihood contributions.
+    Per-cell LFC log-likelihood contributions (density over T^k).
 
-    Model: phi^k ~ N(log(2) - beta * log(2 * xb^k), sigma2)
+    Model: T^k ~ N(mu_T^k, (sigma_T^k)^2)
+    where mu_T^k = (log(2) - beta * log(2 * xb^k)) / alpha^k
+    and (sigma_T^k)^2 = sigma2 / (alpha^k)^2.
+
+    Equivalently, phi^k = alpha^k * T^k satisfies
+      phi^k ~ N(log(2) - beta * log(2 * xb^k), sigma2).
+    The Jacobian term log(alpha^k) converts the density from phi^k to T^k.
 
     Parameters
     ----------
@@ -2687,6 +2699,7 @@ def lfc_loglik_per_cell(
     xb     : 1-D array, birth sizes per cell
     beta   : LFC slope parameter
     sigma2 : LFC variance (> 0)
+    alpha  : 1-D array, per-cell growth rates (alpha^k = phi^k / T^k)
 
     Returns
     -------
@@ -2694,7 +2707,8 @@ def lfc_loglik_per_cell(
     """
     phi = np.asarray(phi, dtype=float)
     xb  = np.asarray(xb,  dtype=float)
-    valid = np.isfinite(phi) & np.isfinite(xb) & (xb > 0)
+    alpha = np.asarray(alpha, dtype=float)
+    valid = np.isfinite(phi) & np.isfinite(xb) & (xb > 0) & (alpha > 0)
     ll = np.full_like(phi, np.nan)
     if not np.any(valid):
         return ll
@@ -2702,7 +2716,7 @@ def lfc_loglik_per_cell(
     log_2xb = np.log(np.maximum(2.0 * xb[valid], 1e-12))
     mean    = np.log(2.0) - float(beta) * log_2xb
     res     = (phi[valid] - mean) / np.sqrt(sigma2)
-    ll[valid] = -0.5 * np.log(2.0 * np.pi * sigma2) - 0.5 * res ** 2
+    ll[valid] = np.log(alpha[valid]) - 0.5 * np.log(2.0 * np.pi * sigma2) - 0.5 * res ** 2
     return ll
 
 
@@ -2713,56 +2727,67 @@ def _lfc_per_cell_contribs(
 ) -> np.ndarray:
     """Per-cell Gaussian log-pdf contributions for the LFC hypothesis.
 
-    phi^k = alpha^k * T^k ~ N(log(2) - beta * log(2 * x_b^k), sigma2_zeta)
+    T^k ~ N((log(2) - beta * log(2 * x_b^k)) / alpha^k, sigma2_zeta / (alpha^k)^2)
 
     Returns a 1-D numpy array of per-cell log-pdf values.
     """
     phi_list = []
     xb_list = []
+    alpha_list = []
     for lin in lineages:
         alpha = lin["alpha"].cpu().numpy()
         T = lin["T"].cpu().numpy()
         xb = lin["xb"].cpu().numpy()
         phi_list.append(alpha * T)
         xb_list.append(xb)
+        alpha_list.append(alpha)
 
     if len(phi_list) == 0:
         return np.array([], dtype=float)
 
     phi_all = np.concatenate(phi_list)
     xb_all = np.concatenate(xb_list)
+    alpha_all = np.concatenate(alpha_list)
 
-    valid = np.isfinite(phi_all) & np.isfinite(xb_all) & (xb_all > 0)
+    valid = np.isfinite(phi_all) & np.isfinite(xb_all) & (xb_all > 0) & (alpha_all > 0)
     phi_all = phi_all[valid]
     xb_all = xb_all[valid]
+    alpha_all = alpha_all[valid]
 
     if len(phi_all) == 0:
         return np.array([], dtype=float)
 
-    return lfc_loglik_per_cell(phi_all, xb_all, beta, sigma2_zeta)
+    return lfc_loglik_per_cell(phi_all, xb_all, beta, sigma2_zeta, alpha_all)
 
 
 def _build_lfc_data(lineages: List[Dict[str, torch.Tensor]]) -> Optional[dict]:
-    """Precompute phi = alpha*T and log(xb) arrays for LFC contour evaluation.
+    """Precompute phi = alpha*T, log(xb), and alpha arrays for LFC contour evaluation.
 
-    Returns dict with 'phi' and 'log_xb' arrays, or None if no valid data.
+    Returns dict with 'phi', 'log_xb', and 'alpha' arrays, or None if no valid data.
     """
     phi_parts = []
     xb_parts = []
+    alpha_parts = []
     for lin in lineages:
         alpha_np = lin["alpha"].cpu().numpy()
         T_np = lin["T"].cpu().numpy()
         xb_np = lin["xb"].cpu().numpy()
         phi_parts.append(alpha_np * T_np)
         xb_parts.append(xb_np)
+        alpha_parts.append(alpha_np)
     if not phi_parts:
         return None
     phi_all = np.concatenate(phi_parts)
     xb_all = np.concatenate(xb_parts)
-    valid = np.isfinite(phi_all) & np.isfinite(xb_all) & (xb_all > 0)
+    alpha_all = np.concatenate(alpha_parts)
+    valid = np.isfinite(phi_all) & np.isfinite(xb_all) & (xb_all > 0) & (alpha_all > 0)
     if not valid.any():
         return None
-    return {"phi": phi_all[valid], "log_xb": np.log(np.maximum(2.0 * xb_all[valid], 1e-12))}
+    return {
+        "phi": phi_all[valid],
+        "log_xb": np.log(np.maximum(2.0 * xb_all[valid], 1e-12)),
+        "alpha": alpha_all[valid],
+    }
 
 
 def _lfc_loglik_eval(
@@ -2777,12 +2802,13 @@ def _lfc_loglik_eval(
     ----------
     beta : LFC slope parameter
     sigma2_zeta : LFC variance parameter
-    lfc_data : dict with 'phi' and 'log_xb' arrays (from _build_lfc_data)
+    lfc_data : dict with 'phi', 'log_xb', and 'alpha' arrays (from _build_lfc_data)
     percentile : trimmed-mean threshold percentile
     """
     phi = lfc_data["phi"]
     xb = np.exp(lfc_data["log_xb"]) / 2.0
-    contribs = lfc_loglik_per_cell(phi, xb, beta, sigma2_zeta)
+    alpha = lfc_data["alpha"]
+    contribs = lfc_loglik_per_cell(phi, xb, beta, sigma2_zeta, alpha)
     fin = contribs[np.isfinite(contribs)]
     if len(fin) == 0:
         return -1e30
@@ -2798,7 +2824,7 @@ def fit_lfc_mle_dataset(
 ) -> Tuple[float, Optional[Tuple[float, float]]]:
     """MLE for the LFC hypothesis using a two-stage 100x100 coarse-to-fine grid search.
 
-    phi^k = alpha^k * T^k ~ N(log(2) - beta * log(2 * x_b^k), sigma2_zeta)
+    T^k ~ N((log(2) - beta * log(2 * x_b^k)) / alpha^k, sigma2_zeta / (alpha^k)^2)
 
     Parameters
     ----------
