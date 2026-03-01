@@ -1025,11 +1025,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             _xb_all = _xb_all[_valid]
             if len(_phi_all) == 0:
                 return None
-            _sigma2 = max(sigma2_lfc, 1e-12)
-            _log_2xb = np.log(np.maximum(2.0 * _xb_all, 1e-12))
-            _mean = np.log(2.0) - beta_lfc * _log_2xb
-            _res = (_phi_all - _mean) / np.sqrt(_sigma2)
-            contribs = -0.5 * np.log(2.0 * np.pi * _sigma2) - 0.5 * _res ** 2
+            contribs = lfc_loglik_per_cell(_phi_all, _xb_all, beta_lfc, sigma2_lfc)
             contribs = contribs[np.isfinite(contribs)]
             return contribs if len(contribs) > 0 else None
         except Exception:
@@ -2674,6 +2670,42 @@ def fit_theta_mle_dataset(
 # -----------------------------
 # LFC hypothesis
 # -----------------------------
+def lfc_loglik_per_cell(
+    phi: np.ndarray,
+    xb: np.ndarray,
+    beta: float,
+    sigma2: float,
+) -> np.ndarray:
+    """
+    Per-cell LFC log-likelihood contributions.
+
+    Model: phi^k ~ N(log(2) - beta * log(2 * xb^k), sigma2)
+
+    Parameters
+    ----------
+    phi    : 1-D array, pre-computed alpha*T per cell
+    xb     : 1-D array, birth sizes per cell
+    beta   : LFC slope parameter
+    sigma2 : LFC variance (> 0)
+
+    Returns
+    -------
+    ll : 1-D numpy array of per-cell log-likelihoods (NaN for invalid cells)
+    """
+    phi = np.asarray(phi, dtype=float)
+    xb  = np.asarray(xb,  dtype=float)
+    valid = np.isfinite(phi) & np.isfinite(xb) & (xb > 0)
+    ll = np.full_like(phi, np.nan)
+    if not np.any(valid):
+        return ll
+    sigma2 = max(float(sigma2), 1e-12)
+    log_2xb = np.log(np.maximum(2.0 * xb[valid], 1e-12))
+    mean    = np.log(2.0) - float(beta) * log_2xb
+    res     = (phi[valid] - mean) / np.sqrt(sigma2)
+    ll[valid] = -0.5 * np.log(2.0 * np.pi * sigma2) - 0.5 * res ** 2
+    return ll
+
+
 def _lfc_per_cell_contribs(
     lineages: List[Dict[str, torch.Tensor]],
     beta: float,
@@ -2707,11 +2739,7 @@ def _lfc_per_cell_contribs(
     if len(phi_all) == 0:
         return np.array([], dtype=float)
 
-    sigma2 = max(float(sigma2_zeta), 1e-12)
-    log_2xb = np.log(np.maximum(2.0 * xb_all, 1e-12))
-    mean = np.log(2.0) - float(beta) * log_2xb
-    residuals = (phi_all - mean) / np.sqrt(sigma2)
-    return -0.5 * np.log(2.0 * np.pi * sigma2) - 0.5 * residuals ** 2
+    return lfc_loglik_per_cell(phi_all, xb_all, beta, sigma2_zeta)
 
 
 def _build_lfc_data(lineages: List[Dict[str, torch.Tensor]]) -> Optional[dict]:
@@ -2753,11 +2781,8 @@ def _lfc_loglik_eval(
     percentile : trimmed-mean threshold percentile
     """
     phi = lfc_data["phi"]
-    log_xb = lfc_data["log_xb"]
-    sigma2 = max(float(sigma2_zeta), 1e-12)
-    mean = np.log(2.0) - float(beta) * log_xb
-    residuals = (phi - mean) / np.sqrt(sigma2)
-    contribs = -0.5 * np.log(2.0 * np.pi * sigma2) - 0.5 * residuals ** 2
+    xb = np.exp(lfc_data["log_xb"]) / 2.0
+    contribs = lfc_loglik_per_cell(phi, xb, beta, sigma2_zeta)
     fin = contribs[np.isfinite(contribs)]
     if len(fin) == 0:
         return -1e30
