@@ -3380,6 +3380,8 @@ def train_mlp_NLL(
                     nn.Linear(d, head_hidden),
                     nn.LeakyReLU(),
                     nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
+                    nn.Linear(head_hidden, head_hidden),
+                    nn.LeakyReLU(),
                     nn.Linear(head_hidden, 1),
                 )
 
@@ -3401,7 +3403,7 @@ def train_mlp_NLL(
         batch_size=batch_size, shuffle=False, drop_last=False,
     )
 
-    head_hidden = 32
+    head_hidden = 64
     model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, head_hidden=head_hidden, dropout=dropout, out_dim=3).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
     loss_fn = nn.MSELoss()
@@ -4552,7 +4554,7 @@ Examples:
                     mechanism, dirs,
                     val_frac=0.2,
                     hidden_sizes=(128, 128, 64),
-                    lr=3e-4,
+                    lr=1e-3,
                     weight_decay=1e-5,
                     dropout=0.02,
                     batch_size=64,
