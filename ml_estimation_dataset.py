@@ -2911,9 +2911,9 @@ def plot_pooled_dataset_overview(
 
     # Collect pooled data per mechanism
     pooled = {
-        "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
-        "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
-        "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
     }
 
     n_cells_per_mech = {"sizer": 0, "adder": 0, "unknown": 0}
@@ -2953,10 +2953,12 @@ def plot_pooled_dataset_overview(
         alpha_v = np.log(xd_v / xb_v) / T_v
         alpha_v = np.clip(alpha_v, 1e-8, alpha_cap)
 
+        alpha_T_v = alpha_v * T_v
         pooled[mech]["T"].append(T_v)
         pooled[mech]["xb"].append(xb_v)
         pooled[mech]["xd"].append(xd_v)
         pooled[mech]["alpha"].append(alpha_v)
+        pooled[mech]["alpha_T"].append(alpha_T_v)
         n_cells_per_mech[mech] += int(T_v.size)
 
         # GT parameters (per lineage, dimensionless)
@@ -3060,7 +3062,7 @@ def plot_pooled_dataset_overview(
     _panel(axes[0, 2], "xd", r"$x_d$ distribution", r"$x_d$ (dimensionless)")
     _panel(axes[1, 0], "xb", r"$x_b$ distribution", r"$x_b$ (dimensionless)")
     _panel(axes[1, 1], "alpha", r"$\alpha$ distribution", r"$\alpha$ (dimensionless)")
-    axes[1, 2].axis("off")  # panel (2,3) left empty
+    _panel(axes[1, 2], "alpha_T", r"$\alpha \cdot T$ distribution", r"$\alpha \cdot T$ (dimensionless)")
 
     mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"
     sig_title = r"$\sigma_u$ GT distribution (Adder shown as $2\sigma_u$)"
@@ -3103,9 +3105,9 @@ def plot_pooled_dataset_overview_physical(
 
     # Collect pooled data per mechanism
     pooled = {
-        "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
-        "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
-        "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
     }
 
     n_cells_per_mech = {"sizer": 0, "adder": 0, "unknown": 0}
@@ -3144,10 +3146,12 @@ def plot_pooled_dataset_overview_physical(
         alpha_v = np.log(xd_v / xb_v) / T_v
         alpha_v = np.clip(alpha_v, 1e-8, alpha_cap)
 
+        alpha_T_v = alpha_v * T_v
         pooled[mech]["T"].append(T_v)
         pooled[mech]["xb"].append(xb_v)
         pooled[mech]["xd"].append(xd_v)
         pooled[mech]["alpha"].append(alpha_v)
+        pooled[mech]["alpha_T"].append(alpha_T_v)
         n_cells_per_mech[mech] += int(T_v.size)
 
         # GT parameters (per lineage, physical units)
@@ -3254,7 +3258,7 @@ def plot_pooled_dataset_overview_physical(
     _panel(axes[0, 2], "xd", r"$x_d$ distribution", r"$x_d$ (physical units)")
     _panel(axes[1, 0], "xb", r"$x_b$ distribution", r"$x_b$ (physical units)")
     _panel(axes[1, 1], "alpha", r"$\alpha$ distribution", r"$\alpha$ (physical units)")
-    axes[1, 2].axis("off")  # panel (2,3) left empty
+    _panel(axes[1, 2], "alpha_T", r"$\alpha \cdot T$ distribution", r"$\alpha \cdot T$ (physical units)")
 
     mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"
     sig_title = r"$\sigma_u$ GT distribution (Adder shown as $2\sigma_u$)"
