@@ -736,7 +736,7 @@ def plot_cs_and_lineage(ts, samples, observations, xlabel, ylabel, title='', mec
         plt.savefig(filename, dpi=150)
         plt.close()
     
-def get_divisionTime(xb, t_xb, cs, ts, gamma_shape, gamma_scale, mechanismType, alpha=None):
+def get_divisionTime(xb, t_xb, cs, ts, gamma_shape, gamma_scale, mechanismType, alpha=None, LFC_beta=None, LFC_sigma2_zeta=None):
 
   #alpha = 0.0235 + (0.0235*0.005)*np.random.randn()
   if alpha is None:
@@ -747,14 +747,20 @@ def get_divisionTime(xb, t_xb, cs, ts, gamma_shape, gamma_scale, mechanismType, 
     xd_plus_idx = np.where(x >= cs)[0][0]
   elif mechanismType == 'adder':
     xd_plus_idx = np.where(x-xb >= cs)[0][0]
-  xd_plus, xd_minus = x[xd_plus_idx], x[xd_plus_idx-1]
-  cs_plus, cs_minus = cs[xd_plus_idx], cs[xd_plus_idx-1]
-  ts_plus, ts_minus = ts[xd_plus_idx], ts[xd_plus_idx-1]
-
-  ts_highRes = np.arange(ts_minus, ts_plus, 1e-3)
-  x_highRes = xd_minus*np.exp(alpha*(ts_highRes-ts_minus))
-  cs_highRes = (cs_plus-cs_minus)/(ts_plus-ts_minus)*(ts_highRes-ts_minus) + cs_minus
-  t_xd = ts_highRes[np.argmin(np.abs(cs_highRes-x_highRes))]
+  
+      
+  
+  if mechanismType in ['sizer', 'adder']:
+      xd_plus, xd_minus = x[xd_plus_idx], x[xd_plus_idx-1]
+      cs_plus, cs_minus = cs[xd_plus_idx], cs[xd_plus_idx-1]
+      ts_plus, ts_minus = ts[xd_plus_idx], ts[xd_plus_idx-1]
+      ts_highRes = np.arange(ts_minus, ts_plus, 1e-3)
+      x_highRes = xd_minus*np.exp(alpha*(ts_highRes-ts_minus))
+      cs_highRes = (cs_plus-cs_minus)/(ts_plus-ts_minus)*(ts_highRes-ts_minus) + cs_minus
+      t_xd = ts_highRes[np.argmin(np.abs(cs_highRes-x_highRes))]
+  else:
+      t_xd = (np.log(2) - LFC_beta*np.log(2*xb) + np.sqrt(LFC_sigma2_zeta)*np.random.randn())/alpha + t_xb
+  
   xd = xb*np.exp(alpha*(t_xd - t_xb))
     
   return t_xd, xd
@@ -1340,7 +1346,7 @@ def ou_generate_paths_on_grid(
 def createLineages(
     mu_eta, sigma_eta, gamma_shape, gamma_scale,
     mu_u, sigma_u, tau_u,
-    nGenerations, batch_size, mechanismType,
+    nGenerations, batch_size, mechanismType, LFC_beta=None, LFC_sigma2_zeta=None,
     noiseLess=False, sdeRes='adaptive', dimensionless=False  # kept for compatibility; unused now
 ):
     if not dimensionless:
@@ -1355,44 +1361,47 @@ def createLineages(
 
     device = "cpu"  # or "cuda" if you want; just keep get_divisionTime in mind.
 
-    # --- Sample initial u0 like your original code (normal with rejection for u0>0) ---
-    u0 = mu_u + sigma_u * torch.randn(batch_size, device=device)
-    while (u0 <= 0).any():
-        bad = (u0 <= 0)
-        u0[bad] = mu_u + sigma_u * torch.randn(int(bad.sum().item()), device=device)
+    if mechanismType in ['sizer', 'adder']:
+        # --- Sample initial u0 like your original code (normal with rejection for u0>0) ---
+        u0 = mu_u + sigma_u * torch.randn(batch_size, device=device)
+        while (u0 <= 0).any():
+            bad = (u0 <= 0)
+            u0[bad] = mu_u + sigma_u * torch.randn(int(bad.sum().item()), device=device)
+    
+        # --- Generate OU paths exactly on ts ---
+        # Note: This generates u of shape (len(ts), batch_size).
+        u = ou_generate_paths_on_grid(u0=u0, mu=mu_u, sigma=sigma_u, tau=tau_u, ts=ts, device=device)
 
-    # --- Generate OU paths exactly on ts ---
-    # Note: This generates u of shape (len(ts), batch_size).
-    u = ou_generate_paths_on_grid(
-        u0=u0,
-        mu=mu_u, sigma=sigma_u, tau=tau_u,
-        ts=ts,
-        device=device
-    )
-
-    # Optional: your original code rejects *entire simulations* if any u<=0 anywhere.
-    # That is expensive and biases the process. If you want to preserve it, uncomment below.
-    # while (u <= 0).any():
-    #     u0 = mu_u + sigma_u * torch.randn(batch_size, device=device)
-    #     while (u0 <= 0).any():
-    #         bad = (u0 <= 0)
-    #         u0[bad] = mu_u + sigma_u * torch.randn(int(bad.sum().item()), device=device)
-    #     u = ou_generate_paths_on_grid(u0=u0, mu=mu_u, sigma=sigma_u, tau=tau_u, ts=ts, device=device)
-
-    # Convert to numpy for downstream code (get_divisionTime uses numpy operations)
-    u_np = u.detach().cpu().numpy()
+        # Optional: your original code rejects *entire simulations* if any u<=0 anywhere.
+        # That is expensive and biases the process. If you want to preserve it, uncomment below.
+        # while (u <= 0).any():
+        #     u0 = mu_u + sigma_u * torch.randn(batch_size, device=device)
+        #     while (u0 <= 0).any():
+        #         bad = (u0 <= 0)
+        #         u0[bad] = mu_u + sigma_u * torch.randn(int(bad.sum().item()), device=device)
+        #     u = ou_generate_paths_on_grid(u0=u0, mu=mu_u, sigma=sigma_u, tau=tau_u, ts=ts, device=device)
+    
+        # Convert to numpy for downstream code (get_divisionTime uses numpy operations)
+        u_np = u.detach().cpu().numpy()
+    else:
+        u_np = None
 
     observations = np.zeros((batch_size, int(nGenerations), 4))  # [f, xb, xd, T]
 
     for l in range(batch_size):
-        #print(f'lineage {l}')
-        single_cs_series = u_np[:, l]  # length len(ts)
-        u0_lineage = single_cs_series[0]
+        if mechanismType in ['sizer', 'adder']:
+            #print(f'lineage {l}')
+            single_cs_series = u_np[:, l]  # length len(ts)
+            u0_lineage = single_cs_series[0]
+        elif mechanismType in ['LFC']:
+            mu_u, sigma_u = 1.0, 0.1 #
+            u0_lineage = mu_u + sigma_u*np.random.randn()
+            single_cs_series = None
 
         for g in range(int(nGenerations)):
             if g == 0:
                 f = mu_eta
-                if mechanismType == 'sizer':
+                if mechanismType in ['sizer', 'LFC']:
                     xd = u0_lineage
                     xb = 0.5 * u0_lineage
                 elif mechanismType == 'adder':
@@ -1418,16 +1427,9 @@ def createLineages(
                 t_xb = initBacteria_t_xb + observations[l, :g, 3].sum()
 
                 if noiseLess:
-                    t_xd, xd = get_divisionTime(
-                        xb, t_xb, single_cs_series, ts,
-                        gamma_shape, gamma_scale, mechanismType,
-                        alpha=gamma_shape * gamma_scale
-                    )
+                    t_xd, xd = get_divisionTime(xb, t_xb, single_cs_series, ts, gamma_shape, gamma_scale, mechanismType, alpha=gamma_shape * gamma_scale)
                 else:
-                    t_xd, xd = get_divisionTime(
-                        xb, t_xb, single_cs_series, ts,
-                        gamma_shape, gamma_scale, mechanismType
-                    )
+                    t_xd, xd = get_divisionTime(xb, t_xb, single_cs_series, ts, gamma_shape, gamma_scale, mechanismType, LFC_beta=LFC_beta, LFC_sigma2_zeta=LFC_sigma2_zeta)
 
             observations[l, g] = np.array([f, xb, xd, t_xd - t_xb])
 

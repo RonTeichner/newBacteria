@@ -21,13 +21,13 @@ sigma_eta = 0.05
 outputDir = '/Users/ron.teichner/Library/CloudStorage/OneDrive-Technion/Dropbox/KuheliBacteria/datasets for paper/Synthetic_data/'
 
 nGenerations_all = [25]
-nLineages = 20
-repeatTimes = 1
+nLineages = 50
+repeatTimes = 50
 
 enable_sample_params = True
 enable_singeSetPerDataset = True
 enable_createLineages = True
-enable_constantThr = True
+enable_constantThr = False
 
 
 if enable_constantThr:
@@ -42,8 +42,8 @@ for nGenerations in nGenerations_all:
         csv_path_sizer = '/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/datasets_theta_u_estimates_dimensionless_sizer.csv'
         csv_path_adder = '/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/datasets_theta_u_estimates_dimensionless_adder.csv'
         
-        for mechanismType in ['sizer', 'adder']:
-            if mechanismType == 'sizer':
+        for mechanismType in ['sizer', 'adder', 'LFC']:
+            if mechanismType in ['sizer','LFC']:
                 csv_path = csv_path_sizer
             elif mechanismType == 'adder':
                 csv_path = csv_path_adder
@@ -51,7 +51,8 @@ for nGenerations in nGenerations_all:
             for r in range(repeatTimes):
                 
                 if enable_singeSetPerDataset:
-                    sampled_params = draw_param_set_from_csv(csv_path, mechanismType)
+                    
+                    sampled_params = draw_param_set_from_csv(csv_path, 'sizer' if mechanismType=='LFC' else mechanismType)
                     
                     
                     
@@ -69,13 +70,19 @@ for nGenerations in nGenerations_all:
                     if enable_constantThr:
                         sigma_u = 1e-1
                         tau_u = 1e-1
-                    
                     print(f'mechanismType={mechanismType}, r={r}, mu_u={mu_u}, sigma_u={sigma_u}, tau_u={tau_u}')
+                        
+                    if mechanismType in ['LFC']:
+                        beta = np.random.rand()
+                        sigma2_zeta = 0.02*np.random.rand()
+                    
+                    
                 
                 for b in range(nLineages):
                     
                     if not enable_singeSetPerDataset:
-                        sampled_params = draw_param_set_from_csv(csv_path, mechanismType)
+                        
+                        sampled_params = draw_param_set_from_csv(csv_path, 'sizer' if mechanismType=='LFC' else mechanismType)
                         
                         
                         
@@ -95,6 +102,10 @@ for nGenerations in nGenerations_all:
                             tau_u = 12
                         
                         print(f'mechanismType={mechanismType}, r={r}, lineage={b}, mu_u={mu_u}, sigma_u={sigma_u}, tau_u={tau_u}')
+                        
+                        if mechanismType in ['LFC']:
+                            beta = np.random.rand()
+                            sigma2_zeta = 0.02*np.random.rand()
                     
                     
                     
@@ -105,15 +116,21 @@ for nGenerations in nGenerations_all:
                             nGenerations=nGenerations,
                             batch_size=1,
                             mechanismType=mechanismType,
+                            LFC_beta=beta, LFC_sigma2_zeta=sigma2_zeta,
                             dimensionless=True)
                     
                         if b == 0:
                             observations_all = np.zeros((nLineages, nGenerations, observations.shape[2]))
-                            u_all = np.zeros((u.shape[0], nLineages))
+                            if mechanismType in ['sizer', 'adder']:
+                                u_all = np.zeros((u.shape[0], nLineages))
                             gt_theta_u_list = list()
                         
                         observations_all[b] = observations[0]
-                        u_all[:,b] = u[:,0]
+                        if mechanismType in ['sizer', 'adder']:
+                            u_all[:,b] = u[:,0]
+                        else:
+                            u_all = None
+                            
                         gt_theta_u_list.append({'mu_u': mu_u, 'sigma_u': sigma_u, 'tau_u': tau_u})
                         
                         if False:
