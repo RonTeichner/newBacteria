@@ -1386,6 +1386,8 @@ class MLP(nn.Module):
                 nn.Linear(d, head_hidden),
                 nn.LeakyReLU(),
                 nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
+                nn.Linear(head_hidden, head_hidden),
+                nn.LeakyReLU(),
                 nn.Linear(head_hidden, 1),
             )
 
