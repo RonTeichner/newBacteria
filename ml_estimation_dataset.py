@@ -3754,18 +3754,20 @@ def plot_loglik_contours_around_mle_per_dataset(
                     Z_lfc[i, j] = _lfc_loglik_eval_local(X_lfc[i, j], Y_lfc[i, j], lfc_data)
             if plot_delta_ll:
                 Z_lfc = Z_lfc - ll0_lfc
-            # Clip colour range to a meaningful ΔLL window so that the full
-            # colourmap is distributed over the region of interest rather than
+            # Use a data-driven quantile to set vmin so the colormap is
+            # distributed over the interesting (high-LL) region rather than
             # the flat tail far from the MLE.
-            _delta_ll_floor = -50.0
-            if plot_delta_ll:
-                _z_lfc_lo = _delta_ll_floor
-                _z_lfc_hi = 0.0
+            _lfc_vmin_pct = 75.0  # show detail in the top (100 - 75) = 25% of the LL range
+            _z_lfc_finite = Z_lfc[np.isfinite(Z_lfc)]
+            if _z_lfc_finite.size > 0:
+                _z_lfc_vmin = float(np.percentile(_z_lfc_finite, _lfc_vmin_pct))
+                _z_lfc_vmax = float(np.nanmax(Z_lfc))
+                if _z_lfc_vmax <= _z_lfc_vmin:
+                    _z_lfc_vmin = _z_lfc_vmax - 1.0  # fallback: ensure non-zero range
             else:
-                _z_lfc_hi = float(np.nanmax(Z_lfc))
-                _z_lfc_lo = _z_lfc_hi + _delta_ll_floor
-            _lfc_explicit_levels = np.linspace(_z_lfc_lo, _z_lfc_hi, int(levels))
-            Z_lfc_plot = np.clip(Z_lfc, _z_lfc_lo, _z_lfc_hi)
+                _z_lfc_vmin, _z_lfc_vmax = float(np.nanmin(Z_lfc)), float(np.nanmax(Z_lfc))
+            _lfc_explicit_levels = np.linspace(_z_lfc_vmin, _z_lfc_vmax, int(levels))
+            Z_lfc_plot = np.clip(Z_lfc, _z_lfc_vmin, _z_lfc_vmax)
             cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc_plot, levels=_lfc_explicit_levels, extend="min")
             axes[2, 0].plot([beta0], [sigma2_0], "k*", ms=10, label="MLE")
             axes[2, 0].set_xlabel("β (LFC slope)")
@@ -4174,18 +4176,20 @@ def plot_loglik_contours_full_bounds_per_dataset(
                     Z_lfc[i, j] = _lfc_loglik_eval_fb(X_lfc[i, j], Y_lfc[i, j], lfc_data)
             if plot_delta_ll:
                 Z_lfc = Z_lfc - ll0_lfc
-            # Clip colour range to a meaningful ΔLL window so that the full
-            # colourmap is distributed over the region of interest rather than
+            # Use a data-driven quantile to set vmin so the colormap is
+            # distributed over the interesting (high-LL) region rather than
             # the flat tail far from the MLE.
-            _delta_ll_floor = -50.0
-            if plot_delta_ll:
-                _z_lfc_lo = _delta_ll_floor
-                _z_lfc_hi = 0.0
+            _lfc_vmin_pct = 75.0  # show detail in the top (100 - 75) = 25% of the LL range
+            _z_lfc_finite = Z_lfc[np.isfinite(Z_lfc)]
+            if _z_lfc_finite.size > 0:
+                _z_lfc_vmin = float(np.percentile(_z_lfc_finite, _lfc_vmin_pct))
+                _z_lfc_vmax = float(np.nanmax(Z_lfc))
+                if _z_lfc_vmax <= _z_lfc_vmin:
+                    _z_lfc_vmin = _z_lfc_vmax - 1.0  # fallback: ensure non-zero range
             else:
-                _z_lfc_hi = float(np.nanmax(Z_lfc))
-                _z_lfc_lo = _z_lfc_hi + _delta_ll_floor
-            _lfc_explicit_levels = np.linspace(_z_lfc_lo, _z_lfc_hi, int(levels))
-            Z_lfc_plot = np.clip(Z_lfc, _z_lfc_lo, _z_lfc_hi)
+                _z_lfc_vmin, _z_lfc_vmax = float(np.nanmin(Z_lfc)), float(np.nanmax(Z_lfc))
+            _lfc_explicit_levels = np.linspace(_z_lfc_vmin, _z_lfc_vmax, int(levels))
+            Z_lfc_plot = np.clip(Z_lfc, _z_lfc_vmin, _z_lfc_vmax)
             cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc_plot, levels=_lfc_explicit_levels, extend="min")
             axes[2, 0].plot([beta0], [sigma2_0], "k*", ms=10, label="MLE")
             axes[2, 0].set_xlabel("β (LFC slope)")
