@@ -3754,6 +3754,14 @@ def plot_loglik_contours_around_mle_per_dataset(
                     Z_lfc[i, j] = _lfc_loglik_eval_local(X_lfc[i, j], Y_lfc[i, j], lfc_data)
             if plot_delta_ll:
                 Z_lfc = Z_lfc - ll0_lfc
+            # Save Z_lfc grid to CSV for inspection
+            _lfc_csv_path = os.path.join(os.path.dirname(out_path), "lfc_contour_grid.csv")
+            _lfc_df = pd.DataFrame({
+                "beta": X_lfc.ravel(),
+                "sigma2_zeta": Y_lfc.ravel(),
+                "Z_lfc": Z_lfc.ravel(),
+            })
+            _lfc_df.to_csv(_lfc_csv_path, index=False)
             _z_lfc_finite = Z_lfc[np.isfinite(Z_lfc)]
             _vmin_lfc = float(np.percentile(_z_lfc_finite, 1)) if _z_lfc_finite.size > 0 else float(np.nanmin(Z_lfc))
             _vmax_lfc = float(np.percentile(_z_lfc_finite, 99)) if _z_lfc_finite.size > 0 else float(np.nanmax(Z_lfc))
