@@ -4773,7 +4773,8 @@ def main():
                     "gt_sigma_u_dim": gt_sig_dim,
                 })
     
-                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={ll_fptd:.3f if np.isfinite(ll_fptd) else ll_fptd}")
+                _ll_fptd_str = f"{ll_fptd:.3f}" if np.isfinite(ll_fptd) else str(ll_fptd)
+                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={_ll_fptd_str}")
     
             # Write CSV
             out_df = pd.DataFrame(rows)
