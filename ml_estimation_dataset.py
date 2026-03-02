@@ -3754,7 +3754,10 @@ def plot_loglik_contours_around_mle_per_dataset(
                     Z_lfc[i, j] = _lfc_loglik_eval_local(X_lfc[i, j], Y_lfc[i, j], lfc_data)
             if plot_delta_ll:
                 Z_lfc = Z_lfc - ll0_lfc
-            cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc, levels=levels)
+            _z_lfc_finite = Z_lfc[np.isfinite(Z_lfc)]
+            _vmin_lfc = float(np.percentile(_z_lfc_finite, 1)) if _z_lfc_finite.size > 0 else float(np.nanmin(Z_lfc))
+            _vmax_lfc = float(np.percentile(_z_lfc_finite, 99)) if _z_lfc_finite.size > 0 else float(np.nanmax(Z_lfc))
+            cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc, levels=levels, vmin=_vmin_lfc, vmax=_vmax_lfc)
             axes[2, 0].plot([beta0], [sigma2_0], "k*", ms=10, label="MLE")
             axes[2, 0].set_xlabel("β (LFC slope)")
             axes[2, 0].set_ylabel("σ²_ζ (LFC variance)")
