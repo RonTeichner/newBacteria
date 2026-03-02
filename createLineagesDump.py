@@ -130,8 +130,11 @@ for nGenerations in nGenerations_all:
                             u_all[:,b] = u[:,0]
                         else:
                             u_all = None
-                            
-                        gt_theta_u_list.append({'mu_u': mu_u, 'sigma_u': sigma_u, 'tau_u': tau_u})
+                        
+                        if mechanismType in ['LFC']:
+                            gt_theta_u_list.append({'mu_u': mu_u, 'sigma_u': sigma_u, 'tau_u': tau_u, 'beta': beta, 'sigma2_zeta': sigma2_zeta})
+                        else:
+                            gt_theta_u_list.append({'mu_u': mu_u, 'sigma_u': sigma_u, 'tau_u': tau_u})
                         
                         if False:
                             plot_complete_lineage_from_createLineages(
