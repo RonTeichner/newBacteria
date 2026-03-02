@@ -2626,7 +2626,14 @@ def deduce_theta_bounds(csv_sizer: str, prefer_bootstrap: bool = True, dataset_f
 # Likelihood: per lineage tensors
 # -----------------------------
 def lineage_tensors(obs_lin: np.ndarray, device: torch.device, alpha_cap: float = 50.0) -> Dict[str, torch.Tensor]:
-    """Extract xb, xd, T and derived alpha, delta for a lineage. Also extracts f (birth fraction)."""
+    """Extract xb, xd, T and derived alpha, delta for a lineage.
+
+    Also extracts f (birth fraction) from obs_lin[:, 0].
+    f is a dimensionless ratio in (0, 1] representing the fraction of the mother cell
+    assigned to this daughter at birth. When the input f column contains NaN values
+    (e.g., datasets without an f column), f is preserved as NaN in the output and
+    the FPTD model will be skipped for those cells.
+    """
     f_raw = obs_lin[:, 0].astype(float)
     xb = obs_lin[:, 1].astype(float)
     xd = obs_lin[:, 2].astype(float)
@@ -3223,7 +3230,7 @@ def fptd_loglik_per_cell(
     log_xb = np.log(np.maximum(xb_v, eps))
     log_alpha = np.log(np.maximum(alpha_v, eps))
 
-    feats_np = np.stack([f_v, xb_v, alpha_v, log_f, log_xb, log_alpha], axis=1)  # (M, 6)
+    feats_np = np.stack([f_v, xb_v, alpha_v, log_f, log_xb, log_alpha], axis=1)  # (M, 6) where M = number of valid cells
     feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
 
     with torch.no_grad():
@@ -4766,7 +4773,7 @@ def main():
                     "gt_sigma_u_dim": gt_sig_dim,
                 })
     
-                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={ll_fptd}")
+                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={ll_fptd:.3f if np.isfinite(ll_fptd) else ll_fptd}")
     
             # Write CSV
             out_df = pd.DataFrame(rows)
