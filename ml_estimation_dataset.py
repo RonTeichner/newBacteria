@@ -3761,11 +3761,40 @@ def plot_loglik_contours_around_mle_per_dataset(
                 "sigma2_zeta": Y_lfc.ravel(),
                 "Z_lfc": Z_lfc.ravel(),
             })
-            _lfc_df.to_csv(_lfc_csv_path, index=False)
+            
+            # ── LFC subplot: restrict axes and colormap to the region where Z_lfc ∈ [-1, 0] ──
             _z_lfc_finite = Z_lfc[np.isfinite(Z_lfc)]
-            _vmin_lfc = float(np.percentile(_z_lfc_finite, 1)) if _z_lfc_finite.size > 0 else float(np.nanmin(Z_lfc))
-            _vmax_lfc = float(np.percentile(_z_lfc_finite, 99)) if _z_lfc_finite.size > 0 else float(np.nanmax(Z_lfc))
-            cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc, levels=levels, vmin=_vmin_lfc, vmax=_vmax_lfc)
+            
+            # Find the beta/sigma2 ranges where at least one grid value is in [-1, 0]
+            _mask = (Z_lfc >= -1.0) & (Z_lfc <= 0.0)  # shape: (n_sigma2, n_beta)
+            
+            if _mask.any():
+                # Indices along each axis where the mask is satisfied
+                _row_idx, _col_idx = np.where(_mask)
+                _beta_min   = float(X_lfc[_row_idx, _col_idx].min())
+                _beta_max   = float(X_lfc[_row_idx, _col_idx].max())
+                _sig2_min   = float(Y_lfc[_row_idx, _col_idx].min())
+                _sig2_max   = float(Y_lfc[_row_idx, _col_idx].max())
+            else:
+                # Fallback: use full grid range
+                _beta_min, _beta_max = float(X_lfc.min()), float(X_lfc.max())
+                _sig2_min, _sig2_max = float(Y_lfc.min()), float(Y_lfc.max())
+            
+            # Clip colormap and levels to [-1, 0]
+            _vmin_lfc   = -1.0
+            _vmax_lfc   =  0.0
+            _levels_lfc = np.linspace(_vmin_lfc, _vmax_lfc, 60)
+            
+            cs_lfc = axes[2, 0].contourf(
+                X_lfc, Y_lfc, Z_lfc,
+                levels=_levels_lfc,
+                vmin=_vmin_lfc, vmax=_vmax_lfc,
+                extend="min",          # values < -1 get the lowest color, not blank
+            )
+            # Zoom axes into the meaningful region
+            axes[2, 0].set_xlim(_beta_min, _beta_max)
+            axes[2, 0].set_ylim(_sig2_min, _sig2_max)
+            
             axes[2, 0].plot([beta0], [sigma2_0], "k*", ms=10, label="MLE")
             axes[2, 0].set_xlabel("β (LFC slope)")
             axes[2, 0].set_ylabel("σ²_ζ (LFC variance)")
