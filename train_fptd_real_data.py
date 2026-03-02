@@ -514,7 +514,7 @@ def parse_args():
     )
     parser.add_argument(
         "--outdir",
-        default="results/fptd_net",
+        default="distribution_analysis_results/fptd_net",
         help="Output directory for model, scalers, and plots.",
     )
     parser.add_argument("--epochs", type=int, default=500)
