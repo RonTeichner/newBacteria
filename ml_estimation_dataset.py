@@ -3094,16 +3094,17 @@ def plot_pooled_dataset_overview(
 
     Returns the path to the saved figure.
     """
-    colors = {"sizer": "steelblue", "adder": "darkorange", "unknown": "gray"}
+    colors = {"sizer": "steelblue", "adder": "darkorange", "unknown": "gray", "lfc": "tab:green"}
 
     # Collect pooled data per mechanism
     pooled = {
         "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
         "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
         "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "lfc": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
     }
 
-    n_cells_per_mech = {"sizer": 0, "adder": 0, "unknown": 0}
+    n_cells_per_mech = {"sizer": 0, "adder": 0, "unknown": 0, "lfc": 0}
 
     if names is None:
         names = [Path(p).name for p in dataset_paths]
@@ -3320,16 +3321,17 @@ def plot_pooled_dataset_overview_physical(
 
     Returns the path to the saved figure.
     """
-    colors = {"sizer": "steelblue", "adder": "darkorange", "unknown": "gray"}
+    colors = {"sizer": "steelblue", "adder": "darkorange", "unknown": "gray", "lfc": "tab:green"}
 
     # Collect pooled data per mechanism
     pooled = {
         "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
         "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
         "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "lfc": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
     }
 
-    n_cells_per_mech = {"sizer": 0, "adder": 0, "unknown": 0}
+    n_cells_per_mech = {"sizer": 0, "adder": 0, "unknown": 0, "lfc": 0}
 
     if names is None:
         names = [Path(p).name for p in dataset_paths]
