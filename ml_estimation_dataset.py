@@ -3754,7 +3754,19 @@ def plot_loglik_contours_around_mle_per_dataset(
                     Z_lfc[i, j] = _lfc_loglik_eval_local(X_lfc[i, j], Y_lfc[i, j], lfc_data)
             if plot_delta_ll:
                 Z_lfc = Z_lfc - ll0_lfc
-            cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc, levels=levels)
+            # Clip colour range to a meaningful ΔLL window so that the full
+            # colourmap is distributed over the region of interest rather than
+            # the flat tail far from the MLE.
+            _delta_ll_floor = -50.0
+            if plot_delta_ll:
+                _z_lfc_lo = _delta_ll_floor
+                _z_lfc_hi = 0.0
+            else:
+                _z_lfc_hi = float(np.nanmax(Z_lfc))
+                _z_lfc_lo = _z_lfc_hi + _delta_ll_floor
+            _lfc_explicit_levels = np.linspace(_z_lfc_lo, _z_lfc_hi, int(levels))
+            Z_lfc_plot = np.clip(Z_lfc, _z_lfc_lo, _z_lfc_hi)
+            cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc_plot, levels=_lfc_explicit_levels, extend="min")
             axes[2, 0].plot([beta0], [sigma2_0], "k*", ms=10, label="MLE")
             axes[2, 0].set_xlabel("β (LFC slope)")
             axes[2, 0].set_ylabel("σ²_ζ (LFC variance)")
@@ -4162,7 +4174,19 @@ def plot_loglik_contours_full_bounds_per_dataset(
                     Z_lfc[i, j] = _lfc_loglik_eval_fb(X_lfc[i, j], Y_lfc[i, j], lfc_data)
             if plot_delta_ll:
                 Z_lfc = Z_lfc - ll0_lfc
-            cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc, levels=levels)
+            # Clip colour range to a meaningful ΔLL window so that the full
+            # colourmap is distributed over the region of interest rather than
+            # the flat tail far from the MLE.
+            _delta_ll_floor = -50.0
+            if plot_delta_ll:
+                _z_lfc_lo = _delta_ll_floor
+                _z_lfc_hi = 0.0
+            else:
+                _z_lfc_hi = float(np.nanmax(Z_lfc))
+                _z_lfc_lo = _z_lfc_hi + _delta_ll_floor
+            _lfc_explicit_levels = np.linspace(_z_lfc_lo, _z_lfc_hi, int(levels))
+            Z_lfc_plot = np.clip(Z_lfc, _z_lfc_lo, _z_lfc_hi)
+            cs_lfc = axes[2, 0].contourf(X_lfc, Y_lfc, Z_lfc_plot, levels=_lfc_explicit_levels, extend="min")
             axes[2, 0].plot([beta0], [sigma2_0], "k*", ms=10, label="MLE")
             axes[2, 0].set_xlabel("β (LFC slope)")
             axes[2, 0].set_ylabel("σ²_ζ (LFC variance)")
