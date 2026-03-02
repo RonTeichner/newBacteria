@@ -1755,6 +1755,7 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
     - Produces two figures (if applicable):
         POOLED/gt_vs_hat_theta_u_sizer_dataset_level.png   (datasets whose truth == 'sizer')
         POOLED/gt_vs_hat_theta_u_adder_dataset_level.png   (datasets whose truth == 'adder')
+        POOLED/gt_vs_hat_lfc_dataset_level.png             (datasets whose truth == 'lfc')
 
     Legend:
       - Legend entries are dataset names (colors fixed per dataset).
@@ -1763,6 +1764,7 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
     Notes:
       - Requires: results CSV columns 'dataset', 'truth', 'U0', 'T0',
         and MLE columns mu_hat_sizer/tau_hat_sizer/sigma_hat_sizer and likewise for adder. [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
+        For LFC datasets, requires beta_hat_lfc and sigma2_zeta_hat_lfc columns.
       - Uses the MLE under the TRUE hypothesis (same “manner” as ml_estimation.py). [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
     """
     import os
@@ -1870,16 +1872,49 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
         "sizer": {"ds": [], "gt_mu": [], "gt_tau": [], "gt_sig": [], "hat_mu": [], "hat_tau": [], "hat_sig": []},
         "adder": {"ds": [], "gt_mu": [], "gt_tau": [], "gt_sig": [], "hat_mu": [], "hat_tau": [], "hat_sig": []},
     }
+    lfc_data = {"ds": [], "gt_beta": [], "gt_sigma2_zeta": [], "hat_beta": [], "hat_sigma2_zeta": []}
 
     for _, row in df.iterrows():
         ds_name = str(row["dataset"])
         truth = str(row["truth"]).lower().strip()
-        if truth not in ("sizer", "adder"):
+        if truth not in ("sizer", "adder", "lfc"):
             continue
         if ds_name not in path_by_name:
             continue
 
         ds_path = path_by_name[ds_name]
+
+        if truth == "lfc":
+            # Load GT list and extract beta / sigma2_zeta
+            _, gt_list_lfc, _ = load_observations_and_gt(ds_path)
+            if gt_list_lfc is None or len(gt_list_lfc) == 0:
+                continue
+            betas, sigma2s = [], []
+            for entry in gt_list_lfc:
+                if isinstance(entry, dict):
+                    betas.append(float(entry.get("beta", np.nan)))
+                    sigma2s.append(float(entry.get("sigma2_zeta", np.nan)))
+            betas = np.asarray(betas, dtype=float)
+            sigma2s = np.asarray(sigma2s, dtype=float)
+            if np.all(~np.isfinite(betas)) or np.all(~np.isfinite(sigma2s)):
+                continue
+            gt_beta = float(np.nanmedian(betas))
+            gt_sigma2 = float(np.nanmedian(sigma2s))
+            if not (np.isfinite(gt_beta) and np.isfinite(gt_sigma2) and gt_sigma2 > 0):
+                continue
+            # MLE estimates from CSV
+            if "beta_hat_lfc" not in row.index or "sigma2_zeta_hat_lfc" not in row.index:
+                continue
+            hat_beta = float(row["beta_hat_lfc"])
+            hat_sigma2 = float(row["sigma2_zeta_hat_lfc"])
+            if not (np.isfinite(hat_beta) and np.isfinite(hat_sigma2) and hat_sigma2 > 0):
+                continue
+            lfc_data["ds"].append(ds_name)
+            lfc_data["gt_beta"].append(gt_beta)
+            lfc_data["gt_sigma2_zeta"].append(gt_sigma2)
+            lfc_data["hat_beta"].append(hat_beta)
+            lfc_data["hat_sigma2_zeta"].append(hat_sigma2)
+            continue
 
         # Load GT list from dataset file
         obs, gt_list, _ids = load_observations_and_gt(ds_path)
@@ -2030,6 +2065,86 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
 
     _plot_truth("sizer")
     _plot_truth("adder")
+
+    # LFC scatter plot (1x2: beta, sigma2_zeta)
+    def _plot_lfc():
+        ds_list = lfc_data["ds"]
+        if len(ds_list) == 0:
+            return
+
+        gt_beta = np.asarray(lfc_data["gt_beta"], dtype=float)
+        gt_sigma2 = np.asarray(lfc_data["gt_sigma2_zeta"], dtype=float)
+        hat_beta = np.asarray(lfc_data["hat_beta"], dtype=float)
+        hat_sigma2 = np.asarray(lfc_data["hat_sigma2_zeta"], dtype=float)
+
+        colors = [ds_to_color.get(d, "0.55") for d in ds_list]
+
+        fig, axes = plt.subplots(1, 2, figsize=(11.0, 5.0))
+
+        def _scatter_lfc(ax, x, y, title, xlabel, ylabel):
+            ax.scatter(x, y, s=55, alpha=0.78, linewidths=0, c=colors)
+            m = np.isfinite(x) & np.isfinite(y)
+            if np.any(m):
+                lo = float(min(np.min(x[m]), np.min(y[m])))
+                hi = float(max(np.max(x[m]), np.max(y[m])))
+                if hi <= lo:
+                    hi = lo + 1.0
+                ax.plot([lo, hi], [lo, hi], "k--", lw=1.0, alpha=0.9)
+                ax.set_xlim(lo, hi)
+                ax.set_ylim(lo, hi)
+            ax.set_title(title)
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(ylabel)
+            ax.grid(alpha=0.25, linestyle="--")
+
+        _scatter_lfc(
+            axes[0],
+            gt_beta,
+            hat_beta,
+            "lfc: GT vs MLE — beta",
+            "GT beta",
+            "MLE beta_hat_lfc",
+        )
+        _scatter_lfc(
+            axes[1],
+            gt_sigma2,
+            hat_sigma2,
+            "lfc: GT vs MLE — sigma2_zeta",
+            "GT sigma2_zeta",
+            "MLE sigma2_zeta_hat_lfc",
+        )
+
+        uniq_group = sorted(set(ds_list), key=lambda x: dataset_names.index(x) if x in dataset_names else 10**9)
+        group_handles = [
+            mlines.Line2D([], [], linestyle="None", marker="o", markersize=7,
+                          color=ds_to_color.get(name, "0.55"), label=name)
+            for name in uniq_group
+        ]
+        fig.legend(
+            handles=group_handles,
+            title="dataset",
+            frameon=False,
+            fontsize=9,
+            title_fontsize=10,
+            ncol=legend_ncol,
+            bbox_to_anchor=(1.01, 1.0),
+            loc="upper left",
+        )
+
+        fig.suptitle(
+            "Dataset-level GT vs MLE — truth=lfc",
+            fontsize=13,
+        )
+
+        fig.tight_layout(rect=[0, 0.02, 0.84, 0.92])
+        out = os.path.join(pooled_dir, "gt_vs_hat_lfc_dataset_level.png")
+        fig.savefig(out, dpi=dpi, bbox_inches="tight")
+
+        if show:
+            plt.show()
+        plt.close(fig)
+
+    _plot_lfc()
 
     return save_dir
 
@@ -2924,6 +3039,8 @@ def infer_truth_from_name(path: str) -> str:
         return "adder"
     if "sizer" in name:
         return "sizer"
+    if "lfc" in name:
+        return "lfc"
     return "unknown"
 
 
