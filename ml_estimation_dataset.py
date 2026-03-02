@@ -219,16 +219,17 @@ def plot_ml_summary_from_csv(
                     plt.show()
                 plt.close(fig)
 
-        # Percentile LL distributions (sizer vs adder vs lfc) [lineage level]
+        # Percentile LL distributions (sizer vs adder vs lfc vs fptd) [lineage level]
         if "ll_sizer" in sub.columns and "ll_adder" in sub.columns:
             _ll_s = _finite(sub["ll_sizer"])
             _ll_a = _finite(sub["ll_adder"])
             _ll_l = _finite(sub["ll_lfc"]) if "ll_lfc" in sub.columns else np.array([], dtype=float)
-            if _ll_s.size > 0 or _ll_a.size > 0 or _ll_l.size > 0:
+            _ll_f = _finite(sub["ll_fptd"]) if "ll_fptd" in sub.columns else np.array([], dtype=float)
+            if _ll_s.size > 0 or _ll_a.size > 0 or _ll_l.size > 0 or _ll_f.size > 0:
                 fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
 
                 # Compute common xlim from all
-                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a, _ll_l] if x.size > 0])
+                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a, _ll_l, _ll_f] if x.size > 0])
                 _xlim = (float(np.min(_all_ll)), float(np.max(_all_ll)))
                 _pad = 0.03 * (_xlim[1] - _xlim[0]) if _xlim[1] > _xlim[0] else 0.5
                 _xlim = (_xlim[0] - _pad, _xlim[1] + _pad)
@@ -240,7 +241,9 @@ def plot_ml_summary_from_csv(
                     ax_pdf.hist(_ll_a, bins=30, alpha=0.7, color="tab:orange", label="adder", density=True)
                 if _ll_l.size > 0:
                     ax_pdf.hist(_ll_l, bins=30, alpha=0.7, color="tab:green", label="lfc", density=True)
-                ax_pdf.set_title(f"Percentile LL PDF — sizer vs adder vs lfc [lineage level]{title_suffix}")
+                if _ll_f.size > 0:
+                    ax_pdf.hist(_ll_f, bins=30, alpha=0.7, color="tab:red", label="fptd", density=True)
+                ax_pdf.set_title(f"Percentile LL PDF — sizer vs adder vs lfc vs fptd [lineage level]{title_suffix}")
                 ax_pdf.set_xlabel("percentile log-likelihood")
                 ax_pdf.set_ylabel("density")
                 ax_pdf.set_xlim(*_xlim)
@@ -257,6 +260,9 @@ def plot_ml_summary_from_csv(
                 if _ll_l.size > 0:
                     xs_l, ys_l = _ecdf(_ll_l)
                     ax_cdf.plot(xs_l, ys_l, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
+                if _ll_f.size > 0:
+                    xs_f, ys_f = _ecdf(_ll_f)
+                    ax_cdf.plot(xs_f, ys_f, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
                 ax_cdf.set_title(f"Percentile LL CDF (ECDF) [lineage level]{title_suffix}")
                 ax_cdf.set_xlabel("percentile log-likelihood")
                 ax_cdf.set_ylabel("CDF")
@@ -298,9 +304,10 @@ def _plot_cell_ll_distributions(
     per_dataset: bool = True,
     per_dataset_base_dir: str | None = None,
     lfc_cell_csv: str | None = None,
+    fptd_cell_csv: str | None = None,
 ) -> None:
     """
-    Plot per-cell log-likelihood distributions (PDF + CDF) for sizer, adder, and optionally LFC [cell level].
+    Plot per-cell log-likelihood distributions (PDF + CDF) for sizer, adder, and optionally LFC and FPTD [cell level].
 
     Reads the per-cell LL CSVs and generates:
     - cell_ll_pdf_cdf.png in save_dir (pooled across all datasets)
@@ -322,8 +329,19 @@ def _plot_cell_ll_distributions(
         except Exception:
             lfc_df = None
 
-    def _make_fig(s_vals: np.ndarray, a_vals: np.ndarray, out_dir: str, sfx: str, lfc_vals: np.ndarray | None = None) -> None:
-        all_finite = np.concatenate([s_vals, a_vals] + ([lfc_vals] if lfc_vals is not None and lfc_vals.size > 0 else []))
+    fptd_df = None
+    if fptd_cell_csv is not None and os.path.exists(fptd_cell_csv):
+        try:
+            fptd_df = pd.read_csv(fptd_cell_csv)
+        except Exception:
+            fptd_df = None
+
+    def _make_fig(s_vals: np.ndarray, a_vals: np.ndarray, out_dir: str, sfx: str, lfc_vals: np.ndarray | None = None, fptd_vals: np.ndarray | None = None) -> None:
+        all_finite = np.concatenate(
+            [s_vals, a_vals]
+            + ([lfc_vals] if lfc_vals is not None and lfc_vals.size > 0 else [])
+            + ([fptd_vals] if fptd_vals is not None and fptd_vals.size > 0 else [])
+        )
         if all_finite.size == 0:
             return
         q_lo, q_hi = np.percentile(all_finite, [1, 99])
@@ -338,7 +356,9 @@ def _plot_cell_ll_distributions(
             ax_pdf.hist(a_vals, bins=50, alpha=0.7, color="tab:orange", label="adder", density=True, range=xlim)
         if lfc_vals is not None and lfc_vals.size > 0:
             ax_pdf.hist(lfc_vals, bins=50, alpha=0.7, color="tab:green", label="lfc", density=True, range=xlim)
-        ax_pdf.set_title(f"Per-cell LL PDF — sizer vs adder vs lfc [cell level]{sfx}")
+        if fptd_vals is not None and fptd_vals.size > 0:
+            ax_pdf.hist(fptd_vals, bins=50, alpha=0.7, color="tab:red", label="fptd", density=True, range=xlim)
+        ax_pdf.set_title(f"Per-cell LL PDF — sizer vs adder vs lfc vs fptd [cell level]{sfx}")
         ax_pdf.set_xlabel("cell log-likelihood")
         ax_pdf.set_ylabel("density")
         ax_pdf.set_xlim(*xlim)
@@ -354,7 +374,10 @@ def _plot_cell_ll_distributions(
         if lfc_vals is not None and lfc_vals.size > 0:
             xs_l, ys_l = _ecdf(lfc_vals)
             ax_cdf.plot(xs_l, ys_l, lw=2.0, color="tab:green", label="lfc")
-        ax_cdf.set_title(f"Per-cell LL CDF (ECDF) — sizer vs adder vs lfc [cell level]{sfx}")
+        if fptd_vals is not None and fptd_vals.size > 0:
+            xs_f, ys_f = _ecdf(fptd_vals)
+            ax_cdf.plot(xs_f, ys_f, lw=2.0, color="tab:red", label="fptd")
+        ax_cdf.set_title(f"Per-cell LL CDF (ECDF) — sizer vs adder vs lfc vs fptd [cell level]{sfx}")
         ax_cdf.set_xlabel("cell log-likelihood")
         ax_cdf.set_ylabel("CDF")
         ax_cdf.set_xlim(*xlim)
@@ -372,7 +395,12 @@ def _plot_cell_ll_distributions(
     s_all = _finite(sizer_df["ll_cell_sizer"]) if "ll_cell_sizer" in sizer_df.columns else np.array([])
     a_all = _finite(adder_df["ll_cell_adder"]) if "ll_cell_adder" in adder_df.columns else np.array([])
     l_all = _finite(lfc_df["ll_cell_lfc"]) if lfc_df is not None and "ll_cell_lfc" in lfc_df.columns else np.array([])
-    _make_fig(s_all, a_all, save_dir, title_suffix, lfc_vals=l_all if l_all.size > 0 else None)
+    fp_all = _finite(fptd_df["ll_cell_fptd"]) if fptd_df is not None and "ll_cell_fptd" in fptd_df.columns else np.array([])
+    _make_fig(
+        s_all, a_all, save_dir, title_suffix,
+        lfc_vals=l_all if l_all.size > 0 else None,
+        fptd_vals=fp_all if fp_all.size > 0 else None,
+    )
 
     # Per-dataset figures
     if per_dataset and "dataset" in sizer_df.columns and "dataset" in adder_df.columns:
@@ -387,11 +415,16 @@ def _plot_cell_ll_distributions(
                 l_sub = lfc_df[lfc_df["dataset"] == ds_name]
                 l_arr = _finite(l_sub["ll_cell_lfc"])
                 l_vals = l_arr if l_arr.size > 0 else None
+            fp_vals: np.ndarray | None = None
+            if fptd_df is not None and "dataset" in fptd_df.columns and "ll_cell_fptd" in fptd_df.columns:
+                fp_sub = fptd_df[fptd_df["dataset"] == ds_name]
+                fp_arr = _finite(fp_sub["ll_cell_fptd"])
+                fp_vals = fp_arr if fp_arr.size > 0 else None
             ds_dir = os.path.join(save_dir, _safe_name(ds_name))
-            _make_fig(s_vals, a_vals, ds_dir, f" — {ds_name}", lfc_vals=l_vals)
+            _make_fig(s_vals, a_vals, ds_dir, f" — {ds_name}", lfc_vals=l_vals, fptd_vals=fp_vals)
             if per_dataset_base_dir is not None:
                 extra_dir = os.path.join(per_dataset_base_dir, _safe_name(ds_name))
-                _make_fig(s_vals, a_vals, extra_dir, f" — {ds_name}", lfc_vals=l_vals)
+                _make_fig(s_vals, a_vals, extra_dir, f" — {ds_name}", lfc_vals=l_vals, fptd_vals=fp_vals)
 
 
 def _plot_theta_u_scatter_pairs_lineage(
@@ -783,6 +816,8 @@ def plot_per_cell_ll_distributions_dataset_level(
     alpha_cap: float = 50.0,
     outdirName: str = "summary_plots_dataset_level",
     normalize_per_lineage: bool = False,
+    model_fptd: str | None = None,
+    scaler_fptd: str | None = None,
 ) -> str:
     """
     (5) Per-cell log-likelihood contribution distributions
@@ -805,14 +840,24 @@ def plot_per_cell_ll_distributions_dataset_level(
 
     sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
     sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
+    sur_fptd = None
+    if model_fptd is not None and scaler_fptd is not None and os.path.exists(model_fptd) and os.path.exists(scaler_fptd):
+        try:
+            sur_fptd = SurrogateGengamma(model_fptd, scaler_fptd, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_distributions] Could not load FPTD model: {_e}")
+            sur_fptd = None
 
     rng = np.random.default_rng(0)
 
     pooled_sizer = []
     pooled_adder = []
+    pooled_fptd = []
 
     def _safe_name(s: str) -> str:
         return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+
+    dev = torch.device(device)
 
     for ds_name in names:
         ds_path = path_by_name.get(ds_name, None)
@@ -847,12 +892,47 @@ def plot_per_cell_ll_distributions_dataset_level(
             normalize_per_lineage=normalize_per_lineage,
         )
 
+        # FPTD per-cell contributions (parameter-free)
+        per_fptd = np.array([], dtype=float)
+        if sur_fptd is not None:
+            try:
+                _obs_f, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_f, _, _ = normalize_dataset(_obs_f)
+                _fptd_parts = []
+                for _i in range(_obs_f.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_f, _, _ = normalize_dataset(_obs_f[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_f = lineage_tensors(_obs_n_lin_f[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_f = lineage_tensors(_obs_n_f[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if _lin_f:
+                        _ll_f = fptd_loglik_per_cell(sur_fptd, _lin_f)
+                        _fin_f = _ll_f[np.isfinite(_ll_f)]
+                        if _fin_f.size > 0:
+                            _fptd_parts.append(_fin_f)
+                if _fptd_parts:
+                    per_fptd = np.concatenate(_fptd_parts)
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_fptd.size > max_cells_per_dataset:
+                        _idx_f = rng.choice(per_fptd.size, size=max_cells_per_dataset, replace=False)
+                        per_fptd = per_fptd[_idx_f]
+            except Exception as _ef:
+                print(f"[plot_per_cell_ll_distributions] FPTD error for {ds_name}: {_ef}")
+                per_fptd = np.array([], dtype=float)
+
         if per_s.size:
             pooled_sizer.append(per_s)
         if per_a.size:
             pooled_adder.append(per_a)
+        if per_fptd.size:
+            pooled_fptd.append(per_fptd)
 
-        union = np.concatenate([per_s, per_a]) if (per_s.size or per_a.size) else np.array([])
+        union = np.concatenate(
+            [x for x in [per_s, per_a, per_fptd] if x.size > 0]
+        ) if (per_s.size or per_a.size or per_fptd.size) else np.array([])
         xlim = _xlim_from_pooled(union, q=q_xlim) if union.size else None
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
@@ -915,7 +995,8 @@ def plot_per_cell_ll_distributions_dataset_level(
 
     pooled_s = np.concatenate(pooled_sizer) if pooled_sizer else np.array([], dtype=float)
     pooled_a = np.concatenate(pooled_adder) if pooled_adder else np.array([], dtype=float)
-    union = np.concatenate([pooled_s, pooled_a]) if (pooled_s.size or pooled_a.size) else np.array([], dtype=float)
+    pooled_fp = np.concatenate(pooled_fptd) if pooled_fptd else np.array([], dtype=float)
+    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_fp] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_fp.size) else np.array([], dtype=float)
     xlim = _xlim_from_pooled(union, q=q_xlim) if union.size else None
 
     if union.size:
@@ -979,6 +1060,8 @@ def plot_per_cell_ll_overlay_dataset_level(
     alpha_cap: float = 50.0,
     outdirName: str = "summary_plots_dataset_level",
     normalize_per_lineage: bool = False,
+    model_fptd: str | None = None,
+    scaler_fptd: str | None = None,
 ) -> str:
     """
     (6) Per-cell LL overlay (sizer vs adder)
@@ -1001,12 +1084,21 @@ def plot_per_cell_ll_overlay_dataset_level(
 
     sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
     sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
+    sur_fptd = None
+    if model_fptd is not None and scaler_fptd is not None and os.path.exists(model_fptd) and os.path.exists(scaler_fptd):
+        try:
+            sur_fptd = SurrogateGengamma(model_fptd, scaler_fptd, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_overlay] Could not load FPTD model: {_e}")
+            sur_fptd = None
 
     rng = np.random.default_rng(0)
-    pooled_s, pooled_a, pooled_lfc = [], [], []
+    pooled_s, pooled_a, pooled_lfc, pooled_fptd = [], [], [], []
 
     def _safe_name(s: str) -> str:
         return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+
+    dev = torch.device(device)
 
     def _compute_lfc_contribs(ds_path, row, device, alpha_cap, normalize_per_lineage):
         """Compute per-cell LFC log-likelihood contributions for a dataset."""
@@ -1090,15 +1182,47 @@ def plot_per_cell_ll_overlay_dataset_level(
 
         per_lfc = _compute_lfc_contribs(ds_path, row, device, alpha_cap, normalize_per_lineage)
 
+        # FPTD per-cell contributions (parameter-free)
+        per_fptd_ds = np.array([], dtype=float)
+        if sur_fptd is not None:
+            try:
+                _obs_ov, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_ov, _, _ = normalize_dataset(_obs_ov)
+                _fptd_ov_parts = []
+                for _i in range(_obs_ov.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_ov, _, _ = normalize_dataset(_obs_ov[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_ov = lineage_tensors(_obs_n_lin_ov[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_ov = lineage_tensors(_obs_n_ov[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if _lin_ov:
+                        _ll_ov = fptd_loglik_per_cell(sur_fptd, _lin_ov)
+                        _fin_ov = _ll_ov[np.isfinite(_ll_ov)]
+                        if _fin_ov.size > 0:
+                            _fptd_ov_parts.append(_fin_ov)
+                if _fptd_ov_parts:
+                    per_fptd_ds = np.concatenate(_fptd_ov_parts)
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_fptd_ds.size > max_cells_per_dataset:
+                        _idx_ov = rng.choice(per_fptd_ds.size, size=max_cells_per_dataset, replace=False)
+                        per_fptd_ds = per_fptd_ds[_idx_ov]
+            except Exception as _ef:
+                per_fptd_ds = np.array([], dtype=float)
+
         if per_s.size:
             pooled_s.append(per_s)
         if per_a.size:
             pooled_a.append(per_a)
         if per_lfc is not None and per_lfc.size:
             pooled_lfc.append(per_lfc)
+        if per_fptd_ds.size:
+            pooled_fptd.append(per_fptd_ds)
 
         xlim = _xlim_from_data_union(
-            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) if x.size > 0],
+            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) + ([per_fptd_ds] if per_fptd_ds.size > 0 else []) if x.size > 0],
             q=q_xlim,
         )
         if xlim is not None:
@@ -1118,6 +1242,8 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_pdf.hist(per_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={per_a.size})", range=_hist_range)
         if per_lfc is not None and per_lfc.size:
             ax_pdf.hist(per_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={per_lfc.size})", range=_hist_range)
+        if per_fptd_ds.size:
+            ax_pdf.hist(per_fptd_ds, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={per_fptd_ds.size})", range=_hist_range)
         ax_pdf.set_title("Per-cell log-likelihood PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1134,6 +1260,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         if per_lfc is not None and per_lfc.size:
             xs, ys = _ecdf(per_lfc)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
+        if per_fptd_ds.size:
+            xs, ys = _ecdf(per_fptd_ds)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
         ax_cdf.set_title("Per-cell log-likelihood CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1158,7 +1287,8 @@ def plot_per_cell_ll_overlay_dataset_level(
     pooled_s = np.concatenate(pooled_s) if pooled_s else np.array([], dtype=float)
     pooled_a = np.concatenate(pooled_a) if pooled_a else np.array([], dtype=float)
     pooled_lfc = np.concatenate(pooled_lfc) if pooled_lfc else np.array([], dtype=float)
-    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size) else np.array([], dtype=float)
+    pooled_fptd_arr = np.concatenate(pooled_fptd) if pooled_fptd else np.array([], dtype=float)
+    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size) else np.array([], dtype=float)
 
     if union.size:
         xlim = _xlim_from_pooled(union, q=q_xlim)
@@ -1173,6 +1303,8 @@ def plot_per_cell_ll_overlay_dataset_level(
         ax_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={pooled_a.size})", range=_hist_range)
         if pooled_lfc.size:
             ax_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})", range=_hist_range)
+        if pooled_fptd_arr.size:
+            ax_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={pooled_fptd_arr.size})", range=_hist_range)
         ax_pdf.set_title("POOLED per-cell LL PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1187,6 +1319,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         if pooled_lfc.size:
             xs, ys = _ecdf(pooled_lfc)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
+        if pooled_fptd_arr.size:
+            xs, ys = _ecdf(pooled_fptd_arr)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
         ax_cdf.set_title("POOLED per-cell LL CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1225,6 +1360,8 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
     alpha_cap: float = 50.0,
     outdirName: str = "summary_plots_dataset_level",
     normalize_per_lineage: bool = False,
+    model_fptd: str | None = None,
+    scaler_fptd: str | None = None,
 ) -> str:
     """
     (7) Per-cell log-likelihood ratio distributions
@@ -1249,12 +1386,21 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
 
     sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
     sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
+    sur_fptd = None
+    if model_fptd is not None and scaler_fptd is not None and os.path.exists(model_fptd) and os.path.exists(scaler_fptd):
+        try:
+            sur_fptd = SurrogateGengamma(model_fptd, scaler_fptd, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_ratio] Could not load FPTD model: {_e}")
+            sur_fptd = None
 
     rng = np.random.default_rng(0)
     pooled_ratios = []
 
     def _safe_name(s: str) -> str:
         return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
+
+    dev = torch.device(device)
 
     for ds_name in names:
         ds_path = path_by_name.get(ds_name, None)
@@ -1292,6 +1438,55 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if ratios.size:
             pooled_ratios.append(ratios)
 
+        # Optional: fptd - sizer ratios
+        fptd_sizer_ratios = np.array([], dtype=float)
+        fptd_adder_ratios = np.array([], dtype=float)
+        if sur_fptd is not None:
+            try:
+                _obs_rr, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_rr, _, _ = normalize_dataset(_obs_rr)
+                _per_s_rr_parts = []
+                _per_a_rr_parts = []
+                _per_fptd_rr_parts = []
+                for _i in range(_obs_rr.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_rr, _, _ = normalize_dataset(_obs_rr[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_rr = lineage_tensors(_obs_n_lin_rr[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_rr = lineage_tensors(_obs_n_rr[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if not _lin_rr:
+                        continue
+                    _cs_rr = per_cell_contribs_for_lineage(
+                        "sizer", _lin_rr, sur_sizer, mu_s, tau_s, sig_s, include_initial=include_initial
+                    )
+                    _ca_rr = per_cell_contribs_for_lineage(
+                        "adder", _lin_rr, sur_adder, mu_a, tau_a, sig_a, include_initial=include_initial
+                    )
+                    _ll_fptd_rr = fptd_loglik_per_cell(sur_fptd, _lin_rr)
+                    _m_rr = min(len(_cs_rr), len(_ca_rr), len(_ll_fptd_rr))
+                    if _m_rr > 0:
+                        _per_s_rr_parts.append(_cs_rr[:_m_rr])
+                        _per_a_rr_parts.append(_ca_rr[:_m_rr])
+                        _per_fptd_rr_parts.append(_ll_fptd_rr[:_m_rr])
+                if _per_s_rr_parts:
+                    _ps_rr = np.concatenate(_per_s_rr_parts)
+                    _pa_rr = np.concatenate(_per_a_rr_parts)
+                    _pf_rr = np.concatenate(_per_fptd_rr_parts)
+                    _valid_rr = np.isfinite(_pf_rr) & np.isfinite(_ps_rr) & np.isfinite(_pa_rr)
+                    fptd_sizer_ratios = _pf_rr[_valid_rr] - _ps_rr[_valid_rr]
+                    fptd_adder_ratios = _pf_rr[_valid_rr] - _pa_rr[_valid_rr]
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0:
+                        if fptd_sizer_ratios.size > max_cells_per_dataset:
+                            _idx_rr = rng.choice(fptd_sizer_ratios.size, size=max_cells_per_dataset, replace=False)
+                            fptd_sizer_ratios = fptd_sizer_ratios[_idx_rr]
+                            fptd_adder_ratios = fptd_adder_ratios[_idx_rr]
+            except Exception:
+                pass
+
         xlim = _xlim_from_pooled(ratios, q=q_xlim) if ratios.size else None
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
@@ -1300,20 +1495,34 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         fig, axes = plt.subplots(1, 2, figsize=(13.2, 4.6), squeeze=False)
 
         ax_pdf, ax_cdf = axes[0, 0], axes[0, 1]
-        ax_pdf.hist(ratios, bins=bins, density=True, alpha=0.85)
+        if ratios.size:
+            ax_pdf.hist(ratios, bins=bins, density=True, alpha=0.75, label="sizer − adder")
+        if fptd_sizer_ratios.size:
+            ax_pdf.hist(fptd_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:red", label="fptd − sizer")
+        if fptd_adder_ratios.size:
+            ax_pdf.hist(fptd_adder_ratios, bins=bins, density=True, alpha=0.55, color="tab:purple", label="fptd − adder")
         ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_pdf.set_title("Per-cell LL ratio PDF: sizer(θ̂_s) − adder(θ̂_a)")
         ax_pdf.set_xlabel("Δ per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
+        ax_pdf.legend(frameon=False)
         ax_pdf.grid(alpha=0.25, linestyle="--")
 
-        xs, ys = _ecdf(ratios)
-        ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9)
+        if ratios.size:
+            xs, ys = _ecdf(ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer − adder")
+        if fptd_sizer_ratios.size:
+            xs, ys = _ecdf(fptd_sizer_ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd − sizer")
+        if fptd_adder_ratios.size:
+            xs, ys = _ecdf(fptd_adder_ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:purple", label="fptd − adder")
         ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_cdf.set_title("Per-cell LL ratio CDF: sizer(θ̂_s) − adder(θ̂_a)")
         ax_cdf.set_xlabel("Δ per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
         ax_cdf.set_ylim(-0.02, 1.02)
+        ax_cdf.legend(frameon=False)
         ax_cdf.grid(alpha=0.25, linestyle="--")
 
         if xlim is not None:
@@ -2417,13 +2626,21 @@ def deduce_theta_bounds(csv_sizer: str, prefer_bootstrap: bool = True, dataset_f
 # Likelihood: per lineage tensors
 # -----------------------------
 def lineage_tensors(obs_lin: np.ndarray, device: torch.device, alpha_cap: float = 50.0) -> Dict[str, torch.Tensor]:
-    """Extract xb, xd, T and derived alpha, delta for a lineage."""
+    """Extract xb, xd, T and derived alpha, delta for a lineage.
+
+    Also extracts f (birth fraction) from obs_lin[:, 0].
+    f is a dimensionless ratio in (0, 1] representing the fraction of the mother cell
+    assigned to this daughter at birth. When the input f column contains NaN values
+    (e.g., datasets without an f column), f is preserved as NaN in the output and
+    the FPTD model will be skipped for those cells.
+    """
+    f_raw = obs_lin[:, 0].astype(float)
     xb = obs_lin[:, 1].astype(float)
     xd = obs_lin[:, 2].astype(float)
     T = obs_lin[:, 3].astype(float)
 
     m = np.isfinite(xb) & np.isfinite(xd) & np.isfinite(T) & (xd > 0) & (T > 0) & (xb >= 0)
-    xb, xd, T = xb[m], xd[m], T[m]
+    f_raw, xb, xd, T = f_raw[m], xb[m], xd[m], T[m]
     if xb.size < 3:
         return {}
 
@@ -2432,6 +2649,11 @@ def lineage_tensors(obs_lin: np.ndarray, device: torch.device, alpha_cap: float 
     alpha = np.clip(alpha, 1e-8, alpha_cap)
     delta = np.maximum(xd - xb, 1e-8)
 
+    # f is a dimensionless birth fraction in (0, 1]; NaN when not available in the data
+    f = np.clip(f_raw, 1e-8, 1.0 - 1e-8)
+    # Preserve NaN entries (when f column was absent in the CSV, f_raw is NaN)
+    f = np.where(np.isfinite(f_raw), f, np.nan)
+
     dtype = torch.get_default_dtype()
     return {
         "xb": torch.tensor(xb, dtype=dtype, device=device),
@@ -2439,6 +2661,7 @@ def lineage_tensors(obs_lin: np.ndarray, device: torch.device, alpha_cap: float 
         "T": torch.tensor(T, dtype=dtype, device=device),
         "alpha": torch.tensor(alpha, dtype=dtype, device=device),
         "delta": torch.tensor(delta, dtype=dtype, device=device),
+        "f": torch.tensor(f, dtype=dtype, device=device),
     }
 
 
@@ -2949,6 +3172,121 @@ def _lfc_loglik_eval(
     threshold = np.percentile(fin, percentile)
     above = fin[fin > threshold]
     return float(np.mean(above)) if len(above) > 0 else -1e30
+
+
+# -----------------------------
+# FPTD surrogate log-likelihood (parameter-free)
+# -----------------------------
+
+def fptd_loglik_per_cell(
+    sur_fptd: "SurrogateGengamma",
+    lin: Dict[str, torch.Tensor],
+) -> np.ndarray:
+    """Per-cell FPTD log-likelihood contributions for a single lineage.
+
+    Uses the FPTD surrogate model to predict gengamma parameters (a, c, scale) from
+    per-cell features (f, xb_norm, alpha) and evaluates gengamma_logpdf(T_norm, a, c, scale).
+
+    Parameters
+    ----------
+    sur_fptd : SurrogateGengamma instance loaded with the FPTD checkpoint (in_dim=6)
+    lin      : lineage dict from lineage_tensors (must contain 'f', 'xb', 'T', 'alpha')
+
+    Returns
+    -------
+    ll : 1-D numpy array of per-cell log-pdf values (NaN for invalid cells)
+    """
+    f_t = lin["f"]
+    xb_t = lin["xb"]
+    T_t = lin["T"]
+    alpha_t = lin["alpha"]
+
+    device = xb_t.device
+    dtype = torch.get_default_dtype()
+    n = xb_t.shape[0]
+    ll = np.full(n, np.nan, dtype=float)
+
+    f_np = f_t.cpu().numpy()
+    xb_np = xb_t.cpu().numpy()
+    T_np = T_t.cpu().numpy()
+    alpha_np = alpha_t.cpu().numpy()
+
+    valid = (
+        np.isfinite(f_np) & (f_np > 0)
+        & np.isfinite(xb_np) & (xb_np > 0)
+        & np.isfinite(alpha_np) & (alpha_np > 0)
+        & np.isfinite(T_np) & (T_np > 0)
+    )
+    if not np.any(valid):
+        return ll
+
+    eps = 1e-12
+    f_v = f_np[valid]
+    xb_v = xb_np[valid]
+    alpha_v = alpha_np[valid]
+    T_v = T_np[valid]
+
+    log_f = np.log(np.maximum(f_v, eps))
+    log_xb = np.log(np.maximum(xb_v, eps))
+    log_alpha = np.log(np.maximum(alpha_v, eps))
+
+    feats_np = np.stack([f_v, xb_v, alpha_v, log_f, log_xb, log_alpha], axis=1)  # (M, 6) where M = number of valid cells
+    feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
+
+    with torch.no_grad():
+        Xs = (feats_t - sur_fptd.x_mean) / sur_fptd.x_scale
+        Yhat_s = sur_fptd.model(Xs)
+        Yhat = Yhat_s * sur_fptd.y_scale + sur_fptd.y_mean
+
+        log_a = torch.clamp(Yhat[:, 0], -12.0, 12.0)
+        log_c = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+        log_scale = torch.clamp(Yhat[:, 2], -12.0, 12.0)
+
+        a = torch.exp(log_a)
+        c = torch.exp(log_c)
+        scale = torch.exp(log_scale)
+
+        T_t_v = torch.tensor(T_v, dtype=dtype, device=device)
+        ll_v = gengamma_logpdf(T_t_v, a, c, scale)
+
+    ll[valid] = ll_v.cpu().numpy()
+    return ll
+
+
+def fptd_ll_dataset(
+    lineages: List[Dict[str, torch.Tensor]],
+    sur_fptd: "SurrogateGengamma",
+) -> float:
+    """Dataset-level mean per-cell log-likelihood under the FPTD model.
+
+    Unlike sizer/adder/LFC, no optimization is needed — the FPTD model takes
+    per-cell features directly and outputs gengamma parameters.
+
+    Parameters
+    ----------
+    lineages : list of lineage dicts (from lineage_tensors, must have 'f' key)
+    sur_fptd : SurrogateGengamma loaded with FPTD checkpoint (in_dim=6)
+
+    Returns
+    -------
+    float : mean per-cell log-likelihood across all valid cells, or np.nan if none
+    """
+    all_ll = []
+    for lin in lineages:
+        if "f" not in lin:
+            continue
+        ll = fptd_loglik_per_cell(sur_fptd, lin)
+        fin = ll[np.isfinite(ll)]
+        if fin.size > 0:
+            all_ll.append(fin)
+
+    if not all_ll:
+        return np.nan
+
+    all_fin = np.concatenate(all_ll)
+    if all_fin.size == 0:
+        return np.nan
+    return float(np.mean(all_fin))
 
 
 def fit_lfc_mle_dataset(
@@ -4119,6 +4457,25 @@ def main():
             "Only written when running in dataset-level mode (without --perLineage)."
         ),
     )
+    ap.add_argument(
+        "--model-fptd",
+        default=None,
+        help="Path to the trained FPTD model checkpoint (.pt). If not provided, FPTD model is skipped.",
+    )
+    ap.add_argument(
+        "--scaler-fptd",
+        default=None,
+        help="Path to the FPTD scaler file (.npz). If not provided, FPTD model is skipped.",
+    )
+    ap.add_argument(
+        "--out-cell-ll-fptd",
+        default=None,
+        help=(
+            "Output CSV for per-cell log-likelihood under the FPTD model "
+            "(default: <outdirName>/ml_per_lineage_cell_ll_fptd.csv). "
+            "Only written when --model-fptd and --scaler-fptd are provided."
+        ),
+    )
     args = ap.parse_args()
 
     # Derive display names early (needed before the ML loop)
@@ -4148,6 +4505,24 @@ def main():
         args.out_cell_ll_lfc = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_lfc.csv")
     if args.out_cell_ll_dataset is None:
         args.out_cell_ll_dataset = os.path.join(plot_save_dir, "ml_dataset_level_cell_ll.csv")
+    if args.out_cell_ll_fptd is None:
+        args.out_cell_ll_fptd = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_fptd.csv")
+
+    # Load FPTD surrogate if paths provided and files exist
+    sur_fptd_main = None
+    _fptd_available = (
+        args.model_fptd is not None
+        and args.scaler_fptd is not None
+        and os.path.exists(args.model_fptd)
+        and os.path.exists(args.scaler_fptd)
+    )
+    if _fptd_available:
+        try:
+            sur_fptd_main = SurrogateGengamma(args.model_fptd, args.scaler_fptd, device=args.device)
+            print(f"Loaded FPTD surrogate model from {args.model_fptd}")
+        except Exception as _e_fptd:
+            print(f"Warning: could not load FPTD model ({_e_fptd}); FPTD will be skipped.")
+            sur_fptd_main = None
 
     # Pooled overview plot (before any ML fitting)
     pooled_save_dir = os.path.join(plot_save_dir, "POOLED")
@@ -4244,6 +4619,7 @@ def main():
                         "ll_sizer": np.nan,
                         "ll_adder": np.nan,
                         "ll_lfc": np.nan,
+                        "ll_fptd": np.nan,
                         "ll_sizer_median": np.nan,
                         "ll_adder_median": np.nan,
                         "score_sizer": np.nan,
@@ -4281,6 +4657,15 @@ def main():
                 )
 
                 ll_lfc, th_lfc = fit_lfc_mle_dataset(lineages, bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
+
+                # FPTD model — no optimization needed
+                ll_fptd = np.nan
+                if sur_fptd_main is not None:
+                    _f_vals = np.concatenate([lin["f"].cpu().numpy() for lin in lineages])
+                    if np.all(~np.isfinite(_f_vals)):
+                        print(f"  [FPTD] Dataset {ds_display}: f is all NaN — skipping FPTD")
+                    else:
+                        ll_fptd = fptd_ll_dataset(lineages, sur_fptd_main)
     
                 ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                 ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
@@ -4358,6 +4743,7 @@ def main():
                     "ll_sizer": ll_s,
                     "ll_adder": ll_a,
                     "ll_lfc": ll_lfc,
+                    "ll_fptd": ll_fptd,
                     "ll_sizer_median": ll_sizer_median,
                     "ll_adder_median": ll_adder_median,
                     "score_sizer": score_sizer,
@@ -4387,7 +4773,7 @@ def main():
                     "gt_sigma_u_dim": gt_sig_dim,
                 })
     
-                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}")
+                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={ll_fptd:.3f if np.isfinite(ll_fptd) else ll_fptd}")
     
             # Write CSV
             out_df = pd.DataFrame(rows)
@@ -4439,6 +4825,8 @@ def main():
             alpha_cap=float(args.alpha_cap),
             save_dir=plot_save_dir,
             normalize_per_lineage=args.normalize_per_lineage,
+            model_fptd=args.model_fptd,
+            scaler_fptd=args.scaler_fptd,
         )
 
         # (6) Overlay LL distributions (1x2)
@@ -4457,6 +4845,8 @@ def main():
             alpha_cap=float(args.alpha_cap),
             save_dir=plot_save_dir,
             normalize_per_lineage=args.normalize_per_lineage,
+            model_fptd=args.model_fptd,
+            scaler_fptd=args.scaler_fptd,
         )
 
         # (7) Per-cell ratio distributions (1x2)
@@ -4475,6 +4865,8 @@ def main():
             alpha_cap=float(args.alpha_cap),
             save_dir=plot_save_dir,
             normalize_per_lineage=args.normalize_per_lineage,
+            model_fptd=args.model_fptd,
+            scaler_fptd=args.scaler_fptd,
         )
 
         # (8) Pooled ratio plot with per-dataset curves
@@ -4860,6 +5252,10 @@ def main():
                                     - 0.5 * (_phi_c[_valid_c] - _mean_c) ** 2 / _sigma2_lfc_c
                                 )
 
+                        _ll_fptd_c = None
+                        if sur_fptd_main is not None and "f" in _lin_c:
+                            _ll_fptd_c = fptd_loglik_per_cell(sur_fptd_main, _lin_c)
+
                         _n_cells_c = len(_lin_c["T"])
                         for _cell_idx_c in range(_n_cells_c):
                             _row_c = {
@@ -4877,6 +5273,8 @@ def main():
                                 _row_c["ll_cell_adder"] = float(_ll_a_c[_cell_idx_c])
                             if _ok_lfc_c and _ll_lfc_c is not None and _cell_idx_c < len(_ll_lfc_c):
                                 _row_c["ll_cell_lfc"] = float(_ll_lfc_c[_cell_idx_c])
+                            if _ll_fptd_c is not None and _cell_idx_c < len(_ll_fptd_c):
+                                _row_c["ll_cell_fptd"] = float(_ll_fptd_c[_cell_idx_c])
                             _cell_rows.append(_row_c)
 
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_dataset)), exist_ok=True)
@@ -5658,6 +6056,7 @@ def main():
                 sizer_cell_rows: List[dict] = []
                 adder_cell_rows: List[dict] = []
                 lfc_cell_rows: List[dict] = []
+                fptd_cell_rows: List[dict] = []
 
                 for _, _row in pl_df.iterrows():
                     _ds_display = str(_row["dataset"])
@@ -5765,6 +6164,18 @@ def main():
                                 "ll_cell_lfc": float(_ll_val),
                             })
 
+                    # FPTD per-cell LL (parameter-free)
+                    if sur_fptd_main is not None and "f" in _lin:
+                        _ll_fptd_pc = fptd_loglik_per_cell(sur_fptd_main, _lin)
+                        for _cell_idx, _ll_val in enumerate(_ll_fptd_pc):
+                            fptd_cell_rows.append({
+                                "dataset": _ds_display,
+                                "lineage_id": _lineage_id,
+                                "lineage_idx": _lid,
+                                "cell_idx": _cell_idx,
+                                "ll_cell_fptd": float(_ll_val),
+                            })
+
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_sizer)), exist_ok=True)
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_adder)), exist_ok=True)
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_lfc)), exist_ok=True)
@@ -5774,6 +6185,10 @@ def main():
                 print(f"[per-cell LL] Saved sizer CSV: {args.out_cell_ll_sizer} ({len(sizer_cell_rows)} rows)")
                 print(f"[per-cell LL] Saved adder CSV: {args.out_cell_ll_adder} ({len(adder_cell_rows)} rows)")
                 print(f"[per-cell LL] Saved LFC CSV: {args.out_cell_ll_lfc} ({len(lfc_cell_rows)} rows)")
+                if sur_fptd_main is not None and fptd_cell_rows:
+                    os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_fptd)), exist_ok=True)
+                    pd.DataFrame(fptd_cell_rows).to_csv(args.out_cell_ll_fptd, index=False)
+                    print(f"[per-cell LL] Saved FPTD CSV: {args.out_cell_ll_fptd} ({len(fptd_cell_rows)} rows)")
                 # Cell-level LL distribution plots
                 _plot_cell_ll_distributions(
                     args.out_cell_ll_sizer,
@@ -5785,6 +6200,7 @@ def main():
                     per_dataset=True,
                     per_dataset_base_dir=plot_save_dir,
                     lfc_cell_csv=args.out_cell_ll_lfc,
+                    fptd_cell_csv=args.out_cell_ll_fptd if sur_fptd_main is not None else None,
                 )
 
 
