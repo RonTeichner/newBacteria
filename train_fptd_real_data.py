@@ -8,6 +8,12 @@ The trained model is saved in a format compatible with SurrogateGengamma
 in ml_estimation_dataset.py so it can be plugged directly into the
 existing inference pipeline.
 
+Each cell is represented by 8 features:
+    [f, xb_norm, alpha, log_f, log_xb_norm, log_alpha,
+     xb_prev_norm, log_xb_prev_norm]
+where xb_prev_norm is the previous (mother) cell's normalized birth size.
+Generation-0 cells (no predecessor) are excluded from training.
+
 Usage example
 -------------
 python train_fptd_real_data.py \\
@@ -155,43 +161,73 @@ def extract_cells(
 
     Returns
     -------
-    X : (N, 6)  feature matrix  [f, xb_norm, alpha, log_f, log_xb_norm, log_alpha]
+    X : (N, 8)  feature matrix
+          [f, xb_norm, alpha, log_f, log_xb_norm, log_alpha,
+           xb_prev_norm, log_xb_prev_norm]
     T_target : (N,)  dimensionless inter-division times
+
+    Notes
+    -----
+    Cells at generation 0 (no previous cell) are excluded because
+    xb_prev is unavailable.  NaN-padded slots are also excluded.
     """
-    # obs_n layout: [f, xb_norm, xd_norm, T_norm]
-    f_all = obs_n[..., 0].reshape(-1)
-    xb_all = obs_n[..., 1].reshape(-1)
-    T_all = obs_n[..., 3].reshape(-1)
-    # xd only needed for alpha computation (already normalised)
-    xd_all = obs_n[..., 2].reshape(-1)
+    L, Gmax, _ = obs_n.shape
 
-    # Valid mask
-    valid = (
-        np.isfinite(f_all)
-        & (f_all > 0)
-        & np.isfinite(xb_all)
-        & (xb_all >= 0)
-        & np.isfinite(xd_all)
-        & (xd_all > 0)
-        & np.isfinite(T_all)
-        & (T_all > 0)
-    )
+    X_parts: List[np.ndarray] = []
+    T_parts: List[np.ndarray] = []
 
-    f = f_all[valid]
-    xb = xb_all[valid]
-    xd = xd_all[valid]
-    T = T_all[valid]
+    for i in range(L):
+        lin = obs_n[i]  # (Gmax, 4)
 
-    xb_safe = np.maximum(xb, 1e-8)
-    alpha = np.log(xd / xb_safe) / T
-    alpha = np.clip(alpha, 1e-8, alpha_cap)
+        f_lin   = lin[:, 0].astype(float)
+        xb_lin  = lin[:, 1].astype(float)
+        xd_lin  = lin[:, 2].astype(float)
+        T_lin   = lin[:, 3].astype(float)
 
-    log_f = np.log(f)
-    log_xb = np.log(xb_safe)
-    log_alpha = np.log(alpha)
+        # previous birth size: shift xb by one generation
+        xb_prev_lin = np.empty_like(xb_lin)
+        xb_prev_lin[0]  = np.nan        # no predecessor for gen 0
+        xb_prev_lin[1:] = xb_lin[:-1]
 
-    X = np.stack([f, xb, alpha, log_f, log_xb, log_alpha], axis=1)
-    return X.astype(np.float32), T.astype(np.float32)
+        # valid mask: all fields finite/positive AND xb_prev valid
+        valid = (
+            np.isfinite(f_lin)      & (f_lin   > 0)
+            & np.isfinite(xb_lin)   & (xb_lin  >= 0)
+            & np.isfinite(xd_lin)   & (xd_lin  > 0)
+            & np.isfinite(T_lin)    & (T_lin   > 0)
+            & np.isfinite(xb_prev_lin) & (xb_prev_lin > 0)
+        )
+
+        if not valid.any():
+            continue
+
+        f        = f_lin[valid]
+        xb       = xb_lin[valid]
+        xd       = xd_lin[valid]
+        T        = T_lin[valid]
+        xb_prev  = xb_prev_lin[valid]
+
+        xb_safe      = np.maximum(xb,      1e-8)
+        xb_prev_safe = np.maximum(xb_prev, 1e-8)
+        alpha = np.log(xd / xb_safe) / T
+        alpha = np.clip(alpha, 1e-8, alpha_cap)
+
+        log_f          = np.log(f)
+        log_xb         = np.log(xb_safe)
+        log_alpha      = np.log(alpha)
+        log_xb_prev    = np.log(xb_prev_safe)
+
+        X_lin = np.stack(
+            [f, xb, alpha, log_f, log_xb, log_alpha, xb_prev, log_xb_prev],
+            axis=1,
+        )
+        X_parts.append(X_lin.astype(np.float32))
+        T_parts.append(T.astype(np.float32))
+
+    if not X_parts:
+        return np.empty((0, 8), dtype=np.float32), np.empty((0,), dtype=np.float32)
+
+    return np.concatenate(X_parts, axis=0), np.concatenate(T_parts, axis=0)
 
 
 # ---------------------------------------------------------------------------
@@ -290,7 +326,7 @@ def train(args):
     if not X_parts:
         raise RuntimeError("No valid cells found in any dataset.")
 
-    X = np.concatenate(X_parts, axis=0)  # (N, 6)
+    X = np.concatenate(X_parts, axis=0)  # (N, 8)
     T_obs = np.concatenate(T_parts, axis=0)  # (N,)
     N = X.shape[0]
     print(f"Total cells: {N}")
@@ -349,7 +385,7 @@ def train(args):
     # ------------------------------------------------------------------
     head_hidden = 64
     model = MLP(
-        in_dim=6,
+        in_dim=8,
         hidden_sizes=tuple(args.hidden),
         head_hidden=head_hidden,
         dropout=args.dropout,
@@ -458,7 +494,7 @@ def train(args):
     torch.save(
         {
             "state_dict": model.state_dict(),
-            "in_dim": 6,
+            "in_dim": 8,
             "hidden_sizes": tuple(args.hidden),
             "dropout": float(args.dropout),
             "head_hidden": head_hidden,
@@ -476,7 +512,9 @@ def train(args):
         y_mean=y_mean,
         y_scale=y_scale,
         feature_names=np.array(
-            ["f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha"], dtype=object
+            ["f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
+             "xb_prev_norm", "log_xb_prev_norm"],
+            dtype=object,
         ),
         target_names=np.array(["log_a", "log_c", "log_scale"], dtype=object),
     )
