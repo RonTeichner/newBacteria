@@ -155,7 +155,7 @@ def plot_ml_summary_from_csv(
 
     # label ordering
     labels = sorted(set(df["truth"].unique()) | set(df["pred"].unique()))
-    preferred = ["sizer", "adder", "undetermined", "unknown"]
+    preferred = ["sizer", "adder", "lfc", "fptd", "undetermined", "unknown"]
     labels = [x for x in preferred if x in labels] + [x for x in labels if x not in preferred]
 
     pooled_xlim = None
@@ -1199,17 +1199,19 @@ def plot_per_cell_ll_overlay_dataset_level(
                         _lin_ov = lineage_tensors(_obs_n_lin_ov[0], device=dev, alpha_cap=float(alpha_cap))
                     else:
                         _lin_ov = lineage_tensors(_obs_n_ov[_i], device=dev, alpha_cap=float(alpha_cap))
-                    if _lin_ov:
-                        _ll_ov = fptd_loglik_per_cell(sur_fptd, _lin_ov)
-                        _fin_ov = _ll_ov[np.isfinite(_ll_ov)]
-                        if _fin_ov.size > 0:
-                            _fptd_ov_parts.append(_fin_ov)
+                    if "f" not in _lin_ov:
+                        continue
+                    _ll_ov = fptd_loglik_per_cell(sur_fptd, _lin_ov)
+                    _fin_ov = _ll_ov[np.isfinite(_ll_ov)]
+                    if _fin_ov.size > 0:
+                        _fptd_ov_parts.append(_fin_ov)
                 if _fptd_ov_parts:
                     per_fptd_ds = np.concatenate(_fptd_ov_parts)
                     if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_fptd_ds.size > max_cells_per_dataset:
                         _idx_ov = rng.choice(per_fptd_ds.size, size=max_cells_per_dataset, replace=False)
                         per_fptd_ds = per_fptd_ds[_idx_ov]
             except Exception as _ef:
+                print(f"[WARN] FPTD per-cell LL failed for {ds_name}: {_ef}")
                 per_fptd_ds = np.array([], dtype=float)
 
         if per_s.size:
@@ -4725,7 +4727,8 @@ def main():
                     ll_adder_median = np.nan
                     score_adder = np.nan
 
-                # 3-way prediction: argmax(ll_sizer, ll_adder, ll_lfc) among valid hypotheses
+                # 3-way prediction: argmax(ll_sizer, ll_adder, ll_lfc, ll_fptd) among valid hypotheses
+                ok_f = (sur_fptd_main is not None) and np.isfinite(ll_fptd) and (ll_fptd > -1e20)
                 valid_lls = {}
                 if ok_s:
                     valid_lls["sizer"] = ll_s
@@ -4733,6 +4736,8 @@ def main():
                     valid_lls["adder"] = ll_a
                 if ok_lfc:
                     valid_lls["lfc"] = ll_lfc
+                if ok_f:
+                    valid_lls["fptd"] = ll_fptd
 
                 if len(valid_lls) == 0:
                     pred = "undetermined"
