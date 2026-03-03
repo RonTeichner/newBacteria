@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """train_fptd_real_data.py
 
-Train a neural network to predict generalized gamma distribution parameters
-(a, c, scale) from real observed biological data via pure NLL minimisation.
+Train three neural networks to predict distribution parameters from real
+observed biological data via pure NLL minimisation:
 
-The trained model is saved in a format compatible with SurrogateGengamma
+1. **Generalized-gamma network** (3 outputs: log_a, log_c, log_scale) —
+   saved as ``fptd_real_model.pt`` / ``fptd_real_scalers.npz``.
+2. **Gamma network** (2 outputs: log_k, log_theta) —
+   saved as ``fptd_real_model_gamma.pt`` / ``fptd_real_scalers_gamma.npz``.
+3. **Gaussian network** (2 outputs: mu, log_sigma) —
+   saved as ``fptd_real_model_gaussian.pt`` / ``fptd_real_scalers_gaussian.npz``.
+
+The gengamma model is saved in a format compatible with SurrogateGengamma
 in ml_estimation_dataset.py so it can be plugged directly into the
 existing inference pipeline.
 
@@ -320,6 +327,160 @@ def compute_per_cell_ll(
     return rows
 
 
+def compute_per_cell_ll_gamma(
+    obs_n: np.ndarray,
+    dataset_name: str,
+    model: "MLP",
+    x_mean_t: "torch.Tensor",
+    x_std_t: "torch.Tensor",
+    y_mean_t: "torch.Tensor",
+    y_scale_t: "torch.Tensor",
+    device: "torch.device",
+    alpha_cap: float = 50.0,
+) -> List[dict]:
+    """
+    Compute per-cell log-likelihoods using the Gamma model.
+
+    Returns a list of dicts with keys: dataset, lineage_idx, cell_idx, ll_cell_gamma.
+    """
+    L, Gmax, _ = obs_n.shape
+    rows: List[dict] = []
+
+    with torch.no_grad():
+        for i in range(L):
+            lin = obs_n[i]
+
+            f_lin   = lin[:, 0].astype(float)
+            xb_lin  = lin[:, 1].astype(float)
+            xd_lin  = lin[:, 2].astype(float)
+            T_lin   = lin[:, 3].astype(float)
+
+            xb_prev_lin = np.empty_like(xb_lin)
+            xb_prev_lin[0]  = np.nan
+            xb_prev_lin[1:] = xb_lin[:-1]
+
+            for k in range(Gmax):
+                if not np.isfinite(xb_lin[k]) and not np.isfinite(T_lin[k]):
+                    continue
+                if k == 0:
+                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_gamma": float("nan")})
+                    continue
+                valid = (
+                    np.isfinite(f_lin[k])        and f_lin[k]        >  0
+                    and np.isfinite(xb_lin[k])   and xb_lin[k]       >= 0
+                    and np.isfinite(xd_lin[k])   and xd_lin[k]       >  0
+                    and np.isfinite(T_lin[k])    and T_lin[k]         >  0
+                    and np.isfinite(xb_prev_lin[k]) and xb_prev_lin[k] > 0
+                )
+                if not valid:
+                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_gamma": float("nan")})
+                    continue
+
+                xb_safe      = max(float(xb_lin[k]),      1e-8)
+                xb_prev_safe = max(float(xb_prev_lin[k]), 1e-8)
+                alpha = float(np.log(float(xd_lin[k]) / xb_safe) / float(T_lin[k]))
+                alpha = float(np.clip(alpha, 1e-8, alpha_cap))
+
+                feat = np.array([
+                    f_lin[k], xb_lin[k], alpha,
+                    np.log(max(float(f_lin[k]), 1e-12)),
+                    np.log(xb_safe),
+                    np.log(max(alpha, 1e-12)),
+                    xb_prev_lin[k],
+                    np.log(xb_prev_safe),
+                ], dtype=np.float32)
+
+                feat_t = torch.tensor(feat, dtype=torch.float32, device=device).unsqueeze(0)
+                Xs = (feat_t - x_mean_t) / x_std_t
+                yhat = model(Xs)
+                log_params = yhat * y_scale_t + y_mean_t
+                log_params = torch.clamp(log_params, min=-10.0, max=10.0)
+                k_p     = torch.exp(log_params[0, 0])
+                theta_p = torch.exp(log_params[0, 1])
+                T_t = torch.tensor([float(T_lin[k])], dtype=torch.float32, device=device)
+                ll_val = float(gamma_logpdf(T_t, k_p.unsqueeze(0), theta_p.unsqueeze(0))[0].item())
+                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_gamma": ll_val})
+
+    return rows
+
+
+def compute_per_cell_ll_gaussian(
+    obs_n: np.ndarray,
+    dataset_name: str,
+    model: "MLP",
+    x_mean_t: "torch.Tensor",
+    x_std_t: "torch.Tensor",
+    y_mean_t: "torch.Tensor",
+    y_scale_t: "torch.Tensor",
+    device: "torch.device",
+    alpha_cap: float = 50.0,
+) -> List[dict]:
+    """
+    Compute per-cell log-likelihoods using the Gaussian model.
+
+    Returns a list of dicts with keys: dataset, lineage_idx, cell_idx, ll_cell_gaussian.
+    """
+    L, Gmax, _ = obs_n.shape
+    rows: List[dict] = []
+
+    with torch.no_grad():
+        for i in range(L):
+            lin = obs_n[i]
+
+            f_lin   = lin[:, 0].astype(float)
+            xb_lin  = lin[:, 1].astype(float)
+            xd_lin  = lin[:, 2].astype(float)
+            T_lin   = lin[:, 3].astype(float)
+
+            xb_prev_lin = np.empty_like(xb_lin)
+            xb_prev_lin[0]  = np.nan
+            xb_prev_lin[1:] = xb_lin[:-1]
+
+            for k in range(Gmax):
+                if not np.isfinite(xb_lin[k]) and not np.isfinite(T_lin[k]):
+                    continue
+                if k == 0:
+                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_gaussian": float("nan")})
+                    continue
+                valid = (
+                    np.isfinite(f_lin[k])        and f_lin[k]        >  0
+                    and np.isfinite(xb_lin[k])   and xb_lin[k]       >= 0
+                    and np.isfinite(xd_lin[k])   and xd_lin[k]       >  0
+                    and np.isfinite(T_lin[k])    and T_lin[k]         >  0
+                    and np.isfinite(xb_prev_lin[k]) and xb_prev_lin[k] > 0
+                )
+                if not valid:
+                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_gaussian": float("nan")})
+                    continue
+
+                xb_safe      = max(float(xb_lin[k]),      1e-8)
+                xb_prev_safe = max(float(xb_prev_lin[k]), 1e-8)
+                alpha = float(np.log(float(xd_lin[k]) / xb_safe) / float(T_lin[k]))
+                alpha = float(np.clip(alpha, 1e-8, alpha_cap))
+
+                feat = np.array([
+                    f_lin[k], xb_lin[k], alpha,
+                    np.log(max(float(f_lin[k]), 1e-12)),
+                    np.log(xb_safe),
+                    np.log(max(alpha, 1e-12)),
+                    xb_prev_lin[k],
+                    np.log(xb_prev_safe),
+                ], dtype=np.float32)
+
+                feat_t = torch.tensor(feat, dtype=torch.float32, device=device).unsqueeze(0)
+                Xs = (feat_t - x_mean_t) / x_std_t
+                yhat = model(Xs)
+                log_params = yhat * y_scale_t + y_mean_t
+                log_params = torch.clamp(log_params, min=-10.0, max=10.0)
+                mu_p    = log_params[0, 0]
+                sigma_p = torch.exp(log_params[0, 1])
+                T_t = torch.tensor([float(T_lin[k])], dtype=torch.float32, device=device)
+                ll_val = float(gaussian_logpdf(T_t, mu_p.unsqueeze(0), sigma_p.unsqueeze(0))[0].item())
+                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_gaussian": ll_val})
+
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # MLP architecture — identical to MLP in ml_estimation_dataset.py
 # ---------------------------------------------------------------------------
@@ -353,13 +514,11 @@ class MLP(nn.Module):
                 nn.Linear(head_hidden, 1),
             )
 
-        self.head_a = head()
-        self.head_c = head()
-        self.head_s = head()
+        self.heads = nn.ModuleList([head() for _ in range(out_dim)])
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         z = self.trunk(x)
-        return torch.cat([self.head_a(z), self.head_c(z), self.head_s(z)], dim=-1)
+        return torch.cat([h(z) for h in self.heads], dim=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -387,6 +546,43 @@ def gengamma_logpdf(
     return logpdf
 
 
+def gamma_logpdf(
+    T: torch.Tensor,
+    k: torch.Tensor,
+    theta: torch.Tensor,
+) -> torch.Tensor:
+    """Log-PDF of Gamma(k, theta) where theta is the scale parameter.
+
+    log p(T) = (k-1)*log(T) - T/theta - k*log(theta) - lgamma(k)
+    """
+    eps = 1e-12
+    T     = torch.clamp(T,     min=eps)
+    k     = torch.clamp(k,     min=eps)
+    theta = torch.clamp(theta, min=eps)
+    return (k - 1.0) * torch.log(T) - T / theta - k * torch.log(theta) - torch.lgamma(k)
+
+
+_LOG_2PI = float(np.log(2.0 * np.pi))
+
+
+def gaussian_logpdf(
+    T: torch.Tensor,
+    mu: torch.Tensor,
+    sigma: torch.Tensor,
+) -> torch.Tensor:
+    """Log-PDF of Normal(mu, sigma).
+
+    log p(T) = -0.5*log(2*pi) - log(sigma) - 0.5*((T - mu)/sigma)^2
+    """
+    eps = 1e-12
+    sigma = torch.clamp(sigma, min=eps)
+    return (
+        -0.5 * _LOG_2PI
+        - torch.log(sigma)
+        - 0.5 * ((T - mu) / sigma) ** 2
+    )
+
+
 # ---------------------------------------------------------------------------
 # Main training function
 # ---------------------------------------------------------------------------
@@ -397,305 +593,21 @@ def train(args):
 
     os.makedirs(args.outdir, exist_ok=True)
 
-    model_path  = os.path.join(args.outdir, "fptd_real_model.pt")
-    scaler_path = os.path.join(args.outdir, "fptd_real_scalers.npz")
+    model_path           = os.path.join(args.outdir, "fptd_real_model.pt")
+    scaler_path          = os.path.join(args.outdir, "fptd_real_scalers.npz")
+    model_path_gamma     = os.path.join(args.outdir, "fptd_real_model_gamma.pt")
+    scaler_path_gamma    = os.path.join(args.outdir, "fptd_real_scalers_gamma.npz")
+    model_path_gaussian  = os.path.join(args.outdir, "fptd_real_model_gaussian.pt")
+    scaler_path_gaussian = os.path.join(args.outdir, "fptd_real_scalers_gaussian.npz")
 
-    # ------------------------------------------------------------------
-    # 0.  If a trained model already exists, skip training and only
-    #     (re-)generate the per-cell log-likelihood CSV.
-    # ------------------------------------------------------------------
-    if os.path.exists(model_path) and os.path.exists(scaler_path):
-        print(f"Model checkpoint found at {model_path}; skipping training.")
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    gengamma_exists = os.path.exists(model_path)     and os.path.exists(scaler_path)
+    gamma_exists    = os.path.exists(model_path_gamma)    and os.path.exists(scaler_path_gamma)
+    gaussian_exists = os.path.exists(model_path_gaussian) and os.path.exists(scaler_path_gaussian)
 
-        ckpt = torch.load(model_path, map_location=device)
-        model = MLP(
-            in_dim=ckpt.get("in_dim", 8),
-            hidden_sizes=ckpt.get("hidden_sizes", tuple(args.hidden)),
-            head_hidden=ckpt.get("head_hidden", 32),
-            dropout=ckpt.get("dropout", float(args.dropout)),
-            out_dim=3,
-        ).to(device)
-        model.load_state_dict(ckpt["state_dict"])
-        model.eval()
-
-        scalers = np.load(scaler_path)
-        x_mean_t  = torch.tensor(scalers["x_mean"],  dtype=torch.float32, device=device)
-        x_std_t   = torch.tensor(scalers["x_scale"], dtype=torch.float32, device=device)
-        y_mean_t  = torch.tensor(scalers["y_mean"],  dtype=torch.float32, device=device)
-        y_scale_t = torch.tensor(scalers["y_scale"], dtype=torch.float32, device=device)
-
-        cell_ll_rows = []
-        if args.names is not None and len(args.names) == len(args.datasets):
-            ds_names = list(args.names)
-        else:
-            if args.names is not None:
-                print(
-                    f"[WARN] --names has {len(args.names)} entries but --data has "
-                    f"{len(args.datasets)}; falling back to file paths."
-                )
-            ds_names = list(args.datasets)
-        for i, path in enumerate(args.datasets):
-            ds_display = ds_names[i]
-            obs, _gt, _ids = load_observations_and_gt(path)
-            obs_n, _U0, _T0 = normalize_dataset(obs)
-            rows = compute_per_cell_ll(obs_n, ds_display, model, x_mean_t, x_std_t, y_mean_t, y_scale_t, device, alpha_cap=args.alpha_cap)
-            cell_ll_rows.extend(rows)
-
-        cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
-        pd.DataFrame(cell_ll_rows).to_csv(cell_ll_csv, index=False)
-        print(f"Per-cell LL CSV saved to {cell_ll_csv} ({len(cell_ll_rows)} rows)")
-        return None
-
-    # ------------------------------------------------------------------
-    # 1.  Load and normalise all datasets, extract per-cell features
-    # ------------------------------------------------------------------
-    X_parts = []
-    T_parts = []
-    for path in args.datasets:
-        obs, _gt, _ids = load_observations_and_gt(path)
-        obs_n, _U0, _T0 = normalize_dataset(obs)
-        X_i, T_i = extract_cells(obs_n, alpha_cap=args.alpha_cap)
-        if X_i.shape[0] == 0:
-            print(f"[WARN] No valid cells after cleaning for {path}, skipping.")
-            continue
-        X_parts.append(X_i)
-        T_parts.append(T_i)
-        print(f"  {path}: {X_i.shape[0]} valid cells")
-
-    if not X_parts:
-        raise RuntimeError("No valid cells found in any dataset.")
-
-    X = np.concatenate(X_parts, axis=0)  # (N, 8)
-    T_obs = np.concatenate(T_parts, axis=0)  # (N,)
-    N = X.shape[0]
-    print(f"Total cells: {N}")
-
-    # ------------------------------------------------------------------
-    # 2.  Train / validation split
-    # ------------------------------------------------------------------
-    idx = rng.permutation(N)
-    n_val = max(1, int(N * args.val_frac))
-    idx_val = idx[:n_val]
-    idx_tr = idx[n_val:]
-
-    # ------------------------------------------------------------------
-    # 3.  Standardise inputs using training-set statistics
-    # ------------------------------------------------------------------
-    x_scaler = StandardScaler()
-    x_scaler.fit(X[idx_tr])
-    x_mean = x_scaler.mean_.astype(np.float32)
-    x_std  = x_scaler.scale_.astype(np.float32)
-
-    # Compute log-space targets on training set and fit a StandardScaler on them.
-    # The network outputs standardised log-params; we inverse-transform before exp().
-    log_T_tr = np.log(T_obs[idx_tr]).reshape(-1, 1)  # (N_tr, 1) — used to fit Y scaler
-    # Build log-space Y proxy: we scale the T targets in log space as a proxy
-    # for the gen-gamma log-params so the output head has zero-mean unit-variance targets.
-    # In practice we fit on log(T) repeated 3 times as a reasonable prior.
-    _log_T_rep = np.concatenate([log_T_tr, log_T_tr, log_T_tr], axis=1)  # (N_tr, 3)
-    y_scaler = StandardScaler()
-    y_scaler.fit(_log_T_rep)
-    y_mean  = y_scaler.mean_.astype(np.float32)
-    y_scale = y_scaler.scale_.astype(np.float32)
-
-    Xtr = x_scaler.transform(X[idx_tr]).astype(np.float32)
-    Xva = x_scaler.transform(X[idx_val]).astype(np.float32)
-    Ttr = T_obs[idx_tr].astype(np.float32)
-    Tva = T_obs[idx_val].astype(np.float32)
-
+    head_hidden = 32
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    Xtr_t = torch.tensor(Xtr, dtype=torch.float32, device=device)
-    Ttr_t = torch.tensor(Ttr, dtype=torch.float32, device=device)
-    Xva_t = torch.tensor(Xva, dtype=torch.float32, device=device)
-    Tva_t = torch.tensor(Tva, dtype=torch.float32, device=device)
-
-    train_ds = TensorDataset(Xtr_t, Ttr_t)
-    train_loader = DataLoader(
-        train_ds, batch_size=args.batch_size, shuffle=True, drop_last=False
-    )
-    val_ds = TensorDataset(Xva_t, Tva_t)
-    val_loader = DataLoader(
-        val_ds, batch_size=args.batch_size, shuffle=False, drop_last=False
-    )
-
-    # ------------------------------------------------------------------
-    # 4.  Build model
-    # ------------------------------------------------------------------
-    head_hidden = 32
-    model = MLP(
-        in_dim=8,
-        hidden_sizes=tuple(args.hidden),
-        head_hidden=head_hidden,
-        dropout=args.dropout,
-        out_dim=3,
-    ).to(device)
-
-    # y_mean / y_scale tensors (identity here, but kept for SurrogateGengamma compat)
-    y_mean_t = torch.tensor(y_mean, dtype=torch.float32, device=device)
-    y_scale_t = torch.tensor(y_scale, dtype=torch.float32, device=device)
-
-    # ------------------------------------------------------------------
-    # 5.  Training loop — pure NLL from scratch
-    # ------------------------------------------------------------------
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=args.epochs, eta_min=0.0
-    )
-
-    best_val_nll = float("inf")
-    best_state = None
-    patience_wait = 0
-
-    train_nll_history = []
-    val_nll_history = []
-
-    for epoch in range(1, args.epochs + 1):
-        # ---- training ----
-        model.train()
-        tr_nll_sum = 0.0
-        tr_n = 0
-        for xb, tb in train_loader:
-            optimizer.zero_grad()
-            yhat = model(xb)  # (B, 3) in standardised log-space
-            # inverse-standardise then exponentiate  (clamp prevents float32 exp() overflow → NaN)
-            log_params = yhat * y_scale_t + y_mean_t
-            log_params = torch.clamp(log_params, min=-10.0, max=10.0)
-            a_p = torch.exp(log_params[:, 0])
-            c_p = torch.exp(log_params[:, 1])
-            s_p = torch.exp(log_params[:, 2])
-
-            per_sample_nll = -gengamma_logpdf(tb, a_p, c_p, s_p)  # (B,)
-            k_keep = max(1, int(per_sample_nll.shape[0] * args.trim_keep_frac))
-            nll_sorted, _ = torch.sort(per_sample_nll)
-            nll = nll_sorted[:k_keep].mean()
-            nll.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
-
-            tr_nll_sum += nll.item() * k_keep
-            tr_n += k_keep
-
-        scheduler.step()
-
-        # ---- validation ----
-        model.eval()
-        va_nll_sum = 0.0
-        va_n = 0
-        with torch.no_grad():
-            for xb, tb in val_loader:
-                yhat = model(xb)
-                log_params = yhat * y_scale_t + y_mean_t
-                log_params = torch.clamp(log_params, min=-10.0, max=10.0)
-                a_p = torch.exp(log_params[:, 0])
-                c_p = torch.exp(log_params[:, 1])
-                s_p = torch.exp(log_params[:, 2])
-                per_sample_nll_v = -gengamma_logpdf(tb, a_p, c_p, s_p)  # (B,)
-                k_keep_v = max(1, int(per_sample_nll_v.shape[0] * args.trim_keep_frac))
-                nll_v_sorted, _ = torch.sort(per_sample_nll_v)
-                nll_v = nll_v_sorted[:k_keep_v].mean()
-                va_nll_sum += nll_v.item() * k_keep_v
-                va_n += k_keep_v
-
-        train_nll = tr_nll_sum / max(1, tr_n)
-        val_nll = va_nll_sum / max(1, va_n)
-        train_nll_history.append(train_nll)
-        val_nll_history.append(val_nll)
-
-        if np.isfinite(val_nll) and val_nll < best_val_nll - 1e-6:
-            best_val_nll = val_nll
-            best_state = {
-                k: v.detach().cpu().clone() for k, v in model.state_dict().items()
-            }
-            patience_wait = 0
-        else:
-            patience_wait += 1
-            if patience_wait >= args.patience:
-                print(f"Early stopping at epoch {epoch} (patience={args.patience}).")
-                break
-
-        current_lr = optimizer.param_groups[0]["lr"]
-        print(
-            f"Epoch {epoch}/{args.epochs}: "
-            f"train_nll={train_nll:.6g}, val_nll={val_nll:.6g}, "
-            f"best_val_nll={best_val_nll:.6g}, lr={current_lr:.3e}, "
-            f"patience={patience_wait}/{args.patience}"
-        )
-
-    # Restore best weights
-    if best_state is not None:
-        model.load_state_dict(best_state)
-
-    # ------------------------------------------------------------------
-    # 6.  Save outputs
-    # ------------------------------------------------------------------
-
-    # Model checkpoint compatible with SurrogateGengamma
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "in_dim": 8,
-            "hidden_sizes": tuple(args.hidden),
-            "dropout": float(args.dropout),
-            "head_hidden": head_hidden,
-        },
-        model_path,
-    )
-    print(f"Model saved to {model_path}")
-
-    # Scalers compatible with SurrogateGengamma (.npz with x_mean, x_scale, y_mean, y_scale)
-    np.savez(
-        scaler_path,
-        x_mean=x_mean,
-        x_scale=x_std,
-        y_mean=y_mean,
-        y_scale=y_scale,
-        feature_names=np.array(
-            ["f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
-             "xb_prev_norm", "log_xb_prev_norm"],
-            dtype=object,
-        ),
-        target_names=np.array(["log_a", "log_c", "log_scale"], dtype=object),
-    )
-    print(f"Scalers saved to {scaler_path}")
-
-    # Training curve CSV
-    curve_csv = os.path.join(args.outdir, "training_curve.csv")
-    pd.DataFrame(
-        {
-            "epoch": np.arange(1, len(train_nll_history) + 1),
-            "train_nll": train_nll_history,
-            "val_nll": val_nll_history,
-        }
-    ).to_csv(curve_csv, index=False)
-    print(f"Training curve CSV saved to {curve_csv}")
-
-    # Training curve plot
-    curve_png = os.path.join(args.outdir, "training_curve.png")
-    fig, ax = plt.subplots(figsize=(8, 4))
-    epochs_x = np.arange(1, len(train_nll_history) + 1)
-    ax.plot(epochs_x, train_nll_history, label="train NLL")
-    ax.plot(epochs_x, val_nll_history, label="val NLL")
-    ax.set_xlabel("Epoch")
-    ax.set_ylabel("NLL")
-    ax.set_title("Training curve — pure NLL on real data")
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(curve_png, dpi=120)
-    plt.close(fig)
-    print(f"Training curve plot saved to {curve_png}")
-
-    # ------------------------------------------------------------------
-    # 7.  Per-cell log-likelihood CSV (full dataset, best model)
-    # ------------------------------------------------------------------
-    cell_ll_rows = []
-    model.eval()
-    x_mean_t = torch.tensor(x_mean, dtype=torch.float32, device=device)
-    x_std_t  = torch.tensor(x_std,  dtype=torch.float32, device=device)
-    y_mean_t_ev = torch.tensor(y_mean, dtype=torch.float32, device=device)
-    y_scale_t_ev = torch.tensor(y_scale, dtype=torch.float32, device=device)
-
+    # Resolve display names once
     if args.names is not None and len(args.names) == len(args.datasets):
         ds_names = list(args.names)
     else:
@@ -706,18 +618,502 @@ def train(args):
             )
         ds_names = list(args.datasets)
 
+    # ------------------------------------------------------------------
+    # 1.  Load and normalise all datasets — only if at least one model
+    #     needs training.
+    # ------------------------------------------------------------------
+    need_training = not (gengamma_exists and gamma_exists and gaussian_exists)
+
+    if need_training:
+        X_parts = []
+        T_parts = []
+        for path in args.datasets:
+            obs, _gt, _ids = load_observations_and_gt(path)
+            obs_n, _U0, _T0 = normalize_dataset(obs)
+            X_i, T_i = extract_cells(obs_n, alpha_cap=args.alpha_cap)
+            if X_i.shape[0] == 0:
+                print(f"[WARN] No valid cells after cleaning for {path}, skipping.")
+                continue
+            X_parts.append(X_i)
+            T_parts.append(T_i)
+            print(f"  {path}: {X_i.shape[0]} valid cells")
+
+        if not X_parts:
+            raise RuntimeError("No valid cells found in any dataset.")
+
+        X = np.concatenate(X_parts, axis=0)   # (N, 8)
+        T_obs = np.concatenate(T_parts, axis=0)  # (N,)
+        N = X.shape[0]
+        print(f"Total cells: {N}")
+
+        # ------------------------------------------------------------------
+        # 2.  Train / validation split
+        # ------------------------------------------------------------------
+        idx = rng.permutation(N)
+        n_val = max(1, int(N * args.val_frac))
+        idx_val = idx[:n_val]
+        idx_tr  = idx[n_val:]
+
+        # ------------------------------------------------------------------
+        # 3.  Standardise inputs using training-set statistics
+        # ------------------------------------------------------------------
+        x_scaler = StandardScaler()
+        x_scaler.fit(X[idx_tr])
+        x_mean = x_scaler.mean_.astype(np.float32)
+        x_std  = x_scaler.scale_.astype(np.float32)
+
+        log_T_tr = np.log(T_obs[idx_tr]).reshape(-1, 1)  # (N_tr, 1)
+
+        # 3-col Y scaler for gengamma
+        _log_T_rep3 = np.concatenate([log_T_tr, log_T_tr, log_T_tr], axis=1)  # (N_tr, 3)
+        y_scaler3 = StandardScaler()
+        y_scaler3.fit(_log_T_rep3)
+        y_mean3  = y_scaler3.mean_.astype(np.float32)
+        y_scale3 = y_scaler3.scale_.astype(np.float32)
+
+        # 2-col Y scaler for gamma and gaussian
+        _log_T_rep2 = np.concatenate([log_T_tr, log_T_tr], axis=1)  # (N_tr, 2)
+        y_scaler2 = StandardScaler()
+        y_scaler2.fit(_log_T_rep2)
+        y_mean2  = y_scaler2.mean_.astype(np.float32)
+        y_scale2 = y_scaler2.scale_.astype(np.float32)
+
+        Xtr = x_scaler.transform(X[idx_tr]).astype(np.float32)
+        Xva = x_scaler.transform(X[idx_val]).astype(np.float32)
+        Ttr = T_obs[idx_tr].astype(np.float32)
+        Tva = T_obs[idx_val].astype(np.float32)
+
+        Xtr_t = torch.tensor(Xtr, dtype=torch.float32, device=device)
+        Ttr_t = torch.tensor(Ttr, dtype=torch.float32, device=device)
+        Xva_t = torch.tensor(Xva, dtype=torch.float32, device=device)
+        Tva_t = torch.tensor(Tva, dtype=torch.float32, device=device)
+
+        train_ds = TensorDataset(Xtr_t, Ttr_t)
+        train_loader = DataLoader(
+            train_ds, batch_size=args.batch_size, shuffle=True, drop_last=False
+        )
+        val_ds = TensorDataset(Xva_t, Tva_t)
+        val_loader = DataLoader(
+            val_ds, batch_size=args.batch_size, shuffle=False, drop_last=False
+        )
+
+    # ------------------------------------------------------------------
+    # Helper: run one training loop and return (best_model, history)
+    # ------------------------------------------------------------------
+    def _train_loop(net, y_mean_t, y_scale_t, nll_fn):
+        """Generic training loop; nll_fn(tb, log_params) -> per-sample NLL tensor."""
+        optimizer = torch.optim.Adam(net.parameters(), lr=args.lr)
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=args.epochs, eta_min=0.0
+        )
+        best_val = float("inf")
+        best_state = None
+        patience_wait = 0
+        train_hist = []
+        val_hist = []
+
+        for epoch in range(1, args.epochs + 1):
+            net.train()
+            tr_nll_sum = 0.0
+            tr_n = 0
+            for xb, tb in train_loader:
+                optimizer.zero_grad()
+                yhat = net(xb)
+                log_params = yhat * y_scale_t + y_mean_t
+                log_params = torch.clamp(log_params, min=-10.0, max=10.0)
+                per_sample_nll = nll_fn(tb, log_params)
+                k_keep = max(1, int(per_sample_nll.shape[0] * args.trim_keep_frac))
+                nll_sorted, _ = torch.sort(per_sample_nll)
+                nll = nll_sorted[:k_keep].mean()
+                nll.backward()
+                torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+                optimizer.step()
+                tr_nll_sum += nll.item() * k_keep
+                tr_n += k_keep
+
+            scheduler.step()
+
+            net.eval()
+            va_nll_sum = 0.0
+            va_n = 0
+            with torch.no_grad():
+                for xb, tb in val_loader:
+                    yhat = net(xb)
+                    log_params = yhat * y_scale_t + y_mean_t
+                    log_params = torch.clamp(log_params, min=-10.0, max=10.0)
+                    per_sample_nll_v = nll_fn(tb, log_params)
+                    k_keep_v = max(1, int(per_sample_nll_v.shape[0] * args.trim_keep_frac))
+                    nll_v_sorted, _ = torch.sort(per_sample_nll_v)
+                    nll_v = nll_v_sorted[:k_keep_v].mean()
+                    va_nll_sum += nll_v.item() * k_keep_v
+                    va_n += k_keep_v
+
+            train_nll = tr_nll_sum / max(1, tr_n)
+            val_nll   = va_nll_sum  / max(1, va_n)
+            train_hist.append(train_nll)
+            val_hist.append(val_nll)
+
+            if np.isfinite(val_nll) and val_nll < best_val - 1e-6:
+                best_val = val_nll
+                best_state = {
+                    k: v.detach().cpu().clone() for k, v in net.state_dict().items()
+                }
+                patience_wait = 0
+            else:
+                patience_wait += 1
+                if patience_wait >= args.patience:
+                    print(f"Early stopping at epoch {epoch} (patience={args.patience}).")
+                    break
+
+            current_lr = optimizer.param_groups[0]["lr"]
+            print(
+                f"Epoch {epoch}/{args.epochs}: "
+                f"train_nll={train_nll:.6g}, val_nll={val_nll:.6g}, "
+                f"best_val_nll={best_val:.6g}, lr={current_lr:.3e}, "
+                f"patience={patience_wait}/{args.patience}"
+            )
+
+        if best_state is not None:
+            net.load_state_dict(best_state)
+        return net, train_hist, val_hist, best_val
+
+    # ------------------------------------------------------------------
+    # Helper: save training curve
+    # ------------------------------------------------------------------
+    def _save_curve(train_hist, val_hist, csv_path, png_path, title):
+        pd.DataFrame({
+            "epoch": np.arange(1, len(train_hist) + 1),
+            "train_nll": train_hist,
+            "val_nll": val_hist,
+        }).to_csv(csv_path, index=False)
+        print(f"Training curve CSV saved to {csv_path}")
+
+        fig, ax = plt.subplots(figsize=(8, 4))
+        epochs_x = np.arange(1, len(train_hist) + 1)
+        ax.plot(epochs_x, train_hist, label="train NLL")
+        ax.plot(epochs_x, val_hist,   label="val NLL")
+        ax.set_xlabel("Epoch")
+        ax.set_ylabel("NLL")
+        ax.set_title(title)
+        ax.legend()
+        fig.tight_layout()
+        fig.savefig(png_path, dpi=120)
+        plt.close(fig)
+        print(f"Training curve plot saved to {png_path}")
+
+    # ==================================================================
+    # 4a.  Gengamma model
+    # ==================================================================
+    if gengamma_exists:
+        print(f"Model checkpoint found at {model_path}; skipping gengamma training.")
+        ckpt = torch.load(model_path, map_location=device)
+        model_gg = MLP(
+            in_dim=ckpt.get("in_dim", 8),
+            hidden_sizes=ckpt.get("hidden_sizes", tuple(args.hidden)),
+            head_hidden=ckpt.get("head_hidden", 32),
+            dropout=ckpt.get("dropout", float(args.dropout)),
+            out_dim=ckpt.get("out_dim", 3),
+        ).to(device)
+        model_gg.load_state_dict(ckpt["state_dict"])
+        model_gg.eval()
+        scalers_gg  = np.load(scaler_path)
+        x_mean_gg   = scalers_gg["x_mean"].astype(np.float32)
+        x_std_gg    = scalers_gg["x_scale"].astype(np.float32)
+        y_mean_gg   = scalers_gg["y_mean"].astype(np.float32)
+        y_scale_gg  = scalers_gg["y_scale"].astype(np.float32)
+        best_val_nll_gg = None
+    else:
+        def _gg_nll(tb, lp):
+            a_p = torch.exp(lp[:, 0])
+            c_p = torch.exp(lp[:, 1])
+            s_p = torch.exp(lp[:, 2])
+            return -gengamma_logpdf(tb, a_p, c_p, s_p)
+
+        y_mean_t3  = torch.tensor(y_mean3, dtype=torch.float32, device=device)
+        y_scale_t3 = torch.tensor(y_scale3, dtype=torch.float32, device=device)
+
+        model_gg = MLP(
+            in_dim=8,
+            hidden_sizes=tuple(args.hidden),
+            head_hidden=head_hidden,
+            dropout=args.dropout,
+            out_dim=3,
+        ).to(device)
+        print("Training gengamma model ...")
+        model_gg, train_hist_gg, val_hist_gg, best_val_nll_gg = _train_loop(
+            model_gg, y_mean_t3, y_scale_t3, _gg_nll
+        )
+
+        torch.save(
+            {
+                "state_dict": model_gg.state_dict(),
+                "in_dim": 8,
+                "hidden_sizes": tuple(args.hidden),
+                "dropout": float(args.dropout),
+                "head_hidden": head_hidden,
+                "out_dim": 3,
+            },
+            model_path,
+        )
+        print(f"Model saved to {model_path}")
+
+        np.savez(
+            scaler_path,
+            x_mean=x_mean,
+            x_scale=x_std,
+            y_mean=y_mean3,
+            y_scale=y_scale3,
+            feature_names=np.array(
+                ["f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
+                 "xb_prev_norm", "log_xb_prev_norm"],
+                dtype=object,
+            ),
+            target_names=np.array(["log_a", "log_c", "log_scale"], dtype=object),
+        )
+        print(f"Scalers saved to {scaler_path}")
+
+        _save_curve(
+            train_hist_gg, val_hist_gg,
+            os.path.join(args.outdir, "training_curve.csv"),
+            os.path.join(args.outdir, "training_curve.png"),
+            "Training curve — gengamma NLL on real data",
+        )
+
+        x_mean_gg  = x_mean
+        x_std_gg   = x_std
+        y_mean_gg  = y_mean3
+        y_scale_gg = y_scale3
+        model_gg.eval()
+
+    x_mean_t_gg  = torch.tensor(x_mean_gg,  dtype=torch.float32, device=device)
+    x_std_t_gg   = torch.tensor(x_std_gg,   dtype=torch.float32, device=device)
+    y_mean_t_gg  = torch.tensor(y_mean_gg,  dtype=torch.float32, device=device)
+    y_scale_t_gg = torch.tensor(y_scale_gg, dtype=torch.float32, device=device)
+
+    # ==================================================================
+    # 4b.  Gamma model
+    # ==================================================================
+    if gamma_exists:
+        print(f"Gamma model checkpoint found at {model_path_gamma}; skipping gamma training.")
+        ckpt_g = torch.load(model_path_gamma, map_location=device)
+        model_gamma = MLP(
+            in_dim=ckpt_g.get("in_dim", 8),
+            hidden_sizes=ckpt_g.get("hidden_sizes", tuple(args.hidden)),
+            head_hidden=ckpt_g.get("head_hidden", 32),
+            dropout=ckpt_g.get("dropout", float(args.dropout)),
+            out_dim=ckpt_g.get("out_dim", 2),
+        ).to(device)
+        model_gamma.load_state_dict(ckpt_g["state_dict"])
+        model_gamma.eval()
+        scalers_g  = np.load(scaler_path_gamma)
+        x_mean_g   = scalers_g["x_mean"].astype(np.float32)
+        x_std_g    = scalers_g["x_scale"].astype(np.float32)
+        y_mean_g   = scalers_g["y_mean"].astype(np.float32)
+        y_scale_g  = scalers_g["y_scale"].astype(np.float32)
+    else:
+        def _gamma_nll(tb, lp):
+            k_p     = torch.exp(lp[:, 0])
+            theta_p = torch.exp(lp[:, 1])
+            return -gamma_logpdf(tb, k_p, theta_p)
+
+        y_mean_t2  = torch.tensor(y_mean2, dtype=torch.float32, device=device)
+        y_scale_t2 = torch.tensor(y_scale2, dtype=torch.float32, device=device)
+
+        model_gamma = MLP(
+            in_dim=8,
+            hidden_sizes=tuple(args.hidden),
+            head_hidden=head_hidden,
+            dropout=args.dropout,
+            out_dim=2,
+        ).to(device)
+        print("Training gamma model ...")
+        model_gamma, train_hist_g, val_hist_g, _ = _train_loop(
+            model_gamma, y_mean_t2, y_scale_t2, _gamma_nll
+        )
+
+        torch.save(
+            {
+                "state_dict": model_gamma.state_dict(),
+                "in_dim": 8,
+                "hidden_sizes": tuple(args.hidden),
+                "dropout": float(args.dropout),
+                "head_hidden": head_hidden,
+                "out_dim": 2,
+            },
+            model_path_gamma,
+        )
+        print(f"Gamma model saved to {model_path_gamma}")
+
+        np.savez(
+            scaler_path_gamma,
+            x_mean=x_mean,
+            x_scale=x_std,
+            y_mean=y_mean2,
+            y_scale=y_scale2,
+            feature_names=np.array(
+                ["f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
+                 "xb_prev_norm", "log_xb_prev_norm"],
+                dtype=object,
+            ),
+            target_names=np.array(["log_k", "log_theta"], dtype=object),
+        )
+        print(f"Gamma scalers saved to {scaler_path_gamma}")
+
+        _save_curve(
+            train_hist_g, val_hist_g,
+            os.path.join(args.outdir, "training_curve_gamma.csv"),
+            os.path.join(args.outdir, "training_curve_gamma.png"),
+            "Training curve — Gamma NLL on real data",
+        )
+
+        x_mean_g  = x_mean
+        x_std_g   = x_std
+        y_mean_g  = y_mean2
+        y_scale_g = y_scale2
+        model_gamma.eval()
+
+    x_mean_t_g  = torch.tensor(x_mean_g,  dtype=torch.float32, device=device)
+    x_std_t_g   = torch.tensor(x_std_g,   dtype=torch.float32, device=device)
+    y_mean_t_g  = torch.tensor(y_mean_g,  dtype=torch.float32, device=device)
+    y_scale_t_g = torch.tensor(y_scale_g, dtype=torch.float32, device=device)
+
+    # ==================================================================
+    # 4c.  Gaussian model
+    # ==================================================================
+    if gaussian_exists:
+        print(f"Gaussian model checkpoint found at {model_path_gaussian}; skipping gaussian training.")
+        ckpt_gs = torch.load(model_path_gaussian, map_location=device)
+        model_gaussian = MLP(
+            in_dim=ckpt_gs.get("in_dim", 8),
+            hidden_sizes=ckpt_gs.get("hidden_sizes", tuple(args.hidden)),
+            head_hidden=ckpt_gs.get("head_hidden", 32),
+            dropout=ckpt_gs.get("dropout", float(args.dropout)),
+            out_dim=ckpt_gs.get("out_dim", 2),
+        ).to(device)
+        model_gaussian.load_state_dict(ckpt_gs["state_dict"])
+        model_gaussian.eval()
+        scalers_gs  = np.load(scaler_path_gaussian)
+        x_mean_gs   = scalers_gs["x_mean"].astype(np.float32)
+        x_std_gs    = scalers_gs["x_scale"].astype(np.float32)
+        y_mean_gs   = scalers_gs["y_mean"].astype(np.float32)
+        y_scale_gs  = scalers_gs["y_scale"].astype(np.float32)
+    else:
+        def _gaussian_nll(tb, lp):
+            mu_p    = lp[:, 0]
+            sigma_p = torch.exp(lp[:, 1])
+            return -gaussian_logpdf(tb, mu_p, sigma_p)
+
+        y_mean_t2  = torch.tensor(y_mean2, dtype=torch.float32, device=device)
+        y_scale_t2 = torch.tensor(y_scale2, dtype=torch.float32, device=device)
+
+        model_gaussian = MLP(
+            in_dim=8,
+            hidden_sizes=tuple(args.hidden),
+            head_hidden=head_hidden,
+            dropout=args.dropout,
+            out_dim=2,
+        ).to(device)
+        print("Training gaussian model ...")
+        model_gaussian, train_hist_gs, val_hist_gs, _ = _train_loop(
+            model_gaussian, y_mean_t2, y_scale_t2, _gaussian_nll
+        )
+
+        torch.save(
+            {
+                "state_dict": model_gaussian.state_dict(),
+                "in_dim": 8,
+                "hidden_sizes": tuple(args.hidden),
+                "dropout": float(args.dropout),
+                "head_hidden": head_hidden,
+                "out_dim": 2,
+            },
+            model_path_gaussian,
+        )
+        print(f"Gaussian model saved to {model_path_gaussian}")
+
+        np.savez(
+            scaler_path_gaussian,
+            x_mean=x_mean,
+            x_scale=x_std,
+            y_mean=y_mean2,
+            y_scale=y_scale2,
+            feature_names=np.array(
+                ["f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
+                 "xb_prev_norm", "log_xb_prev_norm"],
+                dtype=object,
+            ),
+            target_names=np.array(["mu", "log_sigma"], dtype=object),
+        )
+        print(f"Gaussian scalers saved to {scaler_path_gaussian}")
+
+        _save_curve(
+            train_hist_gs, val_hist_gs,
+            os.path.join(args.outdir, "training_curve_gaussian.csv"),
+            os.path.join(args.outdir, "training_curve_gaussian.png"),
+            "Training curve — Gaussian NLL on real data",
+        )
+
+        x_mean_gs  = x_mean
+        x_std_gs   = x_std
+        y_mean_gs  = y_mean2
+        y_scale_gs = y_scale2
+        model_gaussian.eval()
+
+    x_mean_t_gs  = torch.tensor(x_mean_gs,  dtype=torch.float32, device=device)
+    x_std_t_gs   = torch.tensor(x_std_gs,   dtype=torch.float32, device=device)
+    y_mean_t_gs  = torch.tensor(y_mean_gs,  dtype=torch.float32, device=device)
+    y_scale_t_gs = torch.tensor(y_scale_gs, dtype=torch.float32, device=device)
+
+    # ------------------------------------------------------------------
+    # 5.  Per-cell log-likelihood CSVs (all models, full dataset)
+    # ------------------------------------------------------------------
+    cell_ll_rows_gg = []
+    cell_ll_rows_g  = []
+    cell_ll_rows_gs = []
+
     for i, path in enumerate(args.datasets):
         ds_display = ds_names[i]
         obs, _gt, _ids = load_observations_and_gt(path)
         obs_n, _U0, _T0 = normalize_dataset(obs)
-        rows = compute_per_cell_ll(obs_n, ds_display, model, x_mean_t, x_std_t, y_mean_t_ev, y_scale_t_ev, device, alpha_cap=args.alpha_cap)
-        cell_ll_rows.extend(rows)
+        cell_ll_rows_gg.extend(compute_per_cell_ll(
+            obs_n, ds_display, model_gg,
+            x_mean_t_gg, x_std_t_gg, y_mean_t_gg, y_scale_t_gg,
+            device, alpha_cap=args.alpha_cap,
+        ))
+        cell_ll_rows_g.extend(compute_per_cell_ll_gamma(
+            obs_n, ds_display, model_gamma,
+            x_mean_t_g, x_std_t_g, y_mean_t_g, y_scale_t_g,
+            device, alpha_cap=args.alpha_cap,
+        ))
+        cell_ll_rows_gs.extend(compute_per_cell_ll_gaussian(
+            obs_n, ds_display, model_gaussian,
+            x_mean_t_gs, x_std_t_gs, y_mean_t_gs, y_scale_t_gs,
+            device, alpha_cap=args.alpha_cap,
+        ))
 
+    # Save individual gengamma CSV (backward compatibility)
     cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
-    pd.DataFrame(cell_ll_rows).to_csv(cell_ll_csv, index=False)
-    print(f"Per-cell LL CSV saved to {cell_ll_csv} ({len(cell_ll_rows)} rows)")
+    pd.DataFrame(cell_ll_rows_gg).to_csv(cell_ll_csv, index=False)
+    print(f"Per-cell LL CSV saved to {cell_ll_csv} ({len(cell_ll_rows_gg)} rows)")
 
-    return best_val_nll
+    # Save combined CSV
+    df_gg = pd.DataFrame(cell_ll_rows_gg)
+    df_g  = pd.DataFrame(cell_ll_rows_g)
+    df_gs = pd.DataFrame(cell_ll_rows_gs)
+    df_combined = df_gg.merge(
+        df_g[["dataset", "lineage_idx", "cell_idx", "ll_cell_gamma"]],
+        on=["dataset", "lineage_idx", "cell_idx"],
+        how="left",
+    ).merge(
+        df_gs[["dataset", "lineage_idx", "cell_idx", "ll_cell_gaussian"]],
+        on=["dataset", "lineage_idx", "cell_idx"],
+        how="left",
+    )
+    combined_csv = os.path.join(args.outdir, "cell_ll_combined.csv")
+    df_combined.to_csv(combined_csv, index=False)
+    print(f"Combined per-cell LL CSV saved to {combined_csv} ({len(df_combined)} rows)")
+
+    return best_val_nll_gg
 
 
 # ---------------------------------------------------------------------------
