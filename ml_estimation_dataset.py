@@ -3639,7 +3639,7 @@ def fptd_loglik_per_cell(
 
     Parameters
     ----------
-    sur_fptd : SurrogateGengamma instance loaded with the FPTD checkpoint (in_dim=8)
+    sur_fptd : SurrogateGengamma instance loaded with the FPTD checkpoint (in_dim=14)
     lin      : lineage dict from lineage_tensors (must contain 'f', 'xb', 'T', 'alpha')
 
     Returns
@@ -3667,12 +3667,28 @@ def fptd_loglik_per_cell(
     xb_prev_np[0] = np.nan
     xb_prev_np[1:] = xb_np[:-1]
 
+    # Use xd from lin if available, otherwise reconstruct
+    if "xd" in lin:
+        xd_np = lin["xd"].cpu().numpy()
+    else:
+        xd_np = xb_np * np.exp(alpha_np * T_np)
+
+    xd_prev_np = np.empty_like(xd_np)
+    xd_prev_np[0]  = np.nan
+    xd_prev_np[1:] = xd_np[:-1]
+
+    T_prev_np = np.empty_like(T_np)
+    T_prev_np[0]  = np.nan
+    T_prev_np[1:] = T_np[:-1]
+
     valid = (
         np.isfinite(f_np) & (f_np > 0)
         & np.isfinite(xb_np) & (xb_np > 0)
         & np.isfinite(alpha_np) & (alpha_np > 0)
         & np.isfinite(T_np) & (T_np > 0)
         & np.isfinite(xb_prev_np) & (xb_prev_np > 0)
+        & np.isfinite(xd_prev_np) & (xd_prev_np > 0)
+        & np.isfinite(T_prev_np)  & (T_prev_np  > 0)
     )
     if not np.any(valid):
         return ll
@@ -3689,10 +3705,23 @@ def fptd_loglik_per_cell(
     log_alpha = np.log(np.maximum(alpha_v, eps))
     log_xb_prev = np.log(np.maximum(xb_prev_v, eps))
 
+    xd_prev_v = xd_prev_np[valid]
+    T_prev_v  = T_prev_np[valid]
+
+    alpha_prev_v = np.log(np.maximum(xd_prev_v, eps) / np.maximum(xb_prev_v, eps)) / np.maximum(T_prev_v, eps)
+    alpha_prev_v = np.clip(alpha_prev_v, eps, 50.0)
+
+    log_xd_prev    = np.log(np.maximum(xd_prev_v,    eps))
+    log_alpha_prev = np.log(np.maximum(alpha_prev_v, eps))
+    log_T_prev     = np.log(np.maximum(T_prev_v,     eps))
+
     feats_np = np.stack(
-        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha, xb_prev_v, log_xb_prev],
+        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha,
+         xb_prev_v, log_xb_prev,
+         xd_prev_v, log_xd_prev, alpha_prev_v, log_alpha_prev,
+         T_prev_v, log_T_prev],
         axis=1,
-    )  # (M, 8) where M = number of valid cells
+    )  # (M, 14) where M = number of valid cells
     feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
 
     with torch.no_grad():
@@ -3726,7 +3755,7 @@ def gamma_loglik_per_cell(
 
     Parameters
     ----------
-    sur_gamma : SurrogateGamma instance loaded with Gamma checkpoint (in_dim=8)
+    sur_gamma : SurrogateGamma instance loaded with Gamma checkpoint (in_dim=14)
     lin       : lineage dict from lineage_tensors (must contain 'f', 'xb', 'T', 'alpha')
 
     Returns
@@ -3753,12 +3782,28 @@ def gamma_loglik_per_cell(
     xb_prev_np[0] = np.nan
     xb_prev_np[1:] = xb_np[:-1]
 
+    # Use xd from lin if available, otherwise reconstruct
+    if "xd" in lin:
+        xd_np = lin["xd"].cpu().numpy()
+    else:
+        xd_np = xb_np * np.exp(alpha_np * T_np)
+
+    xd_prev_np = np.empty_like(xd_np)
+    xd_prev_np[0]  = np.nan
+    xd_prev_np[1:] = xd_np[:-1]
+
+    T_prev_np = np.empty_like(T_np)
+    T_prev_np[0]  = np.nan
+    T_prev_np[1:] = T_np[:-1]
+
     valid = (
         np.isfinite(f_np) & (f_np > 0)
         & np.isfinite(xb_np) & (xb_np > 0)
         & np.isfinite(alpha_np) & (alpha_np > 0)
         & np.isfinite(T_np) & (T_np > 0)
         & np.isfinite(xb_prev_np) & (xb_prev_np > 0)
+        & np.isfinite(xd_prev_np) & (xd_prev_np > 0)
+        & np.isfinite(T_prev_np)  & (T_prev_np  > 0)
     )
     if not np.any(valid):
         return ll
@@ -3775,10 +3820,23 @@ def gamma_loglik_per_cell(
     log_alpha = np.log(np.maximum(alpha_v, eps))
     log_xb_prev = np.log(np.maximum(xb_prev_v, eps))
 
+    xd_prev_v = xd_prev_np[valid]
+    T_prev_v  = T_prev_np[valid]
+
+    alpha_prev_v = np.log(np.maximum(xd_prev_v, eps) / np.maximum(xb_prev_v, eps)) / np.maximum(T_prev_v, eps)
+    alpha_prev_v = np.clip(alpha_prev_v, eps, 50.0)
+
+    log_xd_prev    = np.log(np.maximum(xd_prev_v,    eps))
+    log_alpha_prev = np.log(np.maximum(alpha_prev_v, eps))
+    log_T_prev     = np.log(np.maximum(T_prev_v,     eps))
+
     feats_np = np.stack(
-        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha, xb_prev_v, log_xb_prev],
+        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha,
+         xb_prev_v, log_xb_prev,
+         xd_prev_v, log_xd_prev, alpha_prev_v, log_alpha_prev,
+         T_prev_v, log_T_prev],
         axis=1,
-    )  # (M, 8) where M = number of valid cells
+    )  # (M, 14) where M = number of valid cells
     feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
 
     with torch.no_grad():
@@ -3810,7 +3868,7 @@ def gaussian_loglik_per_cell(
 
     Parameters
     ----------
-    sur_gaussian : SurrogateGaussian instance loaded with Gaussian checkpoint (in_dim=8)
+    sur_gaussian : SurrogateGaussian instance loaded with Gaussian checkpoint (in_dim=14)
     lin          : lineage dict from lineage_tensors (must contain 'f', 'xb', 'T', 'alpha')
 
     Returns
@@ -3837,12 +3895,28 @@ def gaussian_loglik_per_cell(
     xb_prev_np[0] = np.nan
     xb_prev_np[1:] = xb_np[:-1]
 
+    # Use xd from lin if available, otherwise reconstruct
+    if "xd" in lin:
+        xd_np = lin["xd"].cpu().numpy()
+    else:
+        xd_np = xb_np * np.exp(alpha_np * T_np)
+
+    xd_prev_np = np.empty_like(xd_np)
+    xd_prev_np[0]  = np.nan
+    xd_prev_np[1:] = xd_np[:-1]
+
+    T_prev_np = np.empty_like(T_np)
+    T_prev_np[0]  = np.nan
+    T_prev_np[1:] = T_np[:-1]
+
     valid = (
         np.isfinite(f_np) & (f_np > 0)
         & np.isfinite(xb_np) & (xb_np > 0)
         & np.isfinite(alpha_np) & (alpha_np > 0)
         & np.isfinite(T_np) & (T_np > 0)
         & np.isfinite(xb_prev_np) & (xb_prev_np > 0)
+        & np.isfinite(xd_prev_np) & (xd_prev_np > 0)
+        & np.isfinite(T_prev_np)  & (T_prev_np  > 0)
     )
     if not np.any(valid):
         return ll
@@ -3859,10 +3933,23 @@ def gaussian_loglik_per_cell(
     log_alpha = np.log(np.maximum(alpha_v, eps))
     log_xb_prev = np.log(np.maximum(xb_prev_v, eps))
 
+    xd_prev_v = xd_prev_np[valid]
+    T_prev_v  = T_prev_np[valid]
+
+    alpha_prev_v = np.log(np.maximum(xd_prev_v, eps) / np.maximum(xb_prev_v, eps)) / np.maximum(T_prev_v, eps)
+    alpha_prev_v = np.clip(alpha_prev_v, eps, 50.0)
+
+    log_xd_prev    = np.log(np.maximum(xd_prev_v,    eps))
+    log_alpha_prev = np.log(np.maximum(alpha_prev_v, eps))
+    log_T_prev     = np.log(np.maximum(T_prev_v,     eps))
+
     feats_np = np.stack(
-        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha, xb_prev_v, log_xb_prev],
+        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha,
+         xb_prev_v, log_xb_prev,
+         xd_prev_v, log_xd_prev, alpha_prev_v, log_alpha_prev,
+         T_prev_v, log_T_prev],
         axis=1,
-    )  # (M, 8) where M = number of valid cells
+    )  # (M, 14) where M = number of valid cells
     feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
 
     with torch.no_grad():
@@ -3894,7 +3981,7 @@ def fptd_ll_dataset(
     Parameters
     ----------
     lineages   : list of lineage dicts (from lineage_tensors, must have 'f' key)
-    sur_fptd   : SurrogateGengamma loaded with FPTD checkpoint (in_dim=8)
+    sur_fptd   : SurrogateGengamma loaded with FPTD checkpoint (in_dim=14)
     percentile : bottom percentile of per-cell LL contributions to discard
                  before computing the mean (default 0.0 = no trimming).
                  Should match the --ll-percentile argument used for sizer/adder/LFC

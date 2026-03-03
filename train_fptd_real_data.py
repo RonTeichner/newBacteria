@@ -15,9 +15,11 @@ The gengamma model is saved in a format compatible with SurrogateGengamma
 in ml_estimation_dataset.py so it can be plugged directly into the
 existing inference pipeline.
 
-Each cell is represented by 8 features:
+Each cell is represented by 14 features:
     [f, xb_norm, alpha, log_f, log_xb_norm, log_alpha,
-     xb_prev_norm, log_xb_prev_norm]
+     xb_prev_norm, log_xb_prev_norm,
+     xd_prev_norm, log_xd_prev_norm, alpha_prev, log_alpha_prev,
+     T_prev, log_T_prev]
 where xb_prev_norm is the previous (mother) cell's normalized birth size.
 Generation-0 cells (no predecessor) are excluded from training.
 
@@ -168,9 +170,11 @@ def extract_cells(
 
     Returns
     -------
-    X : (N, 8)  feature matrix
+    X : (N, 14)  feature matrix
           [f, xb_norm, alpha, log_f, log_xb_norm, log_alpha,
-           xb_prev_norm, log_xb_prev_norm]
+           xb_prev_norm, log_xb_prev_norm,
+           xd_prev_norm, log_xd_prev_norm, alpha_prev, log_alpha_prev,
+           T_prev, log_T_prev]
     T_target : (N,)  dimensionless inter-division times
 
     Notes
@@ -196,13 +200,23 @@ def extract_cells(
         xb_prev_lin[0]  = np.nan        # no predecessor for gen 0
         xb_prev_lin[1:] = xb_lin[:-1]
 
-        # valid mask: all fields finite/positive AND xb_prev valid
+        xd_prev_lin = np.empty_like(xd_lin)
+        xd_prev_lin[0]  = np.nan
+        xd_prev_lin[1:] = xd_lin[:-1]
+
+        T_prev_lin = np.empty_like(T_lin)
+        T_prev_lin[0]  = np.nan
+        T_prev_lin[1:] = T_lin[:-1]
+
+        # valid mask: all fields finite/positive AND xb_prev, xd_prev, T_prev valid
         valid = (
             np.isfinite(f_lin)      & (f_lin   > 0)
             & np.isfinite(xb_lin)   & (xb_lin  >= 0)
             & np.isfinite(xd_lin)   & (xd_lin  > 0)
             & np.isfinite(T_lin)    & (T_lin   > 0)
             & np.isfinite(xb_prev_lin) & (xb_prev_lin > 0)
+            & np.isfinite(xd_prev_lin) & (xd_prev_lin > 0)
+            & np.isfinite(T_prev_lin)  & (T_prev_lin  > 0)
         )
 
         if not valid.any():
@@ -224,15 +238,32 @@ def extract_cells(
         log_alpha      = np.log(alpha)
         log_xb_prev    = np.log(xb_prev_safe)
 
+        xd_prev  = xd_prev_lin[valid]
+        T_prev_v = T_prev_lin[valid]
+
+        xd_prev_safe   = np.maximum(xd_prev,   1e-8)
+        T_prev_safe    = np.maximum(T_prev_v,  1e-8)
+        xb_prev_safe_a = np.maximum(xb_prev,   1e-8)
+
+        alpha_prev = np.log(xd_prev_safe / xb_prev_safe_a) / T_prev_safe
+        alpha_prev = np.clip(alpha_prev, 1e-8, alpha_cap)
+
+        log_xd_prev    = np.log(xd_prev_safe)
+        log_alpha_prev = np.log(alpha_prev)
+        log_T_prev     = np.log(T_prev_safe)
+
         X_lin = np.stack(
-            [f, xb, alpha, log_f, log_xb, log_alpha, xb_prev, log_xb_prev],
+            [f, xb, alpha, log_f, log_xb, log_alpha,
+             xb_prev, log_xb_prev,
+             xd_prev, log_xd_prev, alpha_prev, log_alpha_prev,
+             T_prev_v, log_T_prev],
             axis=1,
         )
         X_parts.append(X_lin.astype(np.float32))
         T_parts.append(T.astype(np.float32))
 
     if not X_parts:
-        return np.empty((0, 8), dtype=np.float32), np.empty((0,), dtype=np.float32)
+        return np.empty((0, 14), dtype=np.float32), np.empty((0,), dtype=np.float32)
 
     return np.concatenate(X_parts, axis=0), np.concatenate(T_parts, axis=0)
 
@@ -276,6 +307,14 @@ def compute_per_cell_ll(
             xb_prev_lin[0]  = np.nan
             xb_prev_lin[1:] = xb_lin[:-1]
 
+            xd_prev_lin = np.empty_like(xd_lin)
+            xd_prev_lin[0]  = np.nan
+            xd_prev_lin[1:] = xd_lin[:-1]
+
+            T_prev_lin = np.empty_like(T_lin)
+            T_prev_lin[0]  = np.nan
+            T_prev_lin[1:] = T_lin[:-1]
+
             for k in range(Gmax):
                 # Skip NaN-padded slots (beyond actual lineage length)
                 if not np.isfinite(xb_lin[k]) and not np.isfinite(T_lin[k]):
@@ -292,6 +331,8 @@ def compute_per_cell_ll(
                     and np.isfinite(xd_lin[k])   and xd_lin[k]       >  0
                     and np.isfinite(T_lin[k])    and T_lin[k]         >  0
                     and np.isfinite(xb_prev_lin[k]) and xb_prev_lin[k] > 0
+                    and np.isfinite(xd_prev_lin[k]) and xd_prev_lin[k] > 0
+                    and np.isfinite(T_prev_lin[k])  and T_prev_lin[k]  > 0
                 )
                 if not valid:
                     rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_fptd": float("nan")})
@@ -302,6 +343,11 @@ def compute_per_cell_ll(
                 alpha = float(np.log(float(xd_lin[k]) / xb_safe) / float(T_lin[k]))
                 alpha = float(np.clip(alpha, 1e-8, alpha_cap))
 
+                xd_prev_safe = max(float(xd_prev_lin[k]), 1e-8)
+                T_prev_safe  = max(float(T_prev_lin[k]),  1e-8)
+                alpha_prev = float(np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe)
+                alpha_prev = float(np.clip(alpha_prev, 1e-8, alpha_cap))
+
                 feat = np.array([
                     f_lin[k], xb_lin[k], alpha,
                     np.log(max(float(f_lin[k]), 1e-12)),
@@ -309,6 +355,12 @@ def compute_per_cell_ll(
                     np.log(max(alpha, 1e-12)),
                     xb_prev_lin[k],
                     np.log(xb_prev_safe),
+                    xd_prev_lin[k],
+                    np.log(xd_prev_safe),
+                    alpha_prev,
+                    np.log(max(alpha_prev, 1e-12)),
+                    T_prev_lin[k],
+                    np.log(T_prev_safe),
                 ], dtype=np.float32)
 
                 feat_t = torch.tensor(feat, dtype=torch.float32, device=device).unsqueeze(0)
@@ -359,6 +411,14 @@ def compute_per_cell_ll_gamma(
             xb_prev_lin[0]  = np.nan
             xb_prev_lin[1:] = xb_lin[:-1]
 
+            xd_prev_lin = np.empty_like(xd_lin)
+            xd_prev_lin[0]  = np.nan
+            xd_prev_lin[1:] = xd_lin[:-1]
+
+            T_prev_lin = np.empty_like(T_lin)
+            T_prev_lin[0]  = np.nan
+            T_prev_lin[1:] = T_lin[:-1]
+
             for k in range(Gmax):
                 if not np.isfinite(xb_lin[k]) and not np.isfinite(T_lin[k]):
                     continue
@@ -371,6 +431,8 @@ def compute_per_cell_ll_gamma(
                     and np.isfinite(xd_lin[k])   and xd_lin[k]       >  0
                     and np.isfinite(T_lin[k])    and T_lin[k]         >  0
                     and np.isfinite(xb_prev_lin[k]) and xb_prev_lin[k] > 0
+                    and np.isfinite(xd_prev_lin[k]) and xd_prev_lin[k] > 0
+                    and np.isfinite(T_prev_lin[k])  and T_prev_lin[k]  > 0
                 )
                 if not valid:
                     rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_gamma": float("nan")})
@@ -381,6 +443,11 @@ def compute_per_cell_ll_gamma(
                 alpha = float(np.log(float(xd_lin[k]) / xb_safe) / float(T_lin[k]))
                 alpha = float(np.clip(alpha, 1e-8, alpha_cap))
 
+                xd_prev_safe = max(float(xd_prev_lin[k]), 1e-8)
+                T_prev_safe  = max(float(T_prev_lin[k]),  1e-8)
+                alpha_prev = float(np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe)
+                alpha_prev = float(np.clip(alpha_prev, 1e-8, alpha_cap))
+
                 feat = np.array([
                     f_lin[k], xb_lin[k], alpha,
                     np.log(max(float(f_lin[k]), 1e-12)),
@@ -388,6 +455,12 @@ def compute_per_cell_ll_gamma(
                     np.log(max(alpha, 1e-12)),
                     xb_prev_lin[k],
                     np.log(xb_prev_safe),
+                    xd_prev_lin[k],
+                    np.log(xd_prev_safe),
+                    alpha_prev,
+                    np.log(max(alpha_prev, 1e-12)),
+                    T_prev_lin[k],
+                    np.log(T_prev_safe),
                 ], dtype=np.float32)
 
                 feat_t = torch.tensor(feat, dtype=torch.float32, device=device).unsqueeze(0)
@@ -436,6 +509,14 @@ def compute_per_cell_ll_gaussian(
             xb_prev_lin[0]  = np.nan
             xb_prev_lin[1:] = xb_lin[:-1]
 
+            xd_prev_lin = np.empty_like(xd_lin)
+            xd_prev_lin[0]  = np.nan
+            xd_prev_lin[1:] = xd_lin[:-1]
+
+            T_prev_lin = np.empty_like(T_lin)
+            T_prev_lin[0]  = np.nan
+            T_prev_lin[1:] = T_lin[:-1]
+
             for k in range(Gmax):
                 if not np.isfinite(xb_lin[k]) and not np.isfinite(T_lin[k]):
                     continue
@@ -448,6 +529,8 @@ def compute_per_cell_ll_gaussian(
                     and np.isfinite(xd_lin[k])   and xd_lin[k]       >  0
                     and np.isfinite(T_lin[k])    and T_lin[k]         >  0
                     and np.isfinite(xb_prev_lin[k]) and xb_prev_lin[k] > 0
+                    and np.isfinite(xd_prev_lin[k]) and xd_prev_lin[k] > 0
+                    and np.isfinite(T_prev_lin[k])  and T_prev_lin[k]  > 0
                 )
                 if not valid:
                     rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_gaussian": float("nan")})
@@ -458,6 +541,11 @@ def compute_per_cell_ll_gaussian(
                 alpha = float(np.log(float(xd_lin[k]) / xb_safe) / float(T_lin[k]))
                 alpha = float(np.clip(alpha, 1e-8, alpha_cap))
 
+                xd_prev_safe = max(float(xd_prev_lin[k]), 1e-8)
+                T_prev_safe  = max(float(T_prev_lin[k]),  1e-8)
+                alpha_prev = float(np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe)
+                alpha_prev = float(np.clip(alpha_prev, 1e-8, alpha_cap))
+
                 feat = np.array([
                     f_lin[k], xb_lin[k], alpha,
                     np.log(max(float(f_lin[k]), 1e-12)),
@@ -465,6 +553,12 @@ def compute_per_cell_ll_gaussian(
                     np.log(max(alpha, 1e-12)),
                     xb_prev_lin[k],
                     np.log(xb_prev_safe),
+                    xd_prev_lin[k],
+                    np.log(xd_prev_safe),
+                    alpha_prev,
+                    np.log(max(alpha_prev, 1e-12)),
+                    T_prev_lin[k],
+                    np.log(T_prev_safe),
                 ], dtype=np.float32)
 
                 feat_t = torch.tensor(feat, dtype=torch.float32, device=device).unsqueeze(0)
@@ -641,7 +735,7 @@ def train(args):
         if not X_parts:
             raise RuntimeError("No valid cells found in any dataset.")
 
-        X = np.concatenate(X_parts, axis=0)   # (N, 8)
+        X = np.concatenate(X_parts, axis=0)   # (N, 14)
         T_obs = np.concatenate(T_parts, axis=0)  # (N,)
         N = X.shape[0]
         print(f"Total cells: {N}")
@@ -833,7 +927,7 @@ def train(args):
         y_scale_t3 = torch.tensor(y_scale3, dtype=torch.float32, device=device)
 
         model_gg = MLP(
-            in_dim=8,
+            in_dim=14,
             hidden_sizes=tuple(args.hidden),
             head_hidden=head_hidden,
             dropout=args.dropout,
@@ -847,7 +941,7 @@ def train(args):
         torch.save(
             {
                 "state_dict": model_gg.state_dict(),
-                "in_dim": 8,
+                "in_dim": 14,
                 "hidden_sizes": tuple(args.hidden),
                 "dropout": float(args.dropout),
                 "head_hidden": head_hidden,
@@ -865,7 +959,9 @@ def train(args):
             y_scale=y_scale3,
             feature_names=np.array(
                 ["f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
-                 "xb_prev_norm", "log_xb_prev_norm"],
+                 "xb_prev_norm", "log_xb_prev_norm",
+                 "xd_prev_norm", "log_xd_prev_norm", "alpha_prev", "log_alpha_prev",
+                 "T_prev", "log_T_prev"],
                 dtype=object,
             ),
             target_names=np.array(["log_a", "log_c", "log_scale"], dtype=object),
@@ -920,7 +1016,7 @@ def train(args):
         y_scale_t2 = torch.tensor(y_scale2, dtype=torch.float32, device=device)
 
         model_gamma = MLP(
-            in_dim=8,
+            in_dim=14,
             hidden_sizes=tuple(args.hidden),
             head_hidden=head_hidden,
             dropout=args.dropout,
@@ -934,7 +1030,7 @@ def train(args):
         torch.save(
             {
                 "state_dict": model_gamma.state_dict(),
-                "in_dim": 8,
+                "in_dim": 14,
                 "hidden_sizes": tuple(args.hidden),
                 "dropout": float(args.dropout),
                 "head_hidden": head_hidden,
@@ -952,7 +1048,9 @@ def train(args):
             y_scale=y_scale2,
             feature_names=np.array(
                 ["f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
-                 "xb_prev_norm", "log_xb_prev_norm"],
+                 "xb_prev_norm", "log_xb_prev_norm",
+                 "xd_prev_norm", "log_xd_prev_norm", "alpha_prev", "log_alpha_prev",
+                 "T_prev", "log_T_prev"],
                 dtype=object,
             ),
             target_names=np.array(["log_k", "log_theta"], dtype=object),
@@ -1007,7 +1105,7 @@ def train(args):
         y_scale_t2 = torch.tensor(y_scale2, dtype=torch.float32, device=device)
 
         model_gaussian = MLP(
-            in_dim=8,
+            in_dim=14,
             hidden_sizes=tuple(args.hidden),
             head_hidden=head_hidden,
             dropout=args.dropout,
@@ -1021,7 +1119,7 @@ def train(args):
         torch.save(
             {
                 "state_dict": model_gaussian.state_dict(),
-                "in_dim": 8,
+                "in_dim": 14,
                 "hidden_sizes": tuple(args.hidden),
                 "dropout": float(args.dropout),
                 "head_hidden": head_hidden,
@@ -1039,7 +1137,9 @@ def train(args):
             y_scale=y_scale2,
             feature_names=np.array(
                 ["f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
-                 "xb_prev_norm", "log_xb_prev_norm"],
+                 "xb_prev_norm", "log_xb_prev_norm",
+                 "xd_prev_norm", "log_xd_prev_norm", "alpha_prev", "log_alpha_prev",
+                 "T_prev", "log_T_prev"],
                 dtype=object,
             ),
             target_names=np.array(["mu", "log_sigma"], dtype=object),
