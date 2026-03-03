@@ -400,6 +400,46 @@ def train(args):
 
     os.makedirs(args.outdir, exist_ok=True)
 
+    model_path  = os.path.join(args.outdir, "fptd_real_model.pt")
+    scaler_path = os.path.join(args.outdir, "fptd_real_scalers.npz")
+
+    # ------------------------------------------------------------------
+    # 0.  If a trained model already exists, skip training and only
+    #     (re-)generate the per-cell log-likelihood CSV.
+    # ------------------------------------------------------------------
+    if os.path.exists(model_path) and os.path.exists(scaler_path):
+        print(f"Model checkpoint found at {model_path}; skipping training.")
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+        ckpt = torch.load(model_path, map_location=device)
+        model = MLP(
+            in_dim=ckpt.get("in_dim", 8),
+            hidden_sizes=ckpt.get("hidden_sizes", tuple(args.hidden)),
+            head_hidden=ckpt.get("head_hidden", 32),
+            dropout=ckpt.get("dropout", float(args.dropout)),
+            out_dim=3,
+        ).to(device)
+        model.load_state_dict(ckpt["state_dict"])
+        model.eval()
+
+        scalers = np.load(scaler_path)
+        x_mean_t  = torch.tensor(scalers["x_mean"],  dtype=torch.float32, device=device)
+        x_std_t   = torch.tensor(scalers["x_scale"], dtype=torch.float32, device=device)
+        y_mean_t  = torch.tensor(scalers["y_mean"],  dtype=torch.float32, device=device)
+        y_scale_t = torch.tensor(scalers["y_scale"], dtype=torch.float32, device=device)
+
+        cell_ll_rows = []
+        for path in args.data:
+            obs, _gt, _ids = load_observations_and_gt(path)
+            obs_n, _U0, _T0 = normalize_dataset(obs)
+            rows = compute_per_cell_ll(obs_n, path, model, x_mean_t, x_std_t, y_mean_t, y_scale_t, device)
+            cell_ll_rows.extend(rows)
+
+        cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
+        pd.DataFrame(cell_ll_rows).to_csv(cell_ll_csv, index=False)
+        print(f"Per-cell LL CSV saved to {cell_ll_csv} ({len(cell_ll_rows)} rows)")
+        return None
+
     # ------------------------------------------------------------------
     # 1.  Load and normalise all datasets, extract per-cell features
     # ------------------------------------------------------------------
@@ -585,7 +625,6 @@ def train(args):
     # ------------------------------------------------------------------
 
     # Model checkpoint compatible with SurrogateGengamma
-    model_path = os.path.join(args.outdir, "fptd_real_model.pt")
     torch.save(
         {
             "state_dict": model.state_dict(),
@@ -599,7 +638,6 @@ def train(args):
     print(f"Model saved to {model_path}")
 
     # Scalers compatible with SurrogateGengamma (.npz with x_mean, x_scale, y_mean, y_scale)
-    scaler_path = os.path.join(args.outdir, "fptd_real_scalers.npz")
     np.savez(
         scaler_path,
         x_mean=x_mean,
