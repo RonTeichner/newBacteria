@@ -383,7 +383,7 @@ def train(args):
     # ------------------------------------------------------------------
     # 4.  Build model
     # ------------------------------------------------------------------
-    head_hidden = 64
+    head_hidden = 32
     model = MLP(
         in_dim=8,
         hidden_sizes=tuple(args.hidden),
@@ -577,7 +577,7 @@ def parse_args():
         "--hidden",
         type=int,
         nargs="+",
-        default=[128, 64, 64],
+        default=[64, 32, 32],
         help="Hidden layer sizes (e.g. --hidden 128 128 64).",
     )
     parser.add_argument("--dropout", type=float, default=0.0)
