@@ -21,6 +21,7 @@ python train_fptd_real_data.py \\
     --patience 200 \\
     --alpha_cap 50.0 \\
     --val_frac 0.2 \\
+    --trim_keep_frac 0.85 \\
     --seed 42
 """
 
@@ -389,7 +390,7 @@ def train(args):
             s_p = torch.exp(log_params[:, 2])
 
             per_sample_nll = -gengamma_logpdf(tb, a_p, c_p, s_p)  # (B,)
-            k_keep = max(1, int(per_sample_nll.shape[0] * 0.85))
+            k_keep = max(1, int(per_sample_nll.shape[0] * args.trim_keep_frac))
             nll_sorted, _ = torch.sort(per_sample_nll)
             nll = nll_sorted[:k_keep].mean()
             nll.backward()
@@ -413,7 +414,7 @@ def train(args):
                 c_p = torch.exp(log_params[:, 1])
                 s_p = torch.exp(log_params[:, 2])
                 per_sample_nll_v = -gengamma_logpdf(tb, a_p, c_p, s_p)  # (B,)
-                k_keep_v = max(1, int(per_sample_nll_v.shape[0] * 0.85))
+                k_keep_v = max(1, int(per_sample_nll_v.shape[0] * args.trim_keep_frac))
                 nll_v_sorted, _ = torch.sort(per_sample_nll_v)
                 nll_v = nll_v_sorted[:k_keep_v].mean()
                 va_nll_sum += nll_v.item() * k_keep_v
@@ -543,6 +544,16 @@ def parse_args():
     parser.add_argument("--patience", type=int, default=200)
     parser.add_argument("--alpha_cap", type=float, default=50.0)
     parser.add_argument("--val_frac", type=float, default=0.2)
+    parser.add_argument(
+        "--trim_keep_frac",
+        type=float,
+        default=0.85,
+        help=(
+            "Fraction of per-sample NLLs to keep (lowest) per batch for the "
+            "robust trimmed-NLL objective. E.g. 0.85 discards the top 15%% "
+            "highest NLLs. Must be in (0, 1]. Default: 0.85"
+        ),
+    )
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
 
