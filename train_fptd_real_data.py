@@ -711,7 +711,7 @@ def parse_args():
         description="Train FPTD gengamma predictor on real biological data (pure NLL)."
     )
     parser.add_argument(
-        "--data",
+        "--datasets",
         nargs="+",
         required=True,
         help="Paths to dataset files (.csv, .pt, or .pkl).",
