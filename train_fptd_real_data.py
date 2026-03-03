@@ -265,8 +265,8 @@ def gengamma_logpdf(
 # ---------------------------------------------------------------------------
 
 def train(args):
-    rng = np.random.default_rng(args.seed)
-    torch.manual_seed(args.seed)
+    rng = np.random.default_rng()
+    #torch.manual_seed()
 
     os.makedirs(args.outdir, exist_ok=True)
 
