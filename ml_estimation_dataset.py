@@ -2791,7 +2791,9 @@ def normalize_dataset(obs: np.ndarray) -> Tuple[np.ndarray, float, float]:
 # -----------------------------
 # Neural surrogate (MLP) loader
 # -----------------------------
-class MLP(nn.Module):
+class _MLPLegacy(nn.Module):
+    """Legacy MLP with named heads (head_a, head_c, head_s). Used to load old checkpoints."""
+
     def __init__(self, in_dim: int, hidden_sizes=(64, 64), head_hidden: int = 32, dropout: float = 0.0, out_dim: int = 3):
         super().__init__()
         layers: List[nn.Module] = []
@@ -2822,6 +2824,42 @@ class MLP(nn.Module):
         return torch.cat([self.head_a(z), self.head_c(z), self.head_s(z)], dim=-1)
 
 
+class MLP(nn.Module):
+    def __init__(
+        self,
+        in_dim: int,
+        hidden_sizes: tuple = (64, 64),
+        head_hidden: int = 32,
+        dropout: float = 0.0,
+        out_dim: int = 3,
+    ):
+        super().__init__()
+        layers: List[nn.Module] = []
+        d = in_dim
+        for h in hidden_sizes:
+            layers += [nn.Linear(d, h), nn.BatchNorm1d(h), nn.LeakyReLU()]
+            if dropout and dropout > 0:
+                layers.append(nn.Dropout(dropout))
+            d = h
+        self.trunk = nn.Sequential(*layers)
+
+        def head():
+            return nn.Sequential(
+                nn.Linear(d, head_hidden),
+                nn.LeakyReLU(),
+                nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
+                nn.Linear(head_hidden, head_hidden),
+                nn.LeakyReLU(),
+                nn.Linear(head_hidden, 1),
+            )
+
+        self.heads = nn.ModuleList([head() for _ in range(out_dim)])
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        z = self.trunk(x)
+        return torch.cat([h(z) for h in self.heads], dim=-1)
+
+
 class SurrogateGengamma:
     """Wrap a trained MLP predicting (log a, log c, log scale) for gengamma(a,c,scale)."""
 
@@ -2836,7 +2874,11 @@ class SurrogateGengamma:
         dropout = float(ckpt.get("dropout", 0.0))
         head_hidden = int(ckpt.get("head_hidden", 32))
 
-        self.model = MLP(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=3)
+        sd_keys = list(ckpt["state_dict"].keys())
+        if any(k.startswith("head_a.") for k in sd_keys):
+            self.model = _MLPLegacy(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=3)
+        else:
+            self.model = MLP(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=3)
         self.model.load_state_dict(ckpt["state_dict"], strict=True)
         self.model.to(self.device)
         self.model.eval()
