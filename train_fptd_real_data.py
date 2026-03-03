@@ -13,12 +13,12 @@ Usage example
 python train_fptd_real_data.py \\
     --data path/to/dataset1.csv path/to/dataset2.pt \\
     --outdir results/fptd_net \\
-    --epochs 500 \\
+    --epochs 1000 \\
     --lr 1e-3 \\
-    --batch_size 512 \\
-    --hidden 64 64 \\
+    --batch_size 64 \\
+    --hidden 128 128 64 \\
     --dropout 0.0 \\
-    --patience 50 \\
+    --patience 200 \\
     --alpha_cap 50.0 \\
     --val_frac 0.2 \\
     --seed 42
@@ -35,10 +35,8 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
+from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
-
-# Use float64 for numerical robustness (matches ml_estimation_dataset.py)
-torch.set_default_dtype(torch.float64)
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +190,7 @@ def extract_cells(
     log_alpha = np.log(alpha)
 
     X = np.stack([f, xb, alpha, log_f, log_xb, log_alpha], axis=1)
-    return X.astype(np.float64), T.astype(np.float64)
+    return X.astype(np.float32), T.astype(np.float32)
 
 
 # ---------------------------------------------------------------------------
@@ -307,26 +305,34 @@ def train(args):
     # ------------------------------------------------------------------
     # 3.  Standardise inputs using training-set statistics
     # ------------------------------------------------------------------
-    x_mean = X[idx_tr].mean(axis=0)
-    x_std = X[idx_tr].std(axis=0)
-    x_std = np.where(x_std < 1e-12, 1.0, x_std)  # avoid zero-division
+    x_scaler = StandardScaler()
+    x_scaler.fit(X[idx_tr])
+    x_mean = x_scaler.mean_.astype(np.float32)
+    x_std  = x_scaler.scale_.astype(np.float32)
 
-    # Output scalers: identity (y_mean=0, y_scale=1) so the network directly
-    # outputs log-space parameters and we just exponentiate them.
-    y_mean = np.zeros(3, dtype=np.float64)
-    y_scale = np.ones(3, dtype=np.float64)
+    # Compute log-space targets on training set and fit a StandardScaler on them.
+    # The network outputs standardised log-params; we inverse-transform before exp().
+    log_T_tr = np.log(T_obs[idx_tr]).reshape(-1, 1)  # (N_tr, 1) — used to fit Y scaler
+    # Build log-space Y proxy: we scale the T targets in log space as a proxy
+    # for the gen-gamma log-params so the output head has zero-mean unit-variance targets.
+    # In practice we fit on log(T) repeated 3 times as a reasonable prior.
+    _log_T_rep = np.concatenate([log_T_tr, log_T_tr, log_T_tr], axis=1)  # (N_tr, 3)
+    y_scaler = StandardScaler()
+    y_scaler.fit(_log_T_rep)
+    y_mean  = y_scaler.mean_.astype(np.float32)
+    y_scale = y_scaler.scale_.astype(np.float32)
 
-    Xtr = ((X[idx_tr] - x_mean) / x_std).astype(np.float64)
-    Xva = ((X[idx_val] - x_mean) / x_std).astype(np.float64)
-    Ttr = T_obs[idx_tr].astype(np.float64)
-    Tva = T_obs[idx_val].astype(np.float64)
+    Xtr = x_scaler.transform(X[idx_tr]).astype(np.float32)
+    Xva = x_scaler.transform(X[idx_val]).astype(np.float32)
+    Ttr = T_obs[idx_tr].astype(np.float32)
+    Tva = T_obs[idx_val].astype(np.float32)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    Xtr_t = torch.tensor(Xtr, dtype=torch.get_default_dtype(), device=device)
-    Ttr_t = torch.tensor(Ttr, dtype=torch.get_default_dtype(), device=device)
-    Xva_t = torch.tensor(Xva, dtype=torch.get_default_dtype(), device=device)
-    Tva_t = torch.tensor(Tva, dtype=torch.get_default_dtype(), device=device)
+    Xtr_t = torch.tensor(Xtr, dtype=torch.float32, device=device)
+    Ttr_t = torch.tensor(Ttr, dtype=torch.float32, device=device)
+    Xva_t = torch.tensor(Xva, dtype=torch.float32, device=device)
+    Tva_t = torch.tensor(Tva, dtype=torch.float32, device=device)
 
     train_ds = TensorDataset(Xtr_t, Ttr_t)
     train_loader = DataLoader(
@@ -340,7 +346,7 @@ def train(args):
     # ------------------------------------------------------------------
     # 4.  Build model
     # ------------------------------------------------------------------
-    head_hidden = 32
+    head_hidden = 64
     model = MLP(
         in_dim=6,
         hidden_sizes=tuple(args.hidden),
@@ -350,8 +356,8 @@ def train(args):
     ).to(device)
 
     # y_mean / y_scale tensors (identity here, but kept for SurrogateGengamma compat)
-    y_mean_t = torch.tensor(y_mean, dtype=torch.get_default_dtype(), device=device)
-    y_scale_t = torch.tensor(y_scale, dtype=torch.get_default_dtype(), device=device)
+    y_mean_t = torch.tensor(y_mean, dtype=torch.float32, device=device)
+    y_scale_t = torch.tensor(y_scale, dtype=torch.float32, device=device)
 
     # ------------------------------------------------------------------
     # 5.  Training loop — pure NLL from scratch
@@ -517,18 +523,18 @@ def parse_args():
         default="distribution_analysis_results/fptd_net",
         help="Output directory for model, scalers, and plots.",
     )
-    parser.add_argument("--epochs", type=int, default=500)
+    parser.add_argument("--epochs", type=int, default=1000)
     parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--batch_size", type=int, default=512)
+    parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument(
         "--hidden",
         type=int,
         nargs="+",
-        default=[64, 64],
-        help="Hidden layer sizes (e.g. --hidden 64 64).",
+        default=[128, 128, 64],
+        help="Hidden layer sizes (e.g. --hidden 128 128 64).",
     )
     parser.add_argument("--dropout", type=float, default=0.0)
-    parser.add_argument("--patience", type=int, default=50)
+    parser.add_argument("--patience", type=int, default=200)
     parser.add_argument("--alpha_cap", type=float, default=50.0)
     parser.add_argument("--val_frac", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=42)
