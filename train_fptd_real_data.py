@@ -419,8 +419,9 @@ def train(args):
         for xb, tb in train_loader:
             optimizer.zero_grad()
             yhat = model(xb)  # (B, 3) in standardised log-space
-            # inverse-standardise then exponentiate
+            # inverse-standardise then exponentiate  (clamp prevents float32 exp() overflow → NaN)
             log_params = yhat * y_scale_t + y_mean_t
+            log_params = torch.clamp(log_params, min=-10.0, max=10.0)
             a_p = torch.exp(log_params[:, 0])
             c_p = torch.exp(log_params[:, 1])
             s_p = torch.exp(log_params[:, 2])
@@ -446,6 +447,7 @@ def train(args):
             for xb, tb in val_loader:
                 yhat = model(xb)
                 log_params = yhat * y_scale_t + y_mean_t
+                log_params = torch.clamp(log_params, min=-10.0, max=10.0)
                 a_p = torch.exp(log_params[:, 0])
                 c_p = torch.exp(log_params[:, 1])
                 s_p = torch.exp(log_params[:, 2])
