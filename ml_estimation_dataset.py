@@ -3185,16 +3185,18 @@ def fptd_loglik_per_cell(
     """Per-cell FPTD log-likelihood contributions for a single lineage.
 
     Uses the FPTD surrogate model to predict gengamma parameters (a, c, scale) from
-    per-cell features (f, xb_norm, alpha) and evaluates gengamma_logpdf(T_norm, a, c, scale).
+    per-cell features (f, xb_norm, alpha, xb_prev_norm) and evaluates
+    gengamma_logpdf(T_norm, a, c, scale).
 
     Parameters
     ----------
-    sur_fptd : SurrogateGengamma instance loaded with the FPTD checkpoint (in_dim=6)
+    sur_fptd : SurrogateGengamma instance loaded with the FPTD checkpoint (in_dim=8)
     lin      : lineage dict from lineage_tensors (must contain 'f', 'xb', 'T', 'alpha')
 
     Returns
     -------
-    ll : 1-D numpy array of per-cell log-pdf values (NaN for invalid cells)
+    ll : 1-D numpy array of per-cell log-pdf values (NaN for invalid cells).
+         The first cell in each lineage (no predecessor) receives NaN.
     """
     f_t = lin["f"]
     xb_t = lin["xb"]
@@ -3211,11 +3213,17 @@ def fptd_loglik_per_cell(
     T_np = T_t.cpu().numpy()
     alpha_np = alpha_t.cpu().numpy()
 
+    # previous birth size: shift xb by one generation; gen-0 has no predecessor
+    xb_prev_np = np.empty_like(xb_np)
+    xb_prev_np[0] = np.nan
+    xb_prev_np[1:] = xb_np[:-1]
+
     valid = (
         np.isfinite(f_np) & (f_np > 0)
         & np.isfinite(xb_np) & (xb_np > 0)
         & np.isfinite(alpha_np) & (alpha_np > 0)
         & np.isfinite(T_np) & (T_np > 0)
+        & np.isfinite(xb_prev_np) & (xb_prev_np > 0)
     )
     if not np.any(valid):
         return ll
@@ -3225,12 +3233,17 @@ def fptd_loglik_per_cell(
     xb_v = xb_np[valid]
     alpha_v = alpha_np[valid]
     T_v = T_np[valid]
+    xb_prev_v = xb_prev_np[valid]
 
     log_f = np.log(np.maximum(f_v, eps))
     log_xb = np.log(np.maximum(xb_v, eps))
     log_alpha = np.log(np.maximum(alpha_v, eps))
+    log_xb_prev = np.log(np.maximum(xb_prev_v, eps))
 
-    feats_np = np.stack([f_v, xb_v, alpha_v, log_f, log_xb, log_alpha], axis=1)  # (M, 6) where M = number of valid cells
+    feats_np = np.stack(
+        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha, xb_prev_v, log_xb_prev],
+        axis=1,
+    )  # (M, 8) where M = number of valid cells
     feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
 
     with torch.no_grad():
@@ -3265,7 +3278,7 @@ def fptd_ll_dataset(
     Parameters
     ----------
     lineages : list of lineage dicts (from lineage_tensors, must have 'f' key)
-    sur_fptd : SurrogateGengamma loaded with FPTD checkpoint (in_dim=6)
+    sur_fptd : SurrogateGengamma loaded with FPTD checkpoint (in_dim=8)
 
     Returns
     -------
