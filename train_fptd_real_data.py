@@ -236,7 +236,7 @@ def extract_cells(
 
 def compute_per_cell_ll(
     obs_n: np.ndarray,
-    path: str,
+    dataset_name: str,
     model: "MLP",
     x_mean_t: "torch.Tensor",
     x_std_t: "torch.Tensor",
@@ -246,79 +246,76 @@ def compute_per_cell_ll(
     alpha_cap: float = 50.0,
 ) -> List[dict]:
     """
-    Compute per-cell log-likelihoods for every cell in obs_n.
+    Compute per-cell log-likelihoods for every real cell in obs_n.
 
+    NaN-padded slots (beyond the actual lineage length) are skipped entirely.
     Generation-0 cells and cells that fail the validity mask receive NaN.
     Returns a list of dicts with keys: dataset, lineage_idx, cell_idx, ll_cell_fptd.
     """
     L, Gmax, _ = obs_n.shape
 
-    # Pre-fill all rows with NaN; valid cells will be updated after a batched forward pass.
-    rows: List[dict] = [
-        {"dataset": path, "lineage_idx": i, "cell_idx": k, "ll_cell_fptd": float("nan")}
-        for i in range(L)
-        for k in range(Gmax)
-    ]
+    rows: List[dict] = []
 
-    valid_feats: List[np.ndarray] = []
-    valid_T: List[float] = []
-    valid_row_indices: List[int] = []
+    with torch.no_grad():
+        for i in range(L):
+            lin = obs_n[i]  # (Gmax, 4)
 
-    for i in range(L):
-        lin = obs_n[i]  # (Gmax, 4)
+            f_lin   = lin[:, 0].astype(float)
+            xb_lin  = lin[:, 1].astype(float)
+            xd_lin  = lin[:, 2].astype(float)
+            T_lin   = lin[:, 3].astype(float)
 
-        f_lin   = lin[:, 0].astype(float)
-        xb_lin  = lin[:, 1].astype(float)
-        xd_lin  = lin[:, 2].astype(float)
-        T_lin   = lin[:, 3].astype(float)
+            xb_prev_lin = np.empty_like(xb_lin)
+            xb_prev_lin[0]  = np.nan
+            xb_prev_lin[1:] = xb_lin[:-1]
 
-        xb_prev_lin = np.empty_like(xb_lin)
-        xb_prev_lin[0]  = np.nan
-        xb_prev_lin[1:] = xb_lin[:-1]
+            for k in range(Gmax):
+                # Skip NaN-padded slots (beyond actual lineage length)
+                if not np.isfinite(xb_lin[k]) and not np.isfinite(T_lin[k]):
+                    continue
 
-        for k in range(1, Gmax):  # k==0 is always NaN; skip
-            f_k   = f_lin[k];   xb_k  = xb_lin[k]
-            xd_k  = xd_lin[k];  T_k   = T_lin[k]
-            xbp_k = xb_prev_lin[k]
+                # Generation-0 cells always get NaN
+                if k == 0:
+                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_fptd": float("nan")})
+                    continue
 
-            valid = (
-                np.isfinite(f_k)   and f_k   > 0
-                and np.isfinite(xb_k)  and xb_k  >= 0
-                and np.isfinite(xd_k)  and xd_k  > 0
-                and np.isfinite(T_k)   and T_k   > 0
-                and np.isfinite(xbp_k) and xbp_k > 0
-            )
-            if not valid:
-                continue
+                valid = (
+                    np.isfinite(f_lin[k])        and f_lin[k]        >  0
+                    and np.isfinite(xb_lin[k])   and xb_lin[k]       >= 0
+                    and np.isfinite(xd_lin[k])   and xd_lin[k]       >  0
+                    and np.isfinite(T_lin[k])    and T_lin[k]         >  0
+                    and np.isfinite(xb_prev_lin[k]) and xb_prev_lin[k] > 0
+                )
+                if not valid:
+                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_fptd": float("nan")})
+                    continue
 
-            xb_safe  = max(xb_k,  1e-8)
-            xbp_safe = max(xbp_k, 1e-8)
-            alpha = float(np.clip(np.log(xd_k / xb_safe) / T_k, 1e-8, alpha_cap))
+                xb_safe      = max(float(xb_lin[k]),      1e-8)
+                xb_prev_safe = max(float(xb_prev_lin[k]), 1e-8)
+                alpha = float(np.log(float(xd_lin[k]) / xb_safe) / float(T_lin[k]))
+                alpha = float(np.clip(alpha, 1e-8, alpha_cap))
 
-            feat = np.array(
-                [f_k, xb_k, alpha,
-                 np.log(f_k), np.log(xb_safe), np.log(alpha),
-                 xbp_k, np.log(xbp_safe)],
-                dtype=np.float32,
-            )
-            valid_feats.append(feat)
-            valid_T.append(float(T_k))
-            valid_row_indices.append(i * Gmax + k)
+                feat = np.array([
+                    f_lin[k], xb_lin[k], alpha,
+                    np.log(max(float(f_lin[k]), 1e-12)),
+                    np.log(xb_safe),
+                    np.log(max(alpha, 1e-12)),
+                    xb_prev_lin[k],
+                    np.log(xb_prev_safe),
+                ], dtype=np.float32)
 
-    if valid_feats:
-        with torch.no_grad():
-            feats_t = torch.tensor(np.stack(valid_feats), dtype=torch.float32, device=device)
-            T_t     = torch.tensor(valid_T, dtype=torch.float32, device=device)
-            Xs = (feats_t - x_mean_t) / x_std_t
-            yhat = model(Xs)  # (M, 3)
-            log_params = torch.clamp(yhat * y_scale_t + y_mean_t, min=-10.0, max=10.0)
-            a_p = torch.exp(log_params[:, 0])
-            c_p = torch.exp(log_params[:, 1])
-            s_p = torch.exp(log_params[:, 2])
-            ll_vals = gengamma_logpdf(T_t, a_p, c_p, s_p).cpu().numpy()
+                feat_t = torch.tensor(feat, dtype=torch.float32, device=device).unsqueeze(0)
+                Xs = (feat_t - x_mean_t) / x_std_t
+                yhat = model(Xs)
+                log_params = yhat * y_scale_t + y_mean_t
+                log_params = torch.clamp(log_params, min=-10.0, max=10.0)
+                a_p = torch.exp(log_params[0, 0])
+                c_p = torch.exp(log_params[0, 1])
+                s_p = torch.exp(log_params[0, 2])
+                T_t = torch.tensor([float(T_lin[k])], dtype=torch.float32, device=device)
+                ll_val = float(gengamma_logpdf(T_t, a_p.unsqueeze(0), c_p.unsqueeze(0), s_p.unsqueeze(0))[0].item())
 
-        for idx, row_idx in enumerate(valid_row_indices):
-            rows[row_idx]["ll_cell_fptd"] = float(ll_vals[idx])
+                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_fptd": ll_val})
 
     return rows
 
@@ -429,10 +426,20 @@ def train(args):
         y_scale_t = torch.tensor(scalers["y_scale"], dtype=torch.float32, device=device)
 
         cell_ll_rows = []
-        for path in args.data:
+        if args.names is not None and len(args.names) == len(args.data):
+            ds_names = list(args.names)
+        else:
+            if args.names is not None:
+                print(
+                    f"[WARN] --names has {len(args.names)} entries but --data has "
+                    f"{len(args.data)}; falling back to file paths."
+                )
+            ds_names = list(args.data)
+        for i, path in enumerate(args.data):
+            ds_display = ds_names[i]
             obs, _gt, _ids = load_observations_and_gt(path)
             obs_n, _U0, _T0 = normalize_dataset(obs)
-            rows = compute_per_cell_ll(obs_n, path, model, x_mean_t, x_std_t, y_mean_t, y_scale_t, device)
+            rows = compute_per_cell_ll(obs_n, ds_display, model, x_mean_t, x_std_t, y_mean_t, y_scale_t, device, alpha_cap=args.alpha_cap)
             cell_ll_rows.extend(rows)
 
         cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
@@ -689,10 +696,21 @@ def train(args):
     y_mean_t_ev = torch.tensor(y_mean, dtype=torch.float32, device=device)
     y_scale_t_ev = torch.tensor(y_scale, dtype=torch.float32, device=device)
 
-    for path in args.data:
+    if args.names is not None and len(args.names) == len(args.data):
+        ds_names = list(args.names)
+    else:
+        if args.names is not None:
+            print(
+                f"[WARN] --names has {len(args.names)} entries but --data has "
+                f"{len(args.data)}; falling back to file paths."
+            )
+        ds_names = list(args.data)
+
+    for i, path in enumerate(args.data):
+        ds_display = ds_names[i]
         obs, _gt, _ids = load_observations_and_gt(path)
         obs_n, _U0, _T0 = normalize_dataset(obs)
-        rows = compute_per_cell_ll(obs_n, path, model, x_mean_t, x_std_t, y_mean_t_ev, y_scale_t_ev, device)
+        rows = compute_per_cell_ll(obs_n, ds_display, model, x_mean_t, x_std_t, y_mean_t_ev, y_scale_t_ev, device, alpha_cap=args.alpha_cap)
         cell_ll_rows.extend(rows)
 
     cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
@@ -711,10 +729,20 @@ def parse_args():
         description="Train FPTD gengamma predictor on real biological data (pure NLL)."
     )
     parser.add_argument(
-        "--datasets",
+        "--data",
         nargs="+",
         required=True,
         help="Paths to dataset files (.csv, .pt, or .pkl).",
+    )
+    parser.add_argument(
+        "--names",
+        nargs="+",
+        default=None,
+        help=(
+            "Optional display names aligned with --data. "
+            "If provided, used as the 'dataset' column in cell_ll_fptd.csv "
+            "instead of the file path."
+        ),
     )
     parser.add_argument(
         "--outdir",
