@@ -461,7 +461,7 @@ def train(args):
         train_nll_history.append(train_nll)
         val_nll_history.append(val_nll)
 
-        if val_nll < best_val_nll - 1e-6:
+        if np.isfinite(val_nll) and val_nll < best_val_nll - 1e-6:
             best_val_nll = val_nll
             best_state = {
                 k: v.detach().cpu().clone() for k, v in model.state_dict().items()
