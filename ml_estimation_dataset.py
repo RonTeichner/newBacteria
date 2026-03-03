@@ -3269,6 +3269,7 @@ def fptd_loglik_per_cell(
 def fptd_ll_dataset(
     lineages: List[Dict[str, torch.Tensor]],
     sur_fptd: "SurrogateGengamma",
+    percentile: float = 0.0,
 ) -> float:
     """Dataset-level mean per-cell log-likelihood under the FPTD model.
 
@@ -3277,12 +3278,16 @@ def fptd_ll_dataset(
 
     Parameters
     ----------
-    lineages : list of lineage dicts (from lineage_tensors, must have 'f' key)
-    sur_fptd : SurrogateGengamma loaded with FPTD checkpoint (in_dim=8)
+    lineages   : list of lineage dicts (from lineage_tensors, must have 'f' key)
+    sur_fptd   : SurrogateGengamma loaded with FPTD checkpoint (in_dim=8)
+    percentile : bottom percentile of per-cell LL contributions to discard
+                 before computing the mean (default 0.0 = no trimming).
+                 Should match the --ll-percentile argument used for sizer/adder/LFC
+                 to ensure comparable log-likelihood values.
 
     Returns
     -------
-    float : mean per-cell log-likelihood across all valid cells, or np.nan if none
+    float : trimmed mean per-cell log-likelihood across all valid cells, or np.nan if none
     """
     all_ll = []
     for lin in lineages:
@@ -3299,6 +3304,14 @@ def fptd_ll_dataset(
     all_fin = np.concatenate(all_ll)
     if all_fin.size == 0:
         return np.nan
+
+    if percentile > 0.0:
+        min_ll = np.percentile(all_fin, percentile)
+        above = all_fin[all_fin > min_ll]
+        if above.size == 0:
+            return np.nan
+        return float(np.mean(above))
+
     return float(np.mean(all_fin))
 
 
@@ -4671,7 +4684,7 @@ def main():
                     if np.all(~np.isfinite(_f_vals)):
                         print(f"  [FPTD] Dataset {ds_display}: f is all NaN — skipping FPTD")
                     else:
-                        ll_fptd = fptd_ll_dataset(lineages, sur_fptd_main)
+                        ll_fptd = fptd_ll_dataset(lineages, sur_fptd_main, percentile=args.ll_percentile)
     
                 ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                 ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
