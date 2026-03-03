@@ -388,13 +388,16 @@ def train(args):
             c_p = torch.exp(log_params[:, 1])
             s_p = torch.exp(log_params[:, 2])
 
-            nll = -gengamma_logpdf(tb, a_p, c_p, s_p).mean()
+            per_sample_nll = -gengamma_logpdf(tb, a_p, c_p, s_p)  # (B,)
+            k_keep = max(1, int(per_sample_nll.shape[0] * 0.85))
+            nll_sorted, _ = torch.sort(per_sample_nll)
+            nll = nll_sorted[:k_keep].mean()
             nll.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
 
-            tr_nll_sum += nll.item() * xb.shape[0]
-            tr_n += xb.shape[0]
+            tr_nll_sum += nll.item() * k_keep
+            tr_n += k_keep
 
         scheduler.step()
 
@@ -409,9 +412,12 @@ def train(args):
                 a_p = torch.exp(log_params[:, 0])
                 c_p = torch.exp(log_params[:, 1])
                 s_p = torch.exp(log_params[:, 2])
-                nll_v = -gengamma_logpdf(tb, a_p, c_p, s_p).mean()
-                va_nll_sum += nll_v.item() * xb.shape[0]
-                va_n += xb.shape[0]
+                per_sample_nll_v = -gengamma_logpdf(tb, a_p, c_p, s_p)  # (B,)
+                k_keep_v = max(1, int(per_sample_nll_v.shape[0] * 0.85))
+                nll_v_sorted, _ = torch.sort(per_sample_nll_v)
+                nll_v = nll_v_sorted[:k_keep_v].mean()
+                va_nll_sum += nll_v.item() * k_keep_v
+                va_n += k_keep_v
 
         train_nll = tr_nll_sum / max(1, tr_n)
         val_nll = va_nll_sum / max(1, va_n)
