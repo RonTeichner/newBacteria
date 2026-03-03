@@ -4360,7 +4360,9 @@ def main():
     ap.add_argument("--scaler-sizer", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/sizer/mlp_gengamma_scalers.npz", required=False)
     ap.add_argument("--model-adder", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/adder/mlp_gengamma_predictor.pt", required=False)
     ap.add_argument("--scaler-adder", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/adder/mlp_gengamma_scalers.npz", required=False)
-
+    ap.add_argument("--model-fptd", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_model.pt", help="Path to the trained FPTD model checkpoint (.pt). If not provided, FPTD model is skipped.",)
+    ap.add_argument("--scaler-fptd", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers.npz", help="Path to the FPTD scaler file (.npz). If not provided, FPTD model is skipped.",)
+    
     ap.add_argument("--device", default="cpu", help="cpu/cuda")
     ap.add_argument("--steps", type=int, default=600)
     ap.add_argument("--lr", type=float, default=5e-3)
@@ -4457,16 +4459,7 @@ def main():
             "Only written when running in dataset-level mode (without --perLineage)."
         ),
     )
-    ap.add_argument(
-        "--model-fptd",
-        default=None,
-        help="Path to the trained FPTD model checkpoint (.pt). If not provided, FPTD model is skipped.",
-    )
-    ap.add_argument(
-        "--scaler-fptd",
-        default=None,
-        help="Path to the FPTD scaler file (.npz). If not provided, FPTD model is skipped.",
-    )
+    
     ap.add_argument(
         "--out-cell-ll-fptd",
         default=None,
