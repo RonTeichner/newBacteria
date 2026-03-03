@@ -2508,10 +2508,10 @@ class SurrogateGengamma:
         self.model.eval()
 
         sc = np.load(scaler_path, allow_pickle=True)
-        self.x_mean = torch.tensor(sc["x_mean"], dtype=torch.get_default_dtype(), device=self.device)
-        self.x_scale = torch.tensor(sc["x_scale"], dtype=torch.get_default_dtype(), device=self.device)
-        self.y_mean = torch.tensor(sc["y_mean"], dtype=torch.get_default_dtype(), device=self.device)
-        self.y_scale = torch.tensor(sc["y_scale"], dtype=torch.get_default_dtype(), device=self.device)
+        self.x_mean = torch.tensor(sc["x_mean"], dtype=torch.float32, device=self.device)
+        self.x_scale = torch.tensor(sc["x_scale"], dtype=torch.float32, device=self.device)
+        self.y_mean = torch.tensor(sc["y_mean"], dtype=torch.float32, device=self.device)
+        self.y_scale = torch.tensor(sc["y_scale"], dtype=torch.float32, device=self.device)
 
 
 # -----------------------------
