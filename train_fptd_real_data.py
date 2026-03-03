@@ -426,16 +426,16 @@ def train(args):
         y_scale_t = torch.tensor(scalers["y_scale"], dtype=torch.float32, device=device)
 
         cell_ll_rows = []
-        if args.names is not None and len(args.names) == len(args.data):
+        if args.names is not None and len(args.names) == len(args.datasets):
             ds_names = list(args.names)
         else:
             if args.names is not None:
                 print(
                     f"[WARN] --names has {len(args.names)} entries but --data has "
-                    f"{len(args.data)}; falling back to file paths."
+                    f"{len(args.datasets)}; falling back to file paths."
                 )
-            ds_names = list(args.data)
-        for i, path in enumerate(args.data):
+            ds_names = list(args.datasets)
+        for i, path in enumerate(args.datasets):
             ds_display = ds_names[i]
             obs, _gt, _ids = load_observations_and_gt(path)
             obs_n, _U0, _T0 = normalize_dataset(obs)
@@ -452,7 +452,7 @@ def train(args):
     # ------------------------------------------------------------------
     X_parts = []
     T_parts = []
-    for path in args.data:
+    for path in args.datasets:
         obs, _gt, _ids = load_observations_and_gt(path)
         obs_n, _U0, _T0 = normalize_dataset(obs)
         X_i, T_i = extract_cells(obs_n, alpha_cap=args.alpha_cap)
@@ -696,17 +696,17 @@ def train(args):
     y_mean_t_ev = torch.tensor(y_mean, dtype=torch.float32, device=device)
     y_scale_t_ev = torch.tensor(y_scale, dtype=torch.float32, device=device)
 
-    if args.names is not None and len(args.names) == len(args.data):
+    if args.names is not None and len(args.names) == len(args.datasets):
         ds_names = list(args.names)
     else:
         if args.names is not None:
             print(
                 f"[WARN] --names has {len(args.names)} entries but --data has "
-                f"{len(args.data)}; falling back to file paths."
+                f"{len(args.datasets)}; falling back to file paths."
             )
-        ds_names = list(args.data)
+        ds_names = list(args.datasets)
 
-    for i, path in enumerate(args.data):
+    for i, path in enumerate(args.datasets):
         ds_display = ds_names[i]
         obs, _gt, _ids = load_observations_and_gt(path)
         obs_n, _U0, _T0 = normalize_dataset(obs)
