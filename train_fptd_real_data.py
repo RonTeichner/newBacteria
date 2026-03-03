@@ -231,6 +231,99 @@ def extract_cells(
 
 
 # ---------------------------------------------------------------------------
+# Per-cell log-likelihood computation (inference only, best model)
+# ---------------------------------------------------------------------------
+
+def compute_per_cell_ll(
+    obs_n: np.ndarray,
+    path: str,
+    model: "MLP",
+    x_mean_t: "torch.Tensor",
+    x_std_t: "torch.Tensor",
+    y_mean_t: "torch.Tensor",
+    y_scale_t: "torch.Tensor",
+    device: "torch.device",
+    alpha_cap: float = 50.0,
+) -> List[dict]:
+    """
+    Compute per-cell log-likelihoods for every cell in obs_n.
+
+    Generation-0 cells and cells that fail the validity mask receive NaN.
+    Returns a list of dicts with keys: dataset, lineage_idx, cell_idx, ll_cell_fptd.
+    """
+    L, Gmax, _ = obs_n.shape
+
+    # Pre-fill all rows with NaN; valid cells will be updated after a batched forward pass.
+    rows: List[dict] = [
+        {"dataset": path, "lineage_idx": i, "cell_idx": k, "ll_cell_fptd": float("nan")}
+        for i in range(L)
+        for k in range(Gmax)
+    ]
+
+    valid_feats: List[np.ndarray] = []
+    valid_T: List[float] = []
+    valid_row_indices: List[int] = []
+
+    for i in range(L):
+        lin = obs_n[i]  # (Gmax, 4)
+
+        f_lin   = lin[:, 0].astype(float)
+        xb_lin  = lin[:, 1].astype(float)
+        xd_lin  = lin[:, 2].astype(float)
+        T_lin   = lin[:, 3].astype(float)
+
+        xb_prev_lin = np.empty_like(xb_lin)
+        xb_prev_lin[0]  = np.nan
+        xb_prev_lin[1:] = xb_lin[:-1]
+
+        for k in range(1, Gmax):  # k==0 is always NaN; skip
+            f_k   = f_lin[k];   xb_k  = xb_lin[k]
+            xd_k  = xd_lin[k];  T_k   = T_lin[k]
+            xbp_k = xb_prev_lin[k]
+
+            valid = (
+                np.isfinite(f_k)   and f_k   > 0
+                and np.isfinite(xb_k)  and xb_k  >= 0
+                and np.isfinite(xd_k)  and xd_k  > 0
+                and np.isfinite(T_k)   and T_k   > 0
+                and np.isfinite(xbp_k) and xbp_k > 0
+            )
+            if not valid:
+                continue
+
+            xb_safe  = max(xb_k,  1e-8)
+            xbp_safe = max(xbp_k, 1e-8)
+            alpha = float(np.clip(np.log(xd_k / xb_safe) / T_k, 1e-8, alpha_cap))
+
+            feat = np.array(
+                [f_k, xb_k, alpha,
+                 np.log(f_k), np.log(xb_safe), np.log(alpha),
+                 xbp_k, np.log(xbp_safe)],
+                dtype=np.float32,
+            )
+            valid_feats.append(feat)
+            valid_T.append(float(T_k))
+            valid_row_indices.append(i * Gmax + k)
+
+    if valid_feats:
+        with torch.no_grad():
+            feats_t = torch.tensor(np.stack(valid_feats), dtype=torch.float32, device=device)
+            T_t     = torch.tensor(valid_T, dtype=torch.float32, device=device)
+            Xs = (feats_t - x_mean_t) / x_std_t
+            yhat = model(Xs)  # (M, 3)
+            log_params = torch.clamp(yhat * y_scale_t + y_mean_t, min=-10.0, max=10.0)
+            a_p = torch.exp(log_params[:, 0])
+            c_p = torch.exp(log_params[:, 1])
+            s_p = torch.exp(log_params[:, 2])
+            ll_vals = gengamma_logpdf(T_t, a_p, c_p, s_p).cpu().numpy()
+
+        for idx, row_idx in enumerate(valid_row_indices):
+            rows[row_idx]["ll_cell_fptd"] = float(ll_vals[idx])
+
+    return rows
+
+
+# ---------------------------------------------------------------------------
 # MLP architecture — identical to MLP in ml_estimation_dataset.py
 # ---------------------------------------------------------------------------
 
@@ -306,6 +399,46 @@ def train(args):
     #torch.manual_seed()
 
     os.makedirs(args.outdir, exist_ok=True)
+
+    model_path  = os.path.join(args.outdir, "fptd_real_model.pt")
+    scaler_path = os.path.join(args.outdir, "fptd_real_scalers.npz")
+
+    # ------------------------------------------------------------------
+    # 0.  If a trained model already exists, skip training and only
+    #     (re-)generate the per-cell log-likelihood CSV.
+    # ------------------------------------------------------------------
+    if os.path.exists(model_path) and os.path.exists(scaler_path):
+        print(f"Model checkpoint found at {model_path}; skipping training.")
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+        ckpt = torch.load(model_path, map_location=device)
+        model = MLP(
+            in_dim=ckpt.get("in_dim", 8),
+            hidden_sizes=ckpt.get("hidden_sizes", tuple(args.hidden)),
+            head_hidden=ckpt.get("head_hidden", 32),
+            dropout=ckpt.get("dropout", float(args.dropout)),
+            out_dim=3,
+        ).to(device)
+        model.load_state_dict(ckpt["state_dict"])
+        model.eval()
+
+        scalers = np.load(scaler_path)
+        x_mean_t  = torch.tensor(scalers["x_mean"],  dtype=torch.float32, device=device)
+        x_std_t   = torch.tensor(scalers["x_scale"], dtype=torch.float32, device=device)
+        y_mean_t  = torch.tensor(scalers["y_mean"],  dtype=torch.float32, device=device)
+        y_scale_t = torch.tensor(scalers["y_scale"], dtype=torch.float32, device=device)
+
+        cell_ll_rows = []
+        for path in args.data:
+            obs, _gt, _ids = load_observations_and_gt(path)
+            obs_n, _U0, _T0 = normalize_dataset(obs)
+            rows = compute_per_cell_ll(obs_n, path, model, x_mean_t, x_std_t, y_mean_t, y_scale_t, device)
+            cell_ll_rows.extend(rows)
+
+        cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
+        pd.DataFrame(cell_ll_rows).to_csv(cell_ll_csv, index=False)
+        print(f"Per-cell LL CSV saved to {cell_ll_csv} ({len(cell_ll_rows)} rows)")
+        return None
 
     # ------------------------------------------------------------------
     # 1.  Load and normalise all datasets, extract per-cell features
@@ -492,7 +625,6 @@ def train(args):
     # ------------------------------------------------------------------
 
     # Model checkpoint compatible with SurrogateGengamma
-    model_path = os.path.join(args.outdir, "fptd_real_model.pt")
     torch.save(
         {
             "state_dict": model.state_dict(),
@@ -506,7 +638,6 @@ def train(args):
     print(f"Model saved to {model_path}")
 
     # Scalers compatible with SurrogateGengamma (.npz with x_mean, x_scale, y_mean, y_scale)
-    scaler_path = os.path.join(args.outdir, "fptd_real_scalers.npz")
     np.savez(
         scaler_path,
         x_mean=x_mean,
@@ -547,6 +678,26 @@ def train(args):
     fig.savefig(curve_png, dpi=120)
     plt.close(fig)
     print(f"Training curve plot saved to {curve_png}")
+
+    # ------------------------------------------------------------------
+    # 7.  Per-cell log-likelihood CSV (full dataset, best model)
+    # ------------------------------------------------------------------
+    cell_ll_rows = []
+    model.eval()
+    x_mean_t = torch.tensor(x_mean, dtype=torch.float32, device=device)
+    x_std_t  = torch.tensor(x_std,  dtype=torch.float32, device=device)
+    y_mean_t_ev = torch.tensor(y_mean, dtype=torch.float32, device=device)
+    y_scale_t_ev = torch.tensor(y_scale, dtype=torch.float32, device=device)
+
+    for path in args.data:
+        obs, _gt, _ids = load_observations_and_gt(path)
+        obs_n, _U0, _T0 = normalize_dataset(obs)
+        rows = compute_per_cell_ll(obs_n, path, model, x_mean_t, x_std_t, y_mean_t_ev, y_scale_t_ev, device)
+        cell_ll_rows.extend(rows)
+
+    cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
+    pd.DataFrame(cell_ll_rows).to_csv(cell_ll_csv, index=False)
+    print(f"Per-cell LL CSV saved to {cell_ll_csv} ({len(cell_ll_rows)} rows)")
 
     return best_val_nll
 
