@@ -818,6 +818,10 @@ def plot_per_cell_ll_distributions_dataset_level(
     normalize_per_lineage: bool = False,
     model_fptd: str | None = None,
     scaler_fptd: str | None = None,
+    model_gamma: str | None = None,
+    scaler_gamma: str | None = None,
+    model_gaussian: str | None = None,
+    scaler_gaussian: str | None = None,
 ) -> str:
     """
     (5) Per-cell log-likelihood contribution distributions
@@ -847,12 +851,28 @@ def plot_per_cell_ll_distributions_dataset_level(
         except Exception as _e:
             print(f"[plot_per_cell_ll_distributions] Could not load FPTD model: {_e}")
             sur_fptd = None
+    sur_gamma = None
+    if model_gamma is not None and scaler_gamma is not None and os.path.exists(model_gamma) and os.path.exists(scaler_gamma):
+        try:
+            sur_gamma = SurrogateGamma(model_gamma, scaler_gamma, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_distributions] Could not load Gamma model: {_e}")
+            sur_gamma = None
+    sur_gaussian = None
+    if model_gaussian is not None and scaler_gaussian is not None and os.path.exists(model_gaussian) and os.path.exists(scaler_gaussian):
+        try:
+            sur_gaussian = SurrogateGaussian(model_gaussian, scaler_gaussian, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_distributions] Could not load Gaussian model: {_e}")
+            sur_gaussian = None
 
     rng = np.random.default_rng(0)
 
     pooled_sizer = []
     pooled_adder = []
     pooled_fptd = []
+    pooled_gamma = []
+    pooled_gaussian = []
 
     def _safe_name(s: str) -> str:
         return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
@@ -923,16 +943,80 @@ def plot_per_cell_ll_distributions_dataset_level(
                 print(f"[plot_per_cell_ll_distributions] FPTD error for {ds_name}: {_ef}")
                 per_fptd = np.array([], dtype=float)
 
+        per_gamma = np.array([], dtype=float)
+        if sur_gamma is not None:
+            try:
+                _obs_gm, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_gm, _, _ = normalize_dataset(_obs_gm)
+                _gamma_parts = []
+                for _i in range(_obs_gm.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_gm, _, _ = normalize_dataset(_obs_gm[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_gm = lineage_tensors(_obs_n_lin_gm[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_gm = lineage_tensors(_obs_n_gm[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if _lin_gm:
+                        _ll_gm = gamma_loglik_per_cell(sur_gamma, _lin_gm)
+                        _fin_gm = _ll_gm[np.isfinite(_ll_gm)]
+                        if _fin_gm.size > 0:
+                            _gamma_parts.append(_fin_gm)
+                if _gamma_parts:
+                    per_gamma = np.concatenate(_gamma_parts)
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_gamma.size > max_cells_per_dataset:
+                        _idx_gm = rng.choice(per_gamma.size, size=max_cells_per_dataset, replace=False)
+                        per_gamma = per_gamma[_idx_gm]
+            except Exception as _ef:
+                print(f"[plot_per_cell_ll_distributions] Gamma error for {ds_name}: {_ef}")
+                per_gamma = np.array([], dtype=float)
+
+        per_gaussian = np.array([], dtype=float)
+        if sur_gaussian is not None:
+            try:
+                _obs_gs, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_gs, _, _ = normalize_dataset(_obs_gs)
+                _gaussian_parts = []
+                for _i in range(_obs_gs.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_gs, _, _ = normalize_dataset(_obs_gs[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_gs = lineage_tensors(_obs_n_lin_gs[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_gs = lineage_tensors(_obs_n_gs[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if _lin_gs:
+                        _ll_gs = gaussian_loglik_per_cell(sur_gaussian, _lin_gs)
+                        _fin_gs = _ll_gs[np.isfinite(_ll_gs)]
+                        if _fin_gs.size > 0:
+                            _gaussian_parts.append(_fin_gs)
+                if _gaussian_parts:
+                    per_gaussian = np.concatenate(_gaussian_parts)
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_gaussian.size > max_cells_per_dataset:
+                        _idx_gs = rng.choice(per_gaussian.size, size=max_cells_per_dataset, replace=False)
+                        per_gaussian = per_gaussian[_idx_gs]
+            except Exception as _ef:
+                print(f"[plot_per_cell_ll_distributions] Gaussian error for {ds_name}: {_ef}")
+                per_gaussian = np.array([], dtype=float)
+
         if per_s.size:
             pooled_sizer.append(per_s)
         if per_a.size:
             pooled_adder.append(per_a)
         if per_fptd.size:
             pooled_fptd.append(per_fptd)
+        if per_gamma.size:
+            pooled_gamma.append(per_gamma)
+        if per_gaussian.size:
+            pooled_gaussian.append(per_gaussian)
 
         union = np.concatenate(
-            [x for x in [per_s, per_a, per_fptd] if x.size > 0]
-        ) if (per_s.size or per_a.size or per_fptd.size) else np.array([])
+            [x for x in [per_s, per_a, per_fptd, per_gamma, per_gaussian] if x.size > 0]
+        ) if (per_s.size or per_a.size or per_fptd.size or per_gamma.size or per_gaussian.size) else np.array([])
         xlim = _xlim_from_pooled(union, q=q_xlim) if union.size else None
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
@@ -996,7 +1080,9 @@ def plot_per_cell_ll_distributions_dataset_level(
     pooled_s = np.concatenate(pooled_sizer) if pooled_sizer else np.array([], dtype=float)
     pooled_a = np.concatenate(pooled_adder) if pooled_adder else np.array([], dtype=float)
     pooled_fp = np.concatenate(pooled_fptd) if pooled_fptd else np.array([], dtype=float)
-    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_fp] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_fp.size) else np.array([], dtype=float)
+    pooled_gm = np.concatenate(pooled_gamma) if pooled_gamma else np.array([], dtype=float)
+    pooled_gs = np.concatenate(pooled_gaussian) if pooled_gaussian else np.array([], dtype=float)
+    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_fp, pooled_gm, pooled_gs] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_fp.size or pooled_gm.size or pooled_gs.size) else np.array([], dtype=float)
     xlim = _xlim_from_pooled(union, q=q_xlim) if union.size else None
 
     if union.size:
@@ -1062,6 +1148,10 @@ def plot_per_cell_ll_overlay_dataset_level(
     normalize_per_lineage: bool = False,
     model_fptd: str | None = None,
     scaler_fptd: str | None = None,
+    model_gamma: str | None = None,
+    scaler_gamma: str | None = None,
+    model_gaussian: str | None = None,
+    scaler_gaussian: str | None = None,
 ) -> str:
     """
     (6) Per-cell LL overlay (sizer vs adder)
@@ -1091,9 +1181,25 @@ def plot_per_cell_ll_overlay_dataset_level(
         except Exception as _e:
             print(f"[plot_per_cell_ll_overlay] Could not load FPTD model: {_e}")
             sur_fptd = None
+    sur_gamma = None
+    if model_gamma is not None and scaler_gamma is not None and os.path.exists(model_gamma) and os.path.exists(scaler_gamma):
+        try:
+            sur_gamma = SurrogateGamma(model_gamma, scaler_gamma, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_overlay] Could not load Gamma model: {_e}")
+            sur_gamma = None
+    sur_gaussian = None
+    if model_gaussian is not None and scaler_gaussian is not None and os.path.exists(model_gaussian) and os.path.exists(scaler_gaussian):
+        try:
+            sur_gaussian = SurrogateGaussian(model_gaussian, scaler_gaussian, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_overlay] Could not load Gaussian model: {_e}")
+            sur_gaussian = None
 
     rng = np.random.default_rng(0)
     pooled_s, pooled_a, pooled_lfc, pooled_fptd = [], [], [], []
+    pooled_gamma = []
+    pooled_gaussian = []
 
     def _safe_name(s: str) -> str:
         return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
@@ -1214,6 +1320,68 @@ def plot_per_cell_ll_overlay_dataset_level(
                 print(f"[WARN] FPTD per-cell LL failed for {ds_name}: {_ef}")
                 per_fptd_ds = np.array([], dtype=float)
 
+        per_gamma_ds = np.array([], dtype=float)
+        if sur_gamma is not None:
+            try:
+                _obs_ov_gm, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_ov_gm, _, _ = normalize_dataset(_obs_ov_gm)
+                _gamma_ov_parts = []
+                for _i in range(_obs_ov_gm.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_ov_gm, _, _ = normalize_dataset(_obs_ov_gm[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_ov_gm = lineage_tensors(_obs_n_lin_ov_gm[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_ov_gm = lineage_tensors(_obs_n_ov_gm[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if "f" not in _lin_ov_gm:
+                        continue
+                    _ll_ov_gm = gamma_loglik_per_cell(sur_gamma, _lin_ov_gm)
+                    _fin_ov_gm = _ll_ov_gm[np.isfinite(_ll_ov_gm)]
+                    if _fin_ov_gm.size > 0:
+                        _gamma_ov_parts.append(_fin_ov_gm)
+                if _gamma_ov_parts:
+                    per_gamma_ds = np.concatenate(_gamma_ov_parts)
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_gamma_ds.size > max_cells_per_dataset:
+                        _idx_ov_gm = rng.choice(per_gamma_ds.size, size=max_cells_per_dataset, replace=False)
+                        per_gamma_ds = per_gamma_ds[_idx_ov_gm]
+            except Exception as _ef:
+                print(f"[WARN] Gamma per-cell LL failed for {ds_name}: {_ef}")
+                per_gamma_ds = np.array([], dtype=float)
+
+        per_gaussian_ds = np.array([], dtype=float)
+        if sur_gaussian is not None:
+            try:
+                _obs_ov_gs, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_ov_gs, _, _ = normalize_dataset(_obs_ov_gs)
+                _gaussian_ov_parts = []
+                for _i in range(_obs_ov_gs.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_ov_gs, _, _ = normalize_dataset(_obs_ov_gs[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_ov_gs = lineage_tensors(_obs_n_lin_ov_gs[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_ov_gs = lineage_tensors(_obs_n_ov_gs[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if "f" not in _lin_ov_gs:
+                        continue
+                    _ll_ov_gs = gaussian_loglik_per_cell(sur_gaussian, _lin_ov_gs)
+                    _fin_ov_gs = _ll_ov_gs[np.isfinite(_ll_ov_gs)]
+                    if _fin_ov_gs.size > 0:
+                        _gaussian_ov_parts.append(_fin_ov_gs)
+                if _gaussian_ov_parts:
+                    per_gaussian_ds = np.concatenate(_gaussian_ov_parts)
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_gaussian_ds.size > max_cells_per_dataset:
+                        _idx_ov_gs = rng.choice(per_gaussian_ds.size, size=max_cells_per_dataset, replace=False)
+                        per_gaussian_ds = per_gaussian_ds[_idx_ov_gs]
+            except Exception as _ef:
+                print(f"[WARN] Gaussian per-cell LL failed for {ds_name}: {_ef}")
+                per_gaussian_ds = np.array([], dtype=float)
+
         if per_s.size:
             pooled_s.append(per_s)
         if per_a.size:
@@ -1222,9 +1390,13 @@ def plot_per_cell_ll_overlay_dataset_level(
             pooled_lfc.append(per_lfc)
         if per_fptd_ds.size:
             pooled_fptd.append(per_fptd_ds)
+        if per_gamma_ds.size:
+            pooled_gamma.append(per_gamma_ds)
+        if per_gaussian_ds.size:
+            pooled_gaussian.append(per_gaussian_ds)
 
         xlim = _xlim_from_data_union(
-            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) + ([per_fptd_ds] if per_fptd_ds.size > 0 else []) if x.size > 0],
+            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) + ([per_fptd_ds] if per_fptd_ds.size > 0 else []) + ([per_gamma_ds] if per_gamma_ds.size > 0 else []) + ([per_gaussian_ds] if per_gaussian_ds.size > 0 else []) if x.size > 0],
             q=q_xlim,
         )
         if xlim is not None:
@@ -1246,6 +1418,10 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_pdf.hist(per_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={per_lfc.size})", range=_hist_range)
         if per_fptd_ds.size:
             ax_pdf.hist(per_fptd_ds, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={per_fptd_ds.size})", range=_hist_range)
+        if per_gamma_ds.size:
+            ax_pdf.hist(per_gamma_ds, bins=bins, density=True, alpha=0.45, color="tab:orange", label=f"gamma (n={per_gamma_ds.size})", range=_hist_range)
+        if per_gaussian_ds.size:
+            ax_pdf.hist(per_gaussian_ds, bins=bins, density=True, alpha=0.45, color="tab:brown", label=f"gaussian (n={per_gaussian_ds.size})", range=_hist_range)
         ax_pdf.set_title("Per-cell log-likelihood PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1265,6 +1441,12 @@ def plot_per_cell_ll_overlay_dataset_level(
         if per_fptd_ds.size:
             xs, ys = _ecdf(per_fptd_ds)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
+        if per_gamma_ds.size:
+            xs, ys = _ecdf(per_gamma_ds)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:orange", label="gamma")
+        if per_gaussian_ds.size:
+            xs, ys = _ecdf(per_gaussian_ds)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:brown", label="gaussian")
         ax_cdf.set_title("Per-cell log-likelihood CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1290,7 +1472,9 @@ def plot_per_cell_ll_overlay_dataset_level(
     pooled_a = np.concatenate(pooled_a) if pooled_a else np.array([], dtype=float)
     pooled_lfc = np.concatenate(pooled_lfc) if pooled_lfc else np.array([], dtype=float)
     pooled_fptd_arr = np.concatenate(pooled_fptd) if pooled_fptd else np.array([], dtype=float)
-    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size) else np.array([], dtype=float)
+    pooled_gamma_arr = np.concatenate(pooled_gamma) if pooled_gamma else np.array([], dtype=float)
+    pooled_gaussian_arr = np.concatenate(pooled_gaussian) if pooled_gaussian else np.array([], dtype=float)
+    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr, pooled_gamma_arr, pooled_gaussian_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size or pooled_gamma_arr.size or pooled_gaussian_arr.size) else np.array([], dtype=float)
 
     if union.size:
         xlim = _xlim_from_pooled(union, q=q_xlim)
@@ -1307,6 +1491,10 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})", range=_hist_range)
         if pooled_fptd_arr.size:
             ax_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={pooled_fptd_arr.size})", range=_hist_range)
+        if pooled_gamma_arr.size:
+            ax_pdf.hist(pooled_gamma_arr, bins=bins, density=True, alpha=0.45, color="tab:orange", label=f"gamma (n={pooled_gamma_arr.size})", range=_hist_range)
+        if pooled_gaussian_arr.size:
+            ax_pdf.hist(pooled_gaussian_arr, bins=bins, density=True, alpha=0.45, color="tab:brown", label=f"gaussian (n={pooled_gaussian_arr.size})", range=_hist_range)
         ax_pdf.set_title("POOLED per-cell LL PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1324,6 +1512,12 @@ def plot_per_cell_ll_overlay_dataset_level(
         if pooled_fptd_arr.size:
             xs, ys = _ecdf(pooled_fptd_arr)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
+        if pooled_gamma_arr.size:
+            xs, ys = _ecdf(pooled_gamma_arr)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:orange", label="gamma")
+        if pooled_gaussian_arr.size:
+            xs, ys = _ecdf(pooled_gaussian_arr)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:brown", label="gaussian")
         ax_cdf.set_title("POOLED per-cell LL CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1364,6 +1558,10 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
     normalize_per_lineage: bool = False,
     model_fptd: str | None = None,
     scaler_fptd: str | None = None,
+    model_gamma: str | None = None,
+    scaler_gamma: str | None = None,
+    model_gaussian: str | None = None,
+    scaler_gaussian: str | None = None,
 ) -> str:
     """
     (7) Per-cell log-likelihood ratio distributions
@@ -1395,6 +1593,20 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         except Exception as _e:
             print(f"[plot_per_cell_ll_ratio] Could not load FPTD model: {_e}")
             sur_fptd = None
+    sur_gamma = None
+    if model_gamma is not None and scaler_gamma is not None and os.path.exists(model_gamma) and os.path.exists(scaler_gamma):
+        try:
+            sur_gamma = SurrogateGamma(model_gamma, scaler_gamma, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_ratio] Could not load Gamma model: {_e}")
+            sur_gamma = None
+    sur_gaussian = None
+    if model_gaussian is not None and scaler_gaussian is not None and os.path.exists(model_gaussian) and os.path.exists(scaler_gaussian):
+        try:
+            sur_gaussian = SurrogateGaussian(model_gaussian, scaler_gaussian, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_ratio] Could not load Gaussian model: {_e}")
+            sur_gaussian = None
 
     rng = np.random.default_rng(0)
     pooled_ratios = []
@@ -1489,6 +1701,102 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
             except Exception:
                 pass
 
+        gamma_sizer_ratios = np.array([], dtype=float)
+        gamma_adder_ratios = np.array([], dtype=float)
+        if sur_gamma is not None:
+            try:
+                _obs_rr_gm, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_rr_gm, _, _ = normalize_dataset(_obs_rr_gm)
+                _per_s_rr_gm_parts = []
+                _per_a_rr_gm_parts = []
+                _per_gm_rr_parts = []
+                for _i in range(_obs_rr_gm.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_rr_gm, _, _ = normalize_dataset(_obs_rr_gm[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_rr_gm = lineage_tensors(_obs_n_lin_rr_gm[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_rr_gm = lineage_tensors(_obs_n_rr_gm[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if not _lin_rr_gm:
+                        continue
+                    _cs_rr_gm = per_cell_contribs_for_lineage(
+                        "sizer", _lin_rr_gm, sur_sizer, mu_s, tau_s, sig_s, include_initial=include_initial
+                    )
+                    _ca_rr_gm = per_cell_contribs_for_lineage(
+                        "adder", _lin_rr_gm, sur_adder, mu_a, tau_a, sig_a, include_initial=include_initial
+                    )
+                    _ll_gm_rr = gamma_loglik_per_cell(sur_gamma, _lin_rr_gm)
+                    _m_rr_gm = min(len(_cs_rr_gm), len(_ca_rr_gm), len(_ll_gm_rr))
+                    if _m_rr_gm > 0:
+                        _per_s_rr_gm_parts.append(_cs_rr_gm[:_m_rr_gm])
+                        _per_a_rr_gm_parts.append(_ca_rr_gm[:_m_rr_gm])
+                        _per_gm_rr_parts.append(_ll_gm_rr[:_m_rr_gm])
+                if _per_s_rr_gm_parts:
+                    _ps_rr_gm = np.concatenate(_per_s_rr_gm_parts)
+                    _pa_rr_gm = np.concatenate(_per_a_rr_gm_parts)
+                    _pgm_rr = np.concatenate(_per_gm_rr_parts)
+                    _valid_rr_gm = np.isfinite(_pgm_rr) & np.isfinite(_ps_rr_gm) & np.isfinite(_pa_rr_gm)
+                    gamma_sizer_ratios = _pgm_rr[_valid_rr_gm] - _ps_rr_gm[_valid_rr_gm]
+                    gamma_adder_ratios = _pgm_rr[_valid_rr_gm] - _pa_rr_gm[_valid_rr_gm]
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0:
+                        if gamma_sizer_ratios.size > max_cells_per_dataset:
+                            _idx_rr_gm = rng.choice(gamma_sizer_ratios.size, size=max_cells_per_dataset, replace=False)
+                            gamma_sizer_ratios = gamma_sizer_ratios[_idx_rr_gm]
+                            gamma_adder_ratios = gamma_adder_ratios[_idx_rr_gm]
+            except Exception:
+                pass
+
+        gaussian_sizer_ratios = np.array([], dtype=float)
+        gaussian_adder_ratios = np.array([], dtype=float)
+        if sur_gaussian is not None:
+            try:
+                _obs_rr_gs, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_rr_gs, _, _ = normalize_dataset(_obs_rr_gs)
+                _per_s_rr_gs_parts = []
+                _per_a_rr_gs_parts = []
+                _per_gs_rr_parts = []
+                for _i in range(_obs_rr_gs.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_rr_gs, _, _ = normalize_dataset(_obs_rr_gs[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_rr_gs = lineage_tensors(_obs_n_lin_rr_gs[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_rr_gs = lineage_tensors(_obs_n_rr_gs[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if not _lin_rr_gs:
+                        continue
+                    _cs_rr_gs = per_cell_contribs_for_lineage(
+                        "sizer", _lin_rr_gs, sur_sizer, mu_s, tau_s, sig_s, include_initial=include_initial
+                    )
+                    _ca_rr_gs = per_cell_contribs_for_lineage(
+                        "adder", _lin_rr_gs, sur_adder, mu_a, tau_a, sig_a, include_initial=include_initial
+                    )
+                    _ll_gs_rr = gaussian_loglik_per_cell(sur_gaussian, _lin_rr_gs)
+                    _m_rr_gs = min(len(_cs_rr_gs), len(_ca_rr_gs), len(_ll_gs_rr))
+                    if _m_rr_gs > 0:
+                        _per_s_rr_gs_parts.append(_cs_rr_gs[:_m_rr_gs])
+                        _per_a_rr_gs_parts.append(_ca_rr_gs[:_m_rr_gs])
+                        _per_gs_rr_parts.append(_ll_gs_rr[:_m_rr_gs])
+                if _per_s_rr_gs_parts:
+                    _ps_rr_gs = np.concatenate(_per_s_rr_gs_parts)
+                    _pa_rr_gs = np.concatenate(_per_a_rr_gs_parts)
+                    _pgs_rr = np.concatenate(_per_gs_rr_parts)
+                    _valid_rr_gs = np.isfinite(_pgs_rr) & np.isfinite(_ps_rr_gs) & np.isfinite(_pa_rr_gs)
+                    gaussian_sizer_ratios = _pgs_rr[_valid_rr_gs] - _ps_rr_gs[_valid_rr_gs]
+                    gaussian_adder_ratios = _pgs_rr[_valid_rr_gs] - _pa_rr_gs[_valid_rr_gs]
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0:
+                        if gaussian_sizer_ratios.size > max_cells_per_dataset:
+                            _idx_rr_gs = rng.choice(gaussian_sizer_ratios.size, size=max_cells_per_dataset, replace=False)
+                            gaussian_sizer_ratios = gaussian_sizer_ratios[_idx_rr_gs]
+                            gaussian_adder_ratios = gaussian_adder_ratios[_idx_rr_gs]
+            except Exception:
+                pass
+
         xlim = _xlim_from_pooled(ratios, q=q_xlim) if ratios.size else None
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
@@ -1503,6 +1811,14 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
             ax_pdf.hist(fptd_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:red", label="fptd − sizer")
         if fptd_adder_ratios.size:
             ax_pdf.hist(fptd_adder_ratios, bins=bins, density=True, alpha=0.55, color="tab:purple", label="fptd − adder")
+        if gamma_sizer_ratios.size:
+            ax_pdf.hist(gamma_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:orange", label="gamma − sizer")
+        if gamma_adder_ratios.size:
+            ax_pdf.hist(gamma_adder_ratios, bins=bins, density=True, alpha=0.55, color="tab:pink", label="gamma − adder")
+        if gaussian_sizer_ratios.size:
+            ax_pdf.hist(gaussian_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:brown", label="gaussian − sizer")
+        if gaussian_adder_ratios.size:
+            ax_pdf.hist(gaussian_adder_ratios, bins=bins, density=True, alpha=0.55, color="tab:gray", label="gaussian − adder")
         ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_pdf.set_title("Per-cell LL ratio PDF: sizer(θ̂_s) − adder(θ̂_a)")
         ax_pdf.set_xlabel("Δ per-cycle log-likelihood contribution")
@@ -1519,6 +1835,18 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if fptd_adder_ratios.size:
             xs, ys = _ecdf(fptd_adder_ratios)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:purple", label="fptd − adder")
+        if gamma_sizer_ratios.size:
+            xs, ys = _ecdf(gamma_sizer_ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:orange", label="gamma − sizer")
+        if gamma_adder_ratios.size:
+            xs, ys = _ecdf(gamma_adder_ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:pink", label="gamma − adder")
+        if gaussian_sizer_ratios.size:
+            xs, ys = _ecdf(gaussian_sizer_ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:brown", label="gaussian − sizer")
+        if gaussian_adder_ratios.size:
+            xs, ys = _ecdf(gaussian_adder_ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:gray", label="gaussian − adder")
         ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_cdf.set_title("Per-cell LL ratio CDF: sizer(θ̂_s) − adder(θ̂_a)")
         ax_cdf.set_xlabel("Δ per-cycle log-likelihood contribution")
@@ -1591,6 +1919,10 @@ def plot_per_cell_ll_ratio_with_dataset_curves_dataset_level(
     alpha_cap: float = 50.0,
     outdirName: str = "summary_plots_dataset_level",
     normalize_per_lineage: bool = False,
+    model_gamma: str | None = None,
+    scaler_gamma: str | None = None,
+    model_gaussian: str | None = None,
+    scaler_gaussian: str | None = None,
 ) -> str:
     """
     (8) Pooled per-cell ratio plot with per-dataset curves + pooled union curve.
@@ -2516,6 +2848,58 @@ class SurrogateGengamma:
         self.y_scale = torch.tensor(sc["y_scale"], dtype=torch.float32, device=self.device)
 
 
+class SurrogateGamma:
+    """Wrap a trained MLP predicting (log_k, log_theta) for Gamma(k, theta)."""
+
+    def __init__(self, model_path: str, scaler_path: str, device: str = "cpu"):
+        self.device = torch.device(device)
+        ckpt = torch.load(model_path, map_location="cpu")
+        if not isinstance(ckpt, dict) or "state_dict" not in ckpt:
+            raise ValueError(f"Bad model checkpoint: {model_path}")
+
+        in_dim = int(ckpt.get("in_dim", 8))
+        hidden = tuple(ckpt.get("hidden_sizes", (64, 64)))
+        dropout = float(ckpt.get("dropout", 0.0))
+        head_hidden = int(ckpt.get("head_hidden", 32))
+
+        self.model = MLP(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=2)
+        self.model.load_state_dict(ckpt["state_dict"], strict=True)
+        self.model.to(self.device)
+        self.model.eval()
+
+        sc = np.load(scaler_path, allow_pickle=True)
+        self.x_mean = torch.tensor(sc["x_mean"], dtype=torch.float32, device=self.device)
+        self.x_scale = torch.tensor(sc["x_scale"], dtype=torch.float32, device=self.device)
+        self.y_mean = torch.tensor(sc["y_mean"], dtype=torch.float32, device=self.device)
+        self.y_scale = torch.tensor(sc["y_scale"], dtype=torch.float32, device=self.device)
+
+
+class SurrogateGaussian:
+    """Wrap a trained MLP predicting (mu, log_sigma) for Normal(mu, sigma)."""
+
+    def __init__(self, model_path: str, scaler_path: str, device: str = "cpu"):
+        self.device = torch.device(device)
+        ckpt = torch.load(model_path, map_location="cpu")
+        if not isinstance(ckpt, dict) or "state_dict" not in ckpt:
+            raise ValueError(f"Bad model checkpoint: {model_path}")
+
+        in_dim = int(ckpt.get("in_dim", 8))
+        hidden = tuple(ckpt.get("hidden_sizes", (64, 64)))
+        dropout = float(ckpt.get("dropout", 0.0))
+        head_hidden = int(ckpt.get("head_hidden", 32))
+
+        self.model = MLP(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=2)
+        self.model.load_state_dict(ckpt["state_dict"], strict=True)
+        self.model.to(self.device)
+        self.model.eval()
+
+        sc = np.load(scaler_path, allow_pickle=True)
+        self.x_mean = torch.tensor(sc["x_mean"], dtype=torch.float32, device=self.device)
+        self.x_scale = torch.tensor(sc["x_scale"], dtype=torch.float32, device=self.device)
+        self.y_mean = torch.tensor(sc["y_mean"], dtype=torch.float32, device=self.device)
+        self.y_scale = torch.tensor(sc["y_scale"], dtype=torch.float32, device=self.device)
+
+
 # -----------------------------
 # Generalized-gamma log-pdf
 # -----------------------------
@@ -2539,6 +2923,27 @@ def gengamma_logpdf(T: torch.Tensor, a: torch.Tensor, c: torch.Tensor, scale: to
     logpdf = torch.log(c) - torch.log(scale) - torch.lgamma(a)
     logpdf = logpdf + (a * c - 1.0) * log_x_over_s - pow_term
     return logpdf
+
+
+def gamma_logpdf(T: torch.Tensor, k: torch.Tensor, theta: torch.Tensor) -> torch.Tensor:
+    """Log-PDF of Gamma(k, theta) where theta is the scale parameter.
+    log p(T) = (k-1)*log(T) - T/theta - k*log(theta) - lgamma(k)
+    """
+    eps = 1e-12
+    T = torch.clamp(T, min=eps)
+    k = torch.clamp(k, min=eps)
+    theta = torch.clamp(theta, min=eps)
+    return (k - 1.0) * torch.log(T) - T / theta - k * torch.log(theta) - torch.lgamma(k)
+
+
+def gaussian_logpdf(T: torch.Tensor, mu: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
+    """Log-PDF of Normal(mu, sigma).
+    log p(T) = -0.5*log(2*pi) - log(sigma) - 0.5*((T - mu)/sigma)^2
+    """
+    eps = 1e-12
+    sigma = torch.clamp(sigma, min=eps)
+    z = (T - mu) / sigma
+    return -0.5 * (np.log(2.0 * np.pi) + 2.0 * torch.log(sigma) + z * z)
 
 
 def normal_logpdf(x: torch.Tensor, mu: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
@@ -3268,6 +3673,172 @@ def fptd_loglik_per_cell(
     return ll
 
 
+def gamma_loglik_per_cell(
+    sur_gamma: "SurrogateGamma",
+    lin: Dict[str, torch.Tensor],
+) -> np.ndarray:
+    """Per-cell Gamma log-likelihood contributions for a single lineage.
+
+    Uses the Gamma surrogate model to predict (log_k, log_theta) from
+    per-cell features and evaluates gamma_logpdf(T_norm, k, theta).
+
+    Parameters
+    ----------
+    sur_gamma : SurrogateGamma instance loaded with Gamma checkpoint (in_dim=8)
+    lin       : lineage dict from lineage_tensors (must contain 'f', 'xb', 'T', 'alpha')
+
+    Returns
+    -------
+    ll : 1-D numpy array of per-cell log-pdf values (NaN for invalid cells).
+         The first cell in each lineage (no predecessor) receives NaN.
+    """
+    f_t = lin["f"]
+    xb_t = lin["xb"]
+    T_t = lin["T"]
+    alpha_t = lin["alpha"]
+
+    device = xb_t.device
+    dtype = torch.get_default_dtype()
+    n = xb_t.shape[0]
+    ll = np.full(n, np.nan, dtype=float)
+
+    f_np = f_t.cpu().numpy()
+    xb_np = xb_t.cpu().numpy()
+    T_np = T_t.cpu().numpy()
+    alpha_np = alpha_t.cpu().numpy()
+
+    xb_prev_np = np.empty_like(xb_np)
+    xb_prev_np[0] = np.nan
+    xb_prev_np[1:] = xb_np[:-1]
+
+    valid = (
+        np.isfinite(f_np) & (f_np > 0)
+        & np.isfinite(xb_np) & (xb_np > 0)
+        & np.isfinite(alpha_np) & (alpha_np > 0)
+        & np.isfinite(T_np) & (T_np > 0)
+        & np.isfinite(xb_prev_np) & (xb_prev_np > 0)
+    )
+    if not np.any(valid):
+        return ll
+
+    eps = 1e-12
+    f_v = f_np[valid]
+    xb_v = xb_np[valid]
+    alpha_v = alpha_np[valid]
+    T_v = T_np[valid]
+    xb_prev_v = xb_prev_np[valid]
+
+    log_f = np.log(np.maximum(f_v, eps))
+    log_xb = np.log(np.maximum(xb_v, eps))
+    log_alpha = np.log(np.maximum(alpha_v, eps))
+    log_xb_prev = np.log(np.maximum(xb_prev_v, eps))
+
+    feats_np = np.stack(
+        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha, xb_prev_v, log_xb_prev],
+        axis=1,
+    )  # (M, 8) where M = number of valid cells
+    feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
+
+    with torch.no_grad():
+        Xs = (feats_t - sur_gamma.x_mean) / sur_gamma.x_scale
+        Yhat_s = sur_gamma.model(Xs)
+        Yhat = Yhat_s * sur_gamma.y_scale + sur_gamma.y_mean
+
+        log_k = torch.clamp(Yhat[:, 0], -12.0, 12.0)
+        log_theta = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+
+        k = torch.exp(log_k)
+        theta = torch.exp(log_theta)
+
+        T_t_v = torch.tensor(T_v, dtype=dtype, device=device)
+        ll_v = gamma_logpdf(T_t_v, k, theta)
+
+    ll[valid] = ll_v.cpu().numpy()
+    return ll
+
+
+def gaussian_loglik_per_cell(
+    sur_gaussian: "SurrogateGaussian",
+    lin: Dict[str, torch.Tensor],
+) -> np.ndarray:
+    """Per-cell Gaussian log-likelihood contributions for a single lineage.
+
+    Uses the Gaussian surrogate model to predict (mu, log_sigma) from
+    per-cell features and evaluates gaussian_logpdf(T_norm, mu, sigma).
+
+    Parameters
+    ----------
+    sur_gaussian : SurrogateGaussian instance loaded with Gaussian checkpoint (in_dim=8)
+    lin          : lineage dict from lineage_tensors (must contain 'f', 'xb', 'T', 'alpha')
+
+    Returns
+    -------
+    ll : 1-D numpy array of per-cell log-pdf values (NaN for invalid cells).
+         The first cell in each lineage (no predecessor) receives NaN.
+    """
+    f_t = lin["f"]
+    xb_t = lin["xb"]
+    T_t = lin["T"]
+    alpha_t = lin["alpha"]
+
+    device = xb_t.device
+    dtype = torch.get_default_dtype()
+    n = xb_t.shape[0]
+    ll = np.full(n, np.nan, dtype=float)
+
+    f_np = f_t.cpu().numpy()
+    xb_np = xb_t.cpu().numpy()
+    T_np = T_t.cpu().numpy()
+    alpha_np = alpha_t.cpu().numpy()
+
+    xb_prev_np = np.empty_like(xb_np)
+    xb_prev_np[0] = np.nan
+    xb_prev_np[1:] = xb_np[:-1]
+
+    valid = (
+        np.isfinite(f_np) & (f_np > 0)
+        & np.isfinite(xb_np) & (xb_np > 0)
+        & np.isfinite(alpha_np) & (alpha_np > 0)
+        & np.isfinite(T_np) & (T_np > 0)
+        & np.isfinite(xb_prev_np) & (xb_prev_np > 0)
+    )
+    if not np.any(valid):
+        return ll
+
+    eps = 1e-12
+    f_v = f_np[valid]
+    xb_v = xb_np[valid]
+    alpha_v = alpha_np[valid]
+    T_v = T_np[valid]
+    xb_prev_v = xb_prev_np[valid]
+
+    log_f = np.log(np.maximum(f_v, eps))
+    log_xb = np.log(np.maximum(xb_v, eps))
+    log_alpha = np.log(np.maximum(alpha_v, eps))
+    log_xb_prev = np.log(np.maximum(xb_prev_v, eps))
+
+    feats_np = np.stack(
+        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha, xb_prev_v, log_xb_prev],
+        axis=1,
+    )  # (M, 8) where M = number of valid cells
+    feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
+
+    with torch.no_grad():
+        Xs = (feats_t - sur_gaussian.x_mean) / sur_gaussian.x_scale
+        Yhat_s = sur_gaussian.model(Xs)
+        Yhat = Yhat_s * sur_gaussian.y_scale + sur_gaussian.y_mean
+
+        mu = Yhat[:, 0]
+        log_sigma = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+        sigma = torch.exp(log_sigma)
+
+        T_t_v = torch.tensor(T_v, dtype=dtype, device=device)
+        ll_v = gaussian_logpdf(T_t_v, mu, sigma)
+
+    ll[valid] = ll_v.cpu().numpy()
+    return ll
+
+
 def fptd_ll_dataset(
     lineages: List[Dict[str, torch.Tensor]],
     sur_fptd: "SurrogateGengamma",
@@ -3296,6 +3867,70 @@ def fptd_ll_dataset(
         if "f" not in lin:
             continue
         ll = fptd_loglik_per_cell(sur_fptd, lin)
+        fin = ll[np.isfinite(ll)]
+        if fin.size > 0:
+            all_ll.append(fin)
+
+    if not all_ll:
+        return np.nan
+
+    all_fin = np.concatenate(all_ll)
+    if all_fin.size == 0:
+        return np.nan
+
+    if percentile > 0.0:
+        min_ll = np.percentile(all_fin, percentile)
+        above = all_fin[all_fin > min_ll]
+        if above.size == 0:
+            return np.nan
+        return float(np.mean(above))
+
+    return float(np.mean(all_fin))
+
+
+def gamma_ll_dataset(
+    lineages: List[Dict[str, torch.Tensor]],
+    sur_gamma: "SurrogateGamma",
+    percentile: float = 0.0,
+) -> float:
+    """Dataset-level mean per-cell log-likelihood under the Gamma model."""
+    all_ll = []
+    for lin in lineages:
+        if "f" not in lin:
+            continue
+        ll = gamma_loglik_per_cell(sur_gamma, lin)
+        fin = ll[np.isfinite(ll)]
+        if fin.size > 0:
+            all_ll.append(fin)
+
+    if not all_ll:
+        return np.nan
+
+    all_fin = np.concatenate(all_ll)
+    if all_fin.size == 0:
+        return np.nan
+
+    if percentile > 0.0:
+        min_ll = np.percentile(all_fin, percentile)
+        above = all_fin[all_fin > min_ll]
+        if above.size == 0:
+            return np.nan
+        return float(np.mean(above))
+
+    return float(np.mean(all_fin))
+
+
+def gaussian_ll_dataset(
+    lineages: List[Dict[str, torch.Tensor]],
+    sur_gaussian: "SurrogateGaussian",
+    percentile: float = 0.0,
+) -> float:
+    """Dataset-level mean per-cell log-likelihood under the Gaussian model."""
+    all_ll = []
+    for lin in lineages:
+        if "f" not in lin:
+            continue
+        ll = gaussian_loglik_per_cell(sur_gaussian, lin)
         fin = ll[np.isfinite(ll)]
         if fin.size > 0:
             all_ll.append(fin)
@@ -4390,6 +5025,10 @@ def main():
     ap.add_argument("--scaler-adder", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/adder/mlp_gengamma_scalers.npz", required=False)
     ap.add_argument("--model-fptd", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_model.pt", help="Path to the trained FPTD model checkpoint (.pt). If not provided, FPTD model is skipped.",)
     ap.add_argument("--scaler-fptd", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers.npz", help="Path to the FPTD scaler file (.npz). If not provided, FPTD model is skipped.",)
+    ap.add_argument("--model-gamma", default=None, help="Path to the trained Gamma model checkpoint (.pt). If not provided, Gamma model is skipped.")
+    ap.add_argument("--scaler-gamma", default=None, help="Path to the Gamma scaler file (.npz). If not provided, Gamma model is skipped.")
+    ap.add_argument("--model-gaussian", default=None, help="Path to the trained Gaussian model checkpoint (.pt). If not provided, Gaussian model is skipped.")
+    ap.add_argument("--scaler-gaussian", default=None, help="Path to the Gaussian scaler file (.npz). If not provided, Gaussian model is skipped.")
     
     ap.add_argument("--device", default="cpu", help="cpu/cuda")
     ap.add_argument("--steps", type=int, default=600)
@@ -4545,6 +5184,36 @@ def main():
             print(f"Warning: could not load FPTD model ({_e_fptd}); FPTD will be skipped.")
             sur_fptd_main = None
 
+    sur_gamma_main = None
+    _gamma_available = (
+        args.model_gamma is not None
+        and args.scaler_gamma is not None
+        and os.path.exists(args.model_gamma)
+        and os.path.exists(args.scaler_gamma)
+    )
+    if _gamma_available:
+        try:
+            sur_gamma_main = SurrogateGamma(args.model_gamma, args.scaler_gamma, device=args.device)
+            print(f"Loaded Gamma surrogate model from {args.model_gamma}")
+        except Exception as _e_gamma:
+            print(f"Warning: could not load Gamma model ({_e_gamma}); Gamma will be skipped.")
+            sur_gamma_main = None
+
+    sur_gaussian_main = None
+    _gaussian_available = (
+        args.model_gaussian is not None
+        and args.scaler_gaussian is not None
+        and os.path.exists(args.model_gaussian)
+        and os.path.exists(args.scaler_gaussian)
+    )
+    if _gaussian_available:
+        try:
+            sur_gaussian_main = SurrogateGaussian(args.model_gaussian, args.scaler_gaussian, device=args.device)
+            print(f"Loaded Gaussian surrogate model from {args.model_gaussian}")
+        except Exception as _e_gaussian:
+            print(f"Warning: could not load Gaussian model ({_e_gaussian}); Gaussian will be skipped.")
+            sur_gaussian_main = None
+
     # Pooled overview plot (before any ML fitting)
     pooled_save_dir = os.path.join(plot_save_dir, "POOLED")
     os.makedirs(pooled_save_dir, exist_ok=True)
@@ -4641,6 +5310,8 @@ def main():
                         "ll_adder": np.nan,
                         "ll_lfc": np.nan,
                         "ll_fptd": np.nan,
+                        "ll_gamma": np.nan,
+                        "ll_gaussian": np.nan,
                         "ll_sizer_median": np.nan,
                         "ll_adder_median": np.nan,
                         "score_sizer": np.nan,
@@ -4687,6 +5358,22 @@ def main():
                         print(f"  [FPTD] Dataset {ds_display}: f is all NaN — skipping FPTD")
                     else:
                         ll_fptd = fptd_ll_dataset(lineages, sur_fptd_main, percentile=args.ll_percentile)
+
+                ll_gamma = np.nan
+                if sur_gamma_main is not None:
+                    _f_vals_gm = np.concatenate([lin["f"].cpu().numpy() for lin in lineages])
+                    if np.all(~np.isfinite(_f_vals_gm)):
+                        print(f"  [Gamma] Dataset {ds_display}: f is all NaN — skipping Gamma")
+                    else:
+                        ll_gamma = gamma_ll_dataset(lineages, sur_gamma_main, percentile=args.ll_percentile)
+
+                ll_gaussian = np.nan
+                if sur_gaussian_main is not None:
+                    _f_vals_gs = np.concatenate([lin["f"].cpu().numpy() for lin in lineages])
+                    if np.all(~np.isfinite(_f_vals_gs)):
+                        print(f"  [Gaussian] Dataset {ds_display}: f is all NaN — skipping Gaussian")
+                    else:
+                        ll_gaussian = gaussian_ll_dataset(lineages, sur_gaussian_main, percentile=args.ll_percentile)
     
                 ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                 ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
@@ -4738,6 +5425,12 @@ def main():
                     valid_lls["lfc"] = ll_lfc
                 if ok_f:
                     valid_lls["fptd"] = ll_fptd
+                ok_gm = (sur_gamma_main is not None) and np.isfinite(ll_gamma) and (ll_gamma > -1e20)
+                ok_gs = (sur_gaussian_main is not None) and np.isfinite(ll_gaussian) and (ll_gaussian > -1e20)
+                if ok_gm:
+                    valid_lls["gamma"] = ll_gamma
+                if ok_gs:
+                    valid_lls["gaussian"] = ll_gaussian
 
                 if len(valid_lls) == 0:
                     pred = "undetermined"
@@ -4768,6 +5461,8 @@ def main():
                     "ll_adder": ll_a,
                     "ll_lfc": ll_lfc,
                     "ll_fptd": ll_fptd,
+                    "ll_gamma": ll_gamma,
+                    "ll_gaussian": ll_gaussian,
                     "ll_sizer_median": ll_sizer_median,
                     "ll_adder_median": ll_adder_median,
                     "score_sizer": score_sizer,
@@ -4798,7 +5493,9 @@ def main():
                 })
     
                 _ll_fptd_str = f"{ll_fptd:.3f}" if np.isfinite(ll_fptd) else str(ll_fptd)
-                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={_ll_fptd_str}")
+                _ll_gamma_str = f"{ll_gamma:.3f}" if np.isfinite(ll_gamma) else str(ll_gamma)
+                _ll_gaussian_str = f"{ll_gaussian:.3f}" if np.isfinite(ll_gaussian) else str(ll_gaussian)
+                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={_ll_fptd_str}, ll_gamma={_ll_gamma_str}, ll_gaussian={_ll_gaussian_str}")
     
             # Write CSV
             out_df = pd.DataFrame(rows)
@@ -4852,6 +5549,10 @@ def main():
             normalize_per_lineage=args.normalize_per_lineage,
             model_fptd=args.model_fptd,
             scaler_fptd=args.scaler_fptd,
+            model_gamma=args.model_gamma,
+            scaler_gamma=args.scaler_gamma,
+            model_gaussian=args.model_gaussian,
+            scaler_gaussian=args.scaler_gaussian,
         )
 
         # (6) Overlay LL distributions (1x2)
@@ -4872,6 +5573,10 @@ def main():
             normalize_per_lineage=args.normalize_per_lineage,
             model_fptd=args.model_fptd,
             scaler_fptd=args.scaler_fptd,
+            model_gamma=args.model_gamma,
+            scaler_gamma=args.scaler_gamma,
+            model_gaussian=args.model_gaussian,
+            scaler_gaussian=args.scaler_gaussian,
         )
 
         # (7) Per-cell ratio distributions (1x2)
@@ -4892,6 +5597,10 @@ def main():
             normalize_per_lineage=args.normalize_per_lineage,
             model_fptd=args.model_fptd,
             scaler_fptd=args.scaler_fptd,
+            model_gamma=args.model_gamma,
+            scaler_gamma=args.scaler_gamma,
+            model_gaussian=args.model_gaussian,
+            scaler_gaussian=args.scaler_gaussian,
         )
 
         # (8) Pooled ratio plot with per-dataset curves
@@ -4910,6 +5619,10 @@ def main():
             alpha_cap=float(args.alpha_cap),
             save_dir=plot_save_dir,
             normalize_per_lineage=args.normalize_per_lineage,
+            model_gamma=args.model_gamma,
+            scaler_gamma=args.scaler_gamma,
+            model_gaussian=args.model_gaussian,
+            scaler_gaussian=args.scaler_gaussian,
         )
 
         # (9) θu scatter-pair plots (across datasets)
@@ -5280,6 +5993,12 @@ def main():
                         _ll_fptd_c = None
                         if sur_fptd_main is not None and "f" in _lin_c:
                             _ll_fptd_c = fptd_loglik_per_cell(sur_fptd_main, _lin_c)
+                        _ll_gamma_c = None
+                        if sur_gamma_main is not None and "f" in _lin_c:
+                            _ll_gamma_c = gamma_loglik_per_cell(sur_gamma_main, _lin_c)
+                        _ll_gaussian_c = None
+                        if sur_gaussian_main is not None and "f" in _lin_c:
+                            _ll_gaussian_c = gaussian_loglik_per_cell(sur_gaussian_main, _lin_c)
 
                         _n_cells_c = len(_lin_c["T"])
                         for _cell_idx_c in range(_n_cells_c):
@@ -5300,6 +6019,10 @@ def main():
                                 _row_c["ll_cell_lfc"] = float(_ll_lfc_c[_cell_idx_c])
                             if _ll_fptd_c is not None and _cell_idx_c < len(_ll_fptd_c):
                                 _row_c["ll_cell_fptd"] = float(_ll_fptd_c[_cell_idx_c])
+                            if _ll_gamma_c is not None and _cell_idx_c < len(_ll_gamma_c):
+                                _row_c["ll_cell_gamma"] = float(_ll_gamma_c[_cell_idx_c])
+                            if _ll_gaussian_c is not None and _cell_idx_c < len(_ll_gaussian_c):
+                                _row_c["ll_cell_gaussian"] = float(_ll_gaussian_c[_cell_idx_c])
                             _cell_rows.append(_row_c)
 
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_dataset)), exist_ok=True)
