@@ -581,7 +581,7 @@ def parse_args():
     parser.add_argument("--dropout", type=float, default=0.0)
     parser.add_argument("--patience", type=int, default=200)
     parser.add_argument("--alpha_cap", type=float, default=50.0)
-    parser.add_argument("--val_frac", type=float, default=0.3)
+    parser.add_argument("--val_frac", type=float, default=0.25)
     parser.add_argument(
         "--trim_keep_frac",
         type=float,
