@@ -4395,6 +4395,38 @@ def gaussian_ll_dataset(
     return float(np.mean(all_fin))
 
 
+def lognormal_ll_dataset(
+    lineages: List[Dict[str, torch.Tensor]],
+    sur_lognormal: "SurrogateLogNormal",
+    percentile: float = 0.0,
+) -> float:
+    """Dataset-level mean per-cell log-likelihood under the Log-normal model."""
+    all_ll = []
+    for lin in lineages:
+        if "f" not in lin:
+            continue
+        ll = lognormal_loglik_per_cell(sur_lognormal, lin)
+        fin = ll[np.isfinite(ll)]
+        if fin.size > 0:
+            all_ll.append(fin)
+
+    if not all_ll:
+        return np.nan
+
+    all_fin = np.concatenate(all_ll)
+    if all_fin.size == 0:
+        return np.nan
+
+    if percentile > 0.0:
+        min_ll = np.percentile(all_fin, percentile)
+        above = all_fin[all_fin > min_ll]
+        if above.size == 0:
+            return np.nan
+        return float(np.mean(above))
+
+    return float(np.mean(all_fin))
+
+
 def fit_lfc_mle_dataset(
     lineages: List[Dict[str, torch.Tensor]],
     bounds_lfc: Dict[str, Tuple[float, float]],
@@ -5772,6 +5804,7 @@ def main():
                         "ll_fptd": np.nan,
                         "ll_gamma": np.nan,
                         "ll_gaussian": np.nan,
+                        "ll_lognormal": np.nan,
                         "ll_sizer_median": np.nan,
                         "ll_adder_median": np.nan,
                         "score_sizer": np.nan,
@@ -5834,7 +5867,11 @@ def main():
                         print(f"  [Gaussian] Dataset {ds_display}: f is all NaN — skipping Gaussian")
                     else:
                         ll_gaussian = gaussian_ll_dataset(lineages, sur_gaussian_main, percentile=args.ll_percentile)
-    
+
+                ll_lognormal = np.nan
+                if sur_lognormal_main is not None:
+                    ll_lognormal = lognormal_ll_dataset(lineages, sur_lognormal_main, percentile=args.ll_percentile)
+
                 ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                 ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
                 ok_lfc = (th_lfc is not None) and np.isfinite(ll_lfc) and (ll_lfc > -1e20)
@@ -5891,6 +5928,9 @@ def main():
                     valid_lls["gamma"] = ll_gamma
                 if ok_gs:
                     valid_lls["gaussian"] = ll_gaussian
+                ok_ln = (sur_lognormal_main is not None) and np.isfinite(ll_lognormal) and (ll_lognormal > -1e20)
+                if ok_ln:
+                    valid_lls["lognormal"] = ll_lognormal
 
                 if len(valid_lls) == 0:
                     pred = "undetermined"
@@ -5923,6 +5963,7 @@ def main():
                     "ll_fptd": ll_fptd,
                     "ll_gamma": ll_gamma,
                     "ll_gaussian": ll_gaussian,
+                    "ll_lognormal": ll_lognormal,
                     "ll_sizer_median": ll_sizer_median,
                     "ll_adder_median": ll_adder_median,
                     "score_sizer": score_sizer,
@@ -5955,7 +5996,8 @@ def main():
                 _ll_fptd_str = f"{ll_fptd:.3f}" if np.isfinite(ll_fptd) else str(ll_fptd)
                 _ll_gamma_str = f"{ll_gamma:.3f}" if np.isfinite(ll_gamma) else str(ll_gamma)
                 _ll_gaussian_str = f"{ll_gaussian:.3f}" if np.isfinite(ll_gaussian) else str(ll_gaussian)
-                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={_ll_fptd_str}, ll_gamma={_ll_gamma_str}, ll_gaussian={_ll_gaussian_str}")
+                _ll_lognormal_str = f"{ll_lognormal:.3f}" if np.isfinite(ll_lognormal) else str(ll_lognormal)
+                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={_ll_fptd_str}, ll_gamma={_ll_gamma_str}, ll_gaussian={_ll_gaussian_str}, ll_lognormal={_ll_lognormal_str}")
     
             # Write CSV
             out_df = pd.DataFrame(rows)
