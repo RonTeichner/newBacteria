@@ -822,6 +822,8 @@ def plot_per_cell_ll_distributions_dataset_level(
     scaler_gamma: str | None = None,
     model_gaussian: str | None = None,
     scaler_gaussian: str | None = None,
+    model_lognormal: str | None = None,
+    scaler_lognormal: str | None = None,
 ) -> str:
     """
     (5) Per-cell log-likelihood contribution distributions
@@ -865,6 +867,13 @@ def plot_per_cell_ll_distributions_dataset_level(
         except Exception as _e:
             print(f"[plot_per_cell_ll_distributions] Could not load Gaussian model: {_e}")
             sur_gaussian = None
+    sur_lognormal = None
+    if model_lognormal is not None and scaler_lognormal is not None and os.path.exists(model_lognormal) and os.path.exists(scaler_lognormal):
+        try:
+            sur_lognormal = SurrogateLogNormal(model_lognormal, scaler_lognormal, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_distributions] Could not load LogNormal model: {_e}")
+            sur_lognormal = None
 
     rng = np.random.default_rng(0)
 
@@ -873,6 +882,7 @@ def plot_per_cell_ll_distributions_dataset_level(
     pooled_fptd = []
     pooled_gamma = []
     pooled_gaussian = []
+    pooled_lognormal = []
 
     def _safe_name(s: str) -> str:
         return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
@@ -1003,6 +1013,36 @@ def plot_per_cell_ll_distributions_dataset_level(
                 print(f"[plot_per_cell_ll_distributions] Gaussian error for {ds_name}: {_ef}")
                 per_gaussian = np.array([], dtype=float)
 
+        per_lognormal = np.array([], dtype=float)
+        if sur_lognormal is not None:
+            try:
+                _obs_ln, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_ln, _, _ = normalize_dataset(_obs_ln)
+                _lognormal_parts = []
+                for _i in range(_obs_ln.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_ln, _, _ = normalize_dataset(_obs_ln[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_ln = lineage_tensors(_obs_n_lin_ln[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_ln = lineage_tensors(_obs_n_ln[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if _lin_ln:
+                        _ll_ln = lognormal_loglik_per_cell(sur_lognormal, _lin_ln)
+                        _fin_ln = _ll_ln[np.isfinite(_ll_ln)]
+                        if _fin_ln.size > 0:
+                            _lognormal_parts.append(_fin_ln)
+                if _lognormal_parts:
+                    per_lognormal = np.concatenate(_lognormal_parts)
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_lognormal.size > max_cells_per_dataset:
+                        _idx_ln = rng.choice(per_lognormal.size, size=max_cells_per_dataset, replace=False)
+                        per_lognormal = per_lognormal[_idx_ln]
+            except Exception as _ef:
+                print(f"[plot_per_cell_ll_distributions] LogNormal error for {ds_name}: {_ef}")
+                per_lognormal = np.array([], dtype=float)
+
         if per_s.size:
             pooled_sizer.append(per_s)
         if per_a.size:
@@ -1013,10 +1053,12 @@ def plot_per_cell_ll_distributions_dataset_level(
             pooled_gamma.append(per_gamma)
         if per_gaussian.size:
             pooled_gaussian.append(per_gaussian)
+        if per_lognormal.size:
+            pooled_lognormal.append(per_lognormal)
 
         union = np.concatenate(
-            [x for x in [per_s, per_a, per_fptd, per_gamma, per_gaussian] if x.size > 0]
-        ) if (per_s.size or per_a.size or per_fptd.size or per_gamma.size or per_gaussian.size) else np.array([])
+            [x for x in [per_s, per_a, per_fptd, per_gamma, per_gaussian, per_lognormal] if x.size > 0]
+        ) if (per_s.size or per_a.size or per_fptd.size or per_gamma.size or per_gaussian.size or per_lognormal.size) else np.array([])
         xlim = _xlim_from_pooled(union, q=q_xlim) if union.size else None
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
@@ -1082,7 +1124,8 @@ def plot_per_cell_ll_distributions_dataset_level(
     pooled_fp = np.concatenate(pooled_fptd) if pooled_fptd else np.array([], dtype=float)
     pooled_gm = np.concatenate(pooled_gamma) if pooled_gamma else np.array([], dtype=float)
     pooled_gs = np.concatenate(pooled_gaussian) if pooled_gaussian else np.array([], dtype=float)
-    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_fp, pooled_gm, pooled_gs] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_fp.size or pooled_gm.size or pooled_gs.size) else np.array([], dtype=float)
+    pooled_ln = np.concatenate(pooled_lognormal) if pooled_lognormal else np.array([], dtype=float)
+    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_fp, pooled_gm, pooled_gs, pooled_ln] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_fp.size or pooled_gm.size or pooled_gs.size or pooled_ln.size) else np.array([], dtype=float)
     xlim = _xlim_from_pooled(union, q=q_xlim) if union.size else None
 
     if union.size:
@@ -1152,6 +1195,8 @@ def plot_per_cell_ll_overlay_dataset_level(
     scaler_gamma: str | None = None,
     model_gaussian: str | None = None,
     scaler_gaussian: str | None = None,
+    model_lognormal: str | None = None,
+    scaler_lognormal: str | None = None,
 ) -> str:
     """
     (6) Per-cell LL overlay (sizer vs adder)
@@ -1195,11 +1240,19 @@ def plot_per_cell_ll_overlay_dataset_level(
         except Exception as _e:
             print(f"[plot_per_cell_ll_overlay] Could not load Gaussian model: {_e}")
             sur_gaussian = None
+    sur_lognormal = None
+    if model_lognormal is not None and scaler_lognormal is not None and os.path.exists(model_lognormal) and os.path.exists(scaler_lognormal):
+        try:
+            sur_lognormal = SurrogateLogNormal(model_lognormal, scaler_lognormal, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_overlay] Could not load LogNormal model: {_e}")
+            sur_lognormal = None
 
     rng = np.random.default_rng(0)
     pooled_s, pooled_a, pooled_lfc, pooled_fptd = [], [], [], []
     pooled_gamma = []
     pooled_gaussian = []
+    pooled_lognormal = []
 
     def _safe_name(s: str) -> str:
         return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
@@ -1382,6 +1435,37 @@ def plot_per_cell_ll_overlay_dataset_level(
                 print(f"[WARN] Gaussian per-cell LL failed for {ds_name}: {_ef}")
                 per_gaussian_ds = np.array([], dtype=float)
 
+        per_lognormal_ds = np.array([], dtype=float)
+        if sur_lognormal is not None:
+            try:
+                _obs_ov_ln, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_ov_ln, _, _ = normalize_dataset(_obs_ov_ln)
+                _lognormal_ov_parts = []
+                for _i in range(_obs_ov_ln.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_ov_ln, _, _ = normalize_dataset(_obs_ov_ln[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_ov_ln = lineage_tensors(_obs_n_lin_ov_ln[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_ov_ln = lineage_tensors(_obs_n_ov_ln[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if "f" not in _lin_ov_ln:
+                        continue
+                    _ll_ov_ln = lognormal_loglik_per_cell(sur_lognormal, _lin_ov_ln)
+                    _fin_ov_ln = _ll_ov_ln[np.isfinite(_ll_ov_ln)]
+                    if _fin_ov_ln.size > 0:
+                        _lognormal_ov_parts.append(_fin_ov_ln)
+                if _lognormal_ov_parts:
+                    per_lognormal_ds = np.concatenate(_lognormal_ov_parts)
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_lognormal_ds.size > max_cells_per_dataset:
+                        _idx_ov_ln = rng.choice(per_lognormal_ds.size, size=max_cells_per_dataset, replace=False)
+                        per_lognormal_ds = per_lognormal_ds[_idx_ov_ln]
+            except Exception as _ef:
+                print(f"[WARN] LogNormal per-cell LL failed for {ds_name}: {_ef}")
+                per_lognormal_ds = np.array([], dtype=float)
+
         if per_s.size:
             pooled_s.append(per_s)
         if per_a.size:
@@ -1394,9 +1478,11 @@ def plot_per_cell_ll_overlay_dataset_level(
             pooled_gamma.append(per_gamma_ds)
         if per_gaussian_ds.size:
             pooled_gaussian.append(per_gaussian_ds)
+        if per_lognormal_ds.size:
+            pooled_lognormal.append(per_lognormal_ds)
 
         xlim = _xlim_from_data_union(
-            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) + ([per_fptd_ds] if per_fptd_ds.size > 0 else []) + ([per_gamma_ds] if per_gamma_ds.size > 0 else []) + ([per_gaussian_ds] if per_gaussian_ds.size > 0 else []) if x.size > 0],
+            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) + ([per_fptd_ds] if per_fptd_ds.size > 0 else []) + ([per_gamma_ds] if per_gamma_ds.size > 0 else []) + ([per_gaussian_ds] if per_gaussian_ds.size > 0 else []) + ([per_lognormal_ds] if per_lognormal_ds.size > 0 else []) if x.size > 0],
             q=q_xlim,
         )
         if xlim is not None:
@@ -1422,6 +1508,8 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_pdf.hist(per_gamma_ds, bins=bins, density=True, alpha=0.45, color="tab:orange", label=f"gamma (n={per_gamma_ds.size})", range=_hist_range)
         if per_gaussian_ds.size:
             ax_pdf.hist(per_gaussian_ds, bins=bins, density=True, alpha=0.45, color="tab:brown", label=f"gaussian (n={per_gaussian_ds.size})", range=_hist_range)
+        if per_lognormal_ds.size:
+            ax_pdf.hist(per_lognormal_ds, bins=bins, density=True, alpha=0.45, color="tab:purple", label=f"lognormal (n={per_lognormal_ds.size})", range=_hist_range)
         ax_pdf.set_title("Per-cell log-likelihood PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1447,6 +1535,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         if per_gaussian_ds.size:
             xs, ys = _ecdf(per_gaussian_ds)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:brown", label="gaussian")
+        if per_lognormal_ds.size:
+            xs, ys = _ecdf(per_lognormal_ds)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:purple", label="lognormal")
         ax_cdf.set_title("Per-cell log-likelihood CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1474,7 +1565,8 @@ def plot_per_cell_ll_overlay_dataset_level(
     pooled_fptd_arr = np.concatenate(pooled_fptd) if pooled_fptd else np.array([], dtype=float)
     pooled_gamma_arr = np.concatenate(pooled_gamma) if pooled_gamma else np.array([], dtype=float)
     pooled_gaussian_arr = np.concatenate(pooled_gaussian) if pooled_gaussian else np.array([], dtype=float)
-    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr, pooled_gamma_arr, pooled_gaussian_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size or pooled_gamma_arr.size or pooled_gaussian_arr.size) else np.array([], dtype=float)
+    pooled_lognormal_arr = np.concatenate(pooled_lognormal) if pooled_lognormal else np.array([], dtype=float)
+    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr, pooled_gamma_arr, pooled_gaussian_arr, pooled_lognormal_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size or pooled_gamma_arr.size or pooled_gaussian_arr.size or pooled_lognormal_arr.size) else np.array([], dtype=float)
 
     if union.size:
         xlim = _xlim_from_pooled(union, q=q_xlim)
@@ -1495,6 +1587,8 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_pdf.hist(pooled_gamma_arr, bins=bins, density=True, alpha=0.45, color="tab:orange", label=f"gamma (n={pooled_gamma_arr.size})", range=_hist_range)
         if pooled_gaussian_arr.size:
             ax_pdf.hist(pooled_gaussian_arr, bins=bins, density=True, alpha=0.45, color="tab:brown", label=f"gaussian (n={pooled_gaussian_arr.size})", range=_hist_range)
+        if pooled_lognormal_arr.size:
+            ax_pdf.hist(pooled_lognormal_arr, bins=bins, density=True, alpha=0.45, color="tab:purple", label=f"lognormal (n={pooled_lognormal_arr.size})", range=_hist_range)
         ax_pdf.set_title("POOLED per-cell LL PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1518,6 +1612,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         if pooled_gaussian_arr.size:
             xs, ys = _ecdf(pooled_gaussian_arr)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:brown", label="gaussian")
+        if pooled_lognormal_arr.size:
+            xs, ys = _ecdf(pooled_lognormal_arr)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:purple", label="lognormal")
         ax_cdf.set_title("POOLED per-cell LL CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1562,6 +1659,8 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
     scaler_gamma: str | None = None,
     model_gaussian: str | None = None,
     scaler_gaussian: str | None = None,
+    model_lognormal: str | None = None,
+    scaler_lognormal: str | None = None,
 ) -> str:
     """
     (7) Per-cell log-likelihood ratio distributions
@@ -1607,6 +1706,13 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         except Exception as _e:
             print(f"[plot_per_cell_ll_ratio] Could not load Gaussian model: {_e}")
             sur_gaussian = None
+    sur_lognormal = None
+    if model_lognormal is not None and scaler_lognormal is not None and os.path.exists(model_lognormal) and os.path.exists(scaler_lognormal):
+        try:
+            sur_lognormal = SurrogateLogNormal(model_lognormal, scaler_lognormal, device=device)
+        except Exception as _e:
+            print(f"[plot_per_cell_ll_ratio] Could not load LogNormal model: {_e}")
+            sur_lognormal = None
 
     rng = np.random.default_rng(0)
     pooled_ratios = []
@@ -1797,6 +1903,54 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
             except Exception:
                 pass
 
+        lognormal_sizer_ratios = np.array([], dtype=float)
+        lognormal_adder_ratios = np.array([], dtype=float)
+        if sur_lognormal is not None:
+            try:
+                _obs_rr_ln, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_rr_ln, _, _ = normalize_dataset(_obs_rr_ln)
+                _per_s_rr_ln_parts = []
+                _per_a_rr_ln_parts = []
+                _per_ln_rr_parts = []
+                for _i in range(_obs_rr_ln.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_rr_ln, _, _ = normalize_dataset(_obs_rr_ln[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_rr_ln = lineage_tensors(_obs_n_lin_rr_ln[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_rr_ln = lineage_tensors(_obs_n_rr_ln[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if not _lin_rr_ln:
+                        continue
+                    _cs_rr_ln = per_cell_contribs_for_lineage(
+                        "sizer", _lin_rr_ln, sur_sizer, mu_s, tau_s, sig_s, include_initial=include_initial
+                    )
+                    _ca_rr_ln = per_cell_contribs_for_lineage(
+                        "adder", _lin_rr_ln, sur_adder, mu_a, tau_a, sig_a, include_initial=include_initial
+                    )
+                    _ll_ln_rr = lognormal_loglik_per_cell(sur_lognormal, _lin_rr_ln)
+                    _m_rr_ln = min(len(_cs_rr_ln), len(_ca_rr_ln), len(_ll_ln_rr))
+                    if _m_rr_ln > 0:
+                        _per_s_rr_ln_parts.append(_cs_rr_ln[:_m_rr_ln])
+                        _per_a_rr_ln_parts.append(_ca_rr_ln[:_m_rr_ln])
+                        _per_ln_rr_parts.append(_ll_ln_rr[:_m_rr_ln])
+                if _per_s_rr_ln_parts:
+                    _ps_rr_ln = np.concatenate(_per_s_rr_ln_parts)
+                    _pa_rr_ln = np.concatenate(_per_a_rr_ln_parts)
+                    _pln_rr = np.concatenate(_per_ln_rr_parts)
+                    _valid_rr_ln = np.isfinite(_pln_rr) & np.isfinite(_ps_rr_ln) & np.isfinite(_pa_rr_ln)
+                    lognormal_sizer_ratios = _pln_rr[_valid_rr_ln] - _ps_rr_ln[_valid_rr_ln]
+                    lognormal_adder_ratios = _pln_rr[_valid_rr_ln] - _pa_rr_ln[_valid_rr_ln]
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0:
+                        if lognormal_sizer_ratios.size > max_cells_per_dataset:
+                            _idx_rr_ln = rng.choice(lognormal_sizer_ratios.size, size=max_cells_per_dataset, replace=False)
+                            lognormal_sizer_ratios = lognormal_sizer_ratios[_idx_rr_ln]
+                            lognormal_adder_ratios = lognormal_adder_ratios[_idx_rr_ln]
+            except Exception:
+                pass
+
         xlim = _xlim_from_pooled(ratios, q=q_xlim) if ratios.size else None
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
@@ -1819,6 +1973,10 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
             ax_pdf.hist(gaussian_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:brown", label="gaussian − sizer")
         if gaussian_adder_ratios.size:
             ax_pdf.hist(gaussian_adder_ratios, bins=bins, density=True, alpha=0.55, color="tab:gray", label="gaussian − adder")
+        if lognormal_sizer_ratios.size:
+            ax_pdf.hist(lognormal_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:purple", label="lognormal − sizer")
+        if lognormal_adder_ratios.size:
+            ax_pdf.hist(lognormal_adder_ratios, bins=bins, density=True, alpha=0.55, color="tab:cyan", label="lognormal − adder")
         ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_pdf.set_title("Per-cell LL ratio PDF: sizer(θ̂_s) − adder(θ̂_a)")
         ax_pdf.set_xlabel("Δ per-cycle log-likelihood contribution")
@@ -1847,6 +2005,12 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if gaussian_adder_ratios.size:
             xs, ys = _ecdf(gaussian_adder_ratios)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:gray", label="gaussian − adder")
+        if lognormal_sizer_ratios.size:
+            xs, ys = _ecdf(lognormal_sizer_ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:purple", label="lognormal − sizer")
+        if lognormal_adder_ratios.size:
+            xs, ys = _ecdf(lognormal_adder_ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:cyan", label="lognormal − adder")
         ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_cdf.set_title("Per-cell LL ratio CDF: sizer(θ̂_s) − adder(θ̂_a)")
         ax_cdf.set_xlabel("Δ per-cycle log-likelihood contribution")
@@ -2942,6 +3106,29 @@ class SurrogateGaussian:
         self.y_scale = torch.tensor(sc["y_scale"], dtype=torch.float32, device=self.device)
 
 
+class SurrogateLogNormal:
+    """Wrap a trained MLP predicting (mu_ln, log_sigma_ln) for LogNormal(mu_ln, sigma_ln)."""
+
+    def __init__(self, model_path: str, scaler_path: str, device: str = "cpu"):
+        self.device = torch.device(device)
+        ckpt = torch.load(model_path, map_location="cpu")
+        if not isinstance(ckpt, dict) or "state_dict" not in ckpt:
+            raise ValueError(f"Bad model checkpoint: {model_path}")
+        in_dim = int(ckpt.get("in_dim", 14))
+        hidden = tuple(ckpt.get("hidden_sizes", (64, 64)))
+        dropout = float(ckpt.get("dropout", 0.0))
+        head_hidden = int(ckpt.get("head_hidden", 32))
+        self.model = MLP(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=2)
+        self.model.load_state_dict(ckpt["state_dict"], strict=True)
+        self.model.to(self.device)
+        self.model.eval()
+        sc = np.load(scaler_path, allow_pickle=True)
+        self.x_mean  = torch.tensor(sc["x_mean"],  dtype=torch.float32, device=self.device)
+        self.x_scale = torch.tensor(sc["x_scale"], dtype=torch.float32, device=self.device)
+        self.y_mean  = torch.tensor(sc["y_mean"],  dtype=torch.float32, device=self.device)
+        self.y_scale = torch.tensor(sc["y_scale"], dtype=torch.float32, device=self.device)
+
+
 # -----------------------------
 # Generalized-gamma log-pdf
 # -----------------------------
@@ -2986,6 +3173,22 @@ def gaussian_logpdf(T: torch.Tensor, mu: torch.Tensor, sigma: torch.Tensor) -> t
     sigma = torch.clamp(sigma, min=eps)
     z = (T - mu) / sigma
     return -0.5 * (np.log(2.0 * np.pi) + 2.0 * torch.log(sigma) + z * z)
+
+
+def lognormal_logpdf(T: torch.Tensor, mu_ln: torch.Tensor, sigma_ln: torch.Tensor) -> torch.Tensor:
+    """Log-PDF of LogNormal(mu_ln, sigma_ln) for T > 0.
+    log p(T) = -log(T) - 0.5*log(2*pi) - log(sigma_ln) - 0.5*((log(T) - mu_ln)/sigma_ln)^2
+    """
+    eps = 1e-12
+    T = torch.clamp(T, min=eps)
+    sigma_ln = torch.clamp(sigma_ln, min=eps)
+    log_T = torch.log(T)
+    return (
+        -log_T
+        - 0.5 * np.log(2.0 * np.pi)
+        - torch.log(sigma_ln)
+        - 0.5 * ((log_T - mu_ln) / sigma_ln) ** 2
+    )
 
 
 def normal_logpdf(x: torch.Tensor, mu: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
@@ -3963,6 +4166,117 @@ def gaussian_loglik_per_cell(
 
         T_t_v = torch.tensor(T_v, dtype=dtype, device=device)
         ll_v = gaussian_logpdf(T_t_v, mu, sigma)
+
+    ll[valid] = ll_v.cpu().numpy()
+    return ll
+
+
+def lognormal_loglik_per_cell(
+    sur_lognormal: "SurrogateLogNormal",
+    lin: Dict[str, torch.Tensor],
+) -> np.ndarray:
+    """Per-cell Log-normal log-likelihood contributions for a single lineage.
+
+    Uses the LogNormal surrogate model to predict (mu_ln, log_sigma_ln) from
+    per-cell features and evaluates lognormal_logpdf(T_norm, mu_ln, sigma_ln).
+
+    Parameters
+    ----------
+    sur_lognormal : SurrogateLogNormal instance loaded with LogNormal checkpoint (in_dim=14)
+    lin           : lineage dict from lineage_tensors (must contain 'f', 'xb', 'T', 'alpha')
+
+    Returns
+    -------
+    ll : 1-D numpy array of per-cell log-pdf values (NaN for invalid cells).
+         The first cell in each lineage (no predecessor) receives NaN.
+    """
+    f_t = lin["f"]
+    xb_t = lin["xb"]
+    T_t = lin["T"]
+    alpha_t = lin["alpha"]
+
+    device = xb_t.device
+    dtype = torch.get_default_dtype()
+    n = xb_t.shape[0]
+    ll = np.full(n, np.nan, dtype=float)
+
+    f_np = f_t.cpu().numpy()
+    xb_np = xb_t.cpu().numpy()
+    T_np = T_t.cpu().numpy()
+    alpha_np = alpha_t.cpu().numpy()
+
+    xb_prev_np = np.empty_like(xb_np)
+    xb_prev_np[0] = np.nan
+    xb_prev_np[1:] = xb_np[:-1]
+
+    # Use xd from lin if available, otherwise reconstruct
+    if "xd" in lin:
+        xd_np = lin["xd"].cpu().numpy()
+    else:
+        xd_np = xb_np * np.exp(alpha_np * T_np)
+
+    xd_prev_np = np.empty_like(xd_np)
+    xd_prev_np[0]  = np.nan
+    xd_prev_np[1:] = xd_np[:-1]
+
+    T_prev_np = np.empty_like(T_np)
+    T_prev_np[0]  = np.nan
+    T_prev_np[1:] = T_np[:-1]
+
+    valid = (
+        np.isfinite(f_np) & (f_np > 0)
+        & np.isfinite(xb_np) & (xb_np > 0)
+        & np.isfinite(alpha_np) & (alpha_np > 0)
+        & np.isfinite(T_np) & (T_np > 0)
+        & np.isfinite(xb_prev_np) & (xb_prev_np > 0)
+        & np.isfinite(xd_prev_np) & (xd_prev_np > 0)
+        & np.isfinite(T_prev_np)  & (T_prev_np  > 0)
+    )
+    if not np.any(valid):
+        return ll
+
+    eps = 1e-12
+    f_v = f_np[valid]
+    xb_v = xb_np[valid]
+    alpha_v = alpha_np[valid]
+    T_v = T_np[valid]
+    xb_prev_v = xb_prev_np[valid]
+
+    log_f = np.log(np.maximum(f_v, eps))
+    log_xb = np.log(np.maximum(xb_v, eps))
+    log_alpha = np.log(np.maximum(alpha_v, eps))
+    log_xb_prev = np.log(np.maximum(xb_prev_v, eps))
+
+    xd_prev_v = xd_prev_np[valid]
+    T_prev_v  = T_prev_np[valid]
+
+    alpha_prev_v = np.log(np.maximum(xd_prev_v, eps) / np.maximum(xb_prev_v, eps)) / np.maximum(T_prev_v, eps)
+    alpha_prev_v = np.clip(alpha_prev_v, eps, 50.0)
+
+    log_xd_prev    = np.log(np.maximum(xd_prev_v,    eps))
+    log_alpha_prev = np.log(np.maximum(alpha_prev_v, eps))
+    log_T_prev     = np.log(np.maximum(T_prev_v,     eps))
+
+    feats_np = np.stack(
+        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha,
+         xb_prev_v, log_xb_prev,
+         xd_prev_v, log_xd_prev, alpha_prev_v, log_alpha_prev,
+         T_prev_v, log_T_prev],
+        axis=1,
+    )  # (M, 14) where M = number of valid cells
+    feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
+
+    with torch.no_grad():
+        Xs = (feats_t - sur_lognormal.x_mean) / sur_lognormal.x_scale
+        Yhat_s = sur_lognormal.model(Xs)
+        Yhat = Yhat_s * sur_lognormal.y_scale + sur_lognormal.y_mean
+
+        mu_ln     = Yhat[:, 0]
+        log_sigma_ln = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+        sigma_ln  = torch.exp(log_sigma_ln)
+
+        T_t_v = torch.tensor(T_v, dtype=dtype, device=device)
+        ll_v = lognormal_logpdf(T_t_v, mu_ln, sigma_ln)
 
     ll[valid] = ll_v.cpu().numpy()
     return ll
@@ -5158,6 +5472,8 @@ def main():
     ap.add_argument("--scaler-gamma", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers_gamma.npz", help="Path to the Gamma scaler file (.npz). If not provided, Gamma model is skipped.")
     ap.add_argument("--model-gaussian", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_model_gaussian.pt", help="Path to the trained Gaussian model checkpoint (.pt). If not provided, Gaussian model is skipped.")
     ap.add_argument("--scaler-gaussian", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers_gaussian.npz", help="Path to the Gaussian scaler file (.npz). If not provided, Gaussian model is skipped.")
+    ap.add_argument("--model-lognormal", default=None, help="Path to the trained LogNormal model checkpoint (.pt). If not provided, LogNormal model is skipped.")
+    ap.add_argument("--scaler-lognormal", default=None, help="Path to the LogNormal scaler file (.npz). If not provided, LogNormal model is skipped.")
     
     ap.add_argument("--device", default="cpu", help="cpu/cuda")
     ap.add_argument("--steps", type=int, default=600)
@@ -5342,6 +5658,21 @@ def main():
         except Exception as _e_gaussian:
             print(f"Warning: could not load Gaussian model ({_e_gaussian}); Gaussian will be skipped.")
             sur_gaussian_main = None
+
+    sur_lognormal_main = None
+    _lognormal_available = (
+        args.model_lognormal is not None
+        and args.scaler_lognormal is not None
+        and os.path.exists(args.model_lognormal)
+        and os.path.exists(args.scaler_lognormal)
+    )
+    if _lognormal_available:
+        try:
+            sur_lognormal_main = SurrogateLogNormal(args.model_lognormal, args.scaler_lognormal, device=args.device)
+            print(f"Loaded LogNormal surrogate model from {args.model_lognormal}")
+        except Exception as _e_lognormal:
+            print(f"Warning: could not load LogNormal model ({_e_lognormal}); LogNormal will be skipped.")
+            sur_lognormal_main = None
 
     # Pooled overview plot (before any ML fitting)
     pooled_save_dir = os.path.join(plot_save_dir, "POOLED")
@@ -5682,6 +6013,8 @@ def main():
             scaler_gamma=args.scaler_gamma,
             model_gaussian=args.model_gaussian,
             scaler_gaussian=args.scaler_gaussian,
+            model_lognormal=args.model_lognormal,
+            scaler_lognormal=args.scaler_lognormal,
         )
 
         # (6) Overlay LL distributions (1x2)
@@ -5706,6 +6039,8 @@ def main():
             scaler_gamma=args.scaler_gamma,
             model_gaussian=args.model_gaussian,
             scaler_gaussian=args.scaler_gaussian,
+            model_lognormal=args.model_lognormal,
+            scaler_lognormal=args.scaler_lognormal,
         )
 
         # (7) Per-cell ratio distributions (1x2)
@@ -5730,6 +6065,8 @@ def main():
             scaler_gamma=args.scaler_gamma,
             model_gaussian=args.model_gaussian,
             scaler_gaussian=args.scaler_gaussian,
+            model_lognormal=args.model_lognormal,
+            scaler_lognormal=args.scaler_lognormal,
         )
 
         # (8) Pooled ratio plot with per-dataset curves
@@ -6128,6 +6465,9 @@ def main():
                         _ll_gaussian_c = None
                         if sur_gaussian_main is not None and "f" in _lin_c:
                             _ll_gaussian_c = gaussian_loglik_per_cell(sur_gaussian_main, _lin_c)
+                        _ll_lognormal_c = None
+                        if sur_lognormal_main is not None and "f" in _lin_c:
+                            _ll_lognormal_c = lognormal_loglik_per_cell(sur_lognormal_main, _lin_c)
 
                         _n_cells_c = len(_lin_c["T"])
                         for _cell_idx_c in range(_n_cells_c):
@@ -6152,6 +6492,8 @@ def main():
                                 _row_c["ll_cell_gamma"] = float(_ll_gamma_c[_cell_idx_c])
                             if _ll_gaussian_c is not None and _cell_idx_c < len(_ll_gaussian_c):
                                 _row_c["ll_cell_gaussian"] = float(_ll_gaussian_c[_cell_idx_c])
+                            if _ll_lognormal_c is not None and _cell_idx_c < len(_ll_lognormal_c):
+                                _row_c["ll_cell_lognormal"] = float(_ll_lognormal_c[_cell_idx_c])
                             _cell_rows.append(_row_c)
 
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_dataset)), exist_ok=True)

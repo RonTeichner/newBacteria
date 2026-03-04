@@ -10,6 +10,8 @@ observed biological data via pure NLL minimisation:
    saved as ``fptd_real_model_gamma.pt`` / ``fptd_real_scalers_gamma.npz``.
 3. **Gaussian network** (2 outputs: mu, log_sigma) —
    saved as ``fptd_real_model_gaussian.pt`` / ``fptd_real_scalers_gaussian.npz``.
+4. **Log-normal network** (2 outputs: mu_ln, log_sigma_ln) —
+   saved as ``fptd_real_model_lognormal.pt`` / ``fptd_real_scalers_lognormal.npz``.
 
 The gengamma model is saved in a format compatible with SurrogateGengamma
 in ml_estimation_dataset.py so it can be plugged directly into the
@@ -577,6 +579,104 @@ def compute_per_cell_ll_gaussian(
     return rows
 
 
+def compute_per_cell_ll_lognormal(
+    obs_n: np.ndarray,
+    dataset_name: str,
+    model: "MLP",
+    x_mean_t: "torch.Tensor",
+    x_std_t: "torch.Tensor",
+    y_mean_t: "torch.Tensor",
+    y_scale_t: "torch.Tensor",
+    device: "torch.device",
+    alpha_cap: float = 50.0,
+) -> List[dict]:
+    """
+    Compute per-cell log-likelihoods using the Log-normal model.
+
+    Returns a list of dicts with keys: dataset, lineage_idx, cell_idx, ll_cell_lognormal.
+    """
+    L, Gmax, _ = obs_n.shape
+    rows: List[dict] = []
+
+    with torch.no_grad():
+        for i in range(L):
+            lin = obs_n[i]
+
+            f_lin   = lin[:, 0].astype(float)
+            xb_lin  = lin[:, 1].astype(float)
+            xd_lin  = lin[:, 2].astype(float)
+            T_lin   = lin[:, 3].astype(float)
+
+            xb_prev_lin = np.empty_like(xb_lin)
+            xb_prev_lin[0]  = np.nan
+            xb_prev_lin[1:] = xb_lin[:-1]
+
+            xd_prev_lin = np.empty_like(xd_lin)
+            xd_prev_lin[0]  = np.nan
+            xd_prev_lin[1:] = xd_lin[:-1]
+
+            T_prev_lin = np.empty_like(T_lin)
+            T_prev_lin[0]  = np.nan
+            T_prev_lin[1:] = T_lin[:-1]
+
+            for k in range(Gmax):
+                if not np.isfinite(xb_lin[k]) and not np.isfinite(T_lin[k]):
+                    continue
+                if k == 0:
+                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_lognormal": float("nan")})
+                    continue
+                valid = (
+                    np.isfinite(f_lin[k])        and f_lin[k]        >  0
+                    and np.isfinite(xb_lin[k])   and xb_lin[k]       >= 0
+                    and np.isfinite(xd_lin[k])   and xd_lin[k]       >  0
+                    and np.isfinite(T_lin[k])    and T_lin[k]         >  0
+                    and np.isfinite(xb_prev_lin[k]) and xb_prev_lin[k] > 0
+                    and np.isfinite(xd_prev_lin[k]) and xd_prev_lin[k] > 0
+                    and np.isfinite(T_prev_lin[k])  and T_prev_lin[k]  > 0
+                )
+                if not valid:
+                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_lognormal": float("nan")})
+                    continue
+
+                xb_safe      = max(float(xb_lin[k]),      1e-8)
+                xb_prev_safe = max(float(xb_prev_lin[k]), 1e-8)
+                alpha = float(np.log(float(xd_lin[k]) / xb_safe) / float(T_lin[k]))
+                alpha = float(np.clip(alpha, 1e-8, alpha_cap))
+
+                xd_prev_safe = max(float(xd_prev_lin[k]), 1e-8)
+                T_prev_safe  = max(float(T_prev_lin[k]),  1e-8)
+                alpha_prev = float(np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe)
+                alpha_prev = float(np.clip(alpha_prev, 1e-8, alpha_cap))
+
+                feat = np.array([
+                    f_lin[k], xb_lin[k], alpha,
+                    np.log(max(float(f_lin[k]), 1e-12)),
+                    np.log(xb_safe),
+                    np.log(max(alpha, 1e-12)),
+                    xb_prev_lin[k],
+                    np.log(xb_prev_safe),
+                    xd_prev_lin[k],
+                    np.log(xd_prev_safe),
+                    alpha_prev,
+                    np.log(max(alpha_prev, 1e-12)),
+                    T_prev_lin[k],
+                    np.log(T_prev_safe),
+                ], dtype=np.float32)
+
+                feat_t = torch.tensor(feat, dtype=torch.float32, device=device).unsqueeze(0)
+                Xs = (feat_t - x_mean_t) / x_std_t
+                yhat = model(Xs)
+                log_params = yhat * y_scale_t + y_mean_t
+                log_params = torch.clamp(log_params, min=-10.0, max=10.0)
+                mu_ln_p    = log_params[0, 0]
+                sigma_ln_p = torch.exp(log_params[0, 1])
+                T_t = torch.tensor([float(T_lin[k])], dtype=torch.float32, device=device)
+                ll_val = float(lognormal_logpdf(T_t, mu_ln_p.unsqueeze(0), sigma_ln_p.unsqueeze(0))[0].item())
+                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_lognormal": ll_val})
+
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # MLP architecture — identical to MLP in ml_estimation_dataset.py
 # ---------------------------------------------------------------------------
@@ -679,6 +779,27 @@ def gaussian_logpdf(
     )
 
 
+def lognormal_logpdf(
+    T: torch.Tensor,
+    mu_ln: torch.Tensor,
+    sigma_ln: torch.Tensor,
+) -> torch.Tensor:
+    """Log-PDF of LogNormal(mu_ln, sigma_ln) for T > 0.
+
+    log p(T) = -log(T) - 0.5*log(2*pi) - log(sigma_ln) - 0.5*((log(T) - mu_ln)/sigma_ln)^2
+    """
+    eps = 1e-12
+    T = torch.clamp(T, min=eps)
+    sigma_ln = torch.clamp(sigma_ln, min=eps)
+    log_T = torch.log(T)
+    return (
+        -log_T
+        - 0.5 * _LOG_2PI
+        - torch.log(sigma_ln)
+        - 0.5 * ((log_T - mu_ln) / sigma_ln) ** 2
+    )
+
+
 # ---------------------------------------------------------------------------
 # Main training function
 # ---------------------------------------------------------------------------
@@ -695,10 +816,13 @@ def train(args):
     scaler_path_gamma    = os.path.join(args.outdir, "fptd_real_scalers_gamma.npz")
     model_path_gaussian  = os.path.join(args.outdir, "fptd_real_model_gaussian.pt")
     scaler_path_gaussian = os.path.join(args.outdir, "fptd_real_scalers_gaussian.npz")
+    model_path_lognormal  = os.path.join(args.outdir, "fptd_real_model_lognormal.pt")
+    scaler_path_lognormal = os.path.join(args.outdir, "fptd_real_scalers_lognormal.npz")
 
     gengamma_exists = os.path.exists(model_path)     and os.path.exists(scaler_path)
     gamma_exists    = os.path.exists(model_path_gamma)    and os.path.exists(scaler_path_gamma)
     gaussian_exists = os.path.exists(model_path_gaussian) and os.path.exists(scaler_path_gaussian)
+    lognormal_exists = os.path.exists(model_path_lognormal) and os.path.exists(scaler_path_lognormal)
 
     head_hidden = 32
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -718,7 +842,7 @@ def train(args):
     # 1.  Load and normalise all datasets — only if at least one model
     #     needs training.
     # ------------------------------------------------------------------
-    need_training = not (gengamma_exists and gamma_exists and gaussian_exists)
+    need_training = not (gengamma_exists and gamma_exists and gaussian_exists and lognormal_exists)
 
     if need_training:
         X_parts = []
@@ -1003,10 +1127,18 @@ def train(args):
                     log_k, log_theta = output_denorm[:, 0], output_denorm[:, 1]
                     mu_pred = torch.exp(log_k) * torch.exp(log_theta)
                     sigma_pred = torch.sqrt(torch.exp(log_k)) * torch.exp(log_theta)
-                else:  # gaussian
+                elif dist_type == "gaussian":
                     mu_out, log_sigma = output_denorm[:, 0], output_denorm[:, 1]
                     mu_pred = mu_out
                     sigma_pred = torch.exp(log_sigma)
+                elif dist_type == "lognormal":
+                    mu_ln_out, log_sigma_ln = output_denorm[:, 0], output_denorm[:, 1]
+                    # Warmup approximation: use exp(mu_ln) as a proxy for E[T] = exp(mu_ln + sigma_ln^2/2).
+                    # The full formula is more complex; this simplified form is stable during early training.
+                    mu_pred = torch.exp(mu_ln_out)
+                    sigma_pred = torch.exp(log_sigma_ln)
+                else:
+                    raise ValueError(f"Unknown dist_type: {dist_type!r}")
 
                 # Clamp to [0.01, 100] to prevent exploding gradients from
                 # unbounded exponentials during early training.
@@ -1344,12 +1476,118 @@ def train(args):
     y_mean_t_gs  = torch.tensor(y_mean_gs,  dtype=torch.float32, device=device)
     y_scale_t_gs = torch.tensor(y_scale_gs, dtype=torch.float32, device=device)
 
+    # ==================================================================
+    # 4d.  Log-normal model
+    # ==================================================================
+    if lognormal_exists:
+        print(f"Log-normal model checkpoint found at {model_path_lognormal}; skipping lognormal training.")
+        ckpt_ln = torch.load(model_path_lognormal, map_location=device)
+        model_lognormal = MLP(
+            in_dim=ckpt_ln.get("in_dim", 8),
+            hidden_sizes=ckpt_ln.get("hidden_sizes", tuple(args.hidden)),
+            head_hidden=ckpt_ln.get("head_hidden", 32),
+            dropout=ckpt_ln.get("dropout", float(args.dropout)),
+            out_dim=ckpt_ln.get("out_dim", 2),
+        ).to(device)
+        model_lognormal.load_state_dict(ckpt_ln["state_dict"])
+        model_lognormal.eval()
+        scalers_ln  = np.load(scaler_path_lognormal)
+        x_mean_ln   = scalers_ln["x_mean"].astype(np.float32)
+        x_std_ln    = scalers_ln["x_scale"].astype(np.float32)
+        y_mean_ln   = scalers_ln["y_mean"].astype(np.float32)
+        y_scale_ln  = scalers_ln["y_scale"].astype(np.float32)
+    else:
+        def _lognormal_nll(tb, lp):
+            mu_ln_p    = lp[:, 0]
+            sigma_ln_p = torch.exp(lp[:, 1])
+            return -lognormal_logpdf(tb, mu_ln_p, sigma_ln_p)
+
+        y_mean_t2  = torch.tensor(y_mean2, dtype=torch.float32, device=device)
+        y_scale_t2 = torch.tensor(y_scale2, dtype=torch.float32, device=device)
+
+        model_lognormal = MLP(
+            in_dim=14,
+            hidden_sizes=tuple(args.hidden),
+            head_hidden=head_hidden,
+            dropout=args.dropout,
+            out_dim=2,
+        ).to(device)
+        optimizer_lognormal = torch.optim.Adam(model_lognormal.parameters(), lr=args.lr)
+        if not args.no_warmup and args.warmup_epochs > 0:
+            print(f"[Stage 1 - Warmup] MSE warm-up for {args.warmup_epochs} epochs (lognormal) ...")
+            warmup_hist_ln = _warmup_loop(
+                model_lognormal, optimizer_lognormal, warmup_loader,
+                n_epochs=args.warmup_epochs, dist_type="lognormal",
+                y_mean=y_mean_t2, y_scale=y_scale_t2, device=device,
+            )
+            _save_curve(
+                warmup_hist_ln, [],
+                os.path.join(args.outdir, "warmup_curve_lognormal.csv"),
+                os.path.join(args.outdir, "warmup_curve_lognormal.png"),
+                "Warm-up MSE curve — Log-normal",
+                ylabel="MSE Loss",
+            )
+            print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
+        print("[Stage 2 - NLL] Training lognormal model ...")
+        model_lognormal, train_hist_ln, val_hist_ln, _ = _train_loop(
+            model_lognormal, y_mean_t2, y_scale_t2, _lognormal_nll, optimizer=optimizer_lognormal
+        )
+
+        torch.save(
+            {
+                "state_dict": model_lognormal.state_dict(),
+                "in_dim": 14,
+                "hidden_sizes": tuple(args.hidden),
+                "dropout": float(args.dropout),
+                "head_hidden": head_hidden,
+                "out_dim": 2,
+            },
+            model_path_lognormal,
+        )
+        print(f"Log-normal model saved to {model_path_lognormal}")
+
+        np.savez(
+            scaler_path_lognormal,
+            x_mean=x_mean,
+            x_scale=x_std,
+            y_mean=y_mean2,
+            y_scale=y_scale2,
+            feature_names=np.array(
+                ["f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
+                 "xb_prev_norm", "log_xb_prev_norm",
+                 "xd_prev_norm", "log_xd_prev_norm", "alpha_prev", "log_alpha_prev",
+                 "T_prev", "log_T_prev"],
+                dtype=object,
+            ),
+            target_names=np.array(["mu_ln", "log_sigma_ln"], dtype=object),
+        )
+        print(f"Log-normal scalers saved to {scaler_path_lognormal}")
+
+        _save_curve(
+            train_hist_ln, val_hist_ln,
+            os.path.join(args.outdir, "training_curve_lognormal.csv"),
+            os.path.join(args.outdir, "training_curve_lognormal.png"),
+            "Training curve — Log-normal NLL on real data",
+        )
+
+        x_mean_ln  = x_mean
+        x_std_ln   = x_std
+        y_mean_ln  = y_mean2
+        y_scale_ln = y_scale2
+        model_lognormal.eval()
+
+    x_mean_t_ln  = torch.tensor(x_mean_ln,  dtype=torch.float32, device=device)
+    x_std_t_ln   = torch.tensor(x_std_ln,   dtype=torch.float32, device=device)
+    y_mean_t_ln  = torch.tensor(y_mean_ln,  dtype=torch.float32, device=device)
+    y_scale_t_ln = torch.tensor(y_scale_ln, dtype=torch.float32, device=device)
+
     # ------------------------------------------------------------------
     # 5.  Per-cell log-likelihood CSVs (all models, full dataset)
     # ------------------------------------------------------------------
     cell_ll_rows_gg = []
     cell_ll_rows_g  = []
     cell_ll_rows_gs = []
+    cell_ll_rows_ln = []
 
     for i, path in enumerate(args.datasets):
         ds_display = ds_names[i]
@@ -1370,6 +1608,11 @@ def train(args):
             x_mean_t_gs, x_std_t_gs, y_mean_t_gs, y_scale_t_gs,
             device, alpha_cap=args.alpha_cap,
         ))
+        cell_ll_rows_ln.extend(compute_per_cell_ll_lognormal(
+            obs_n, ds_display, model_lognormal,
+            x_mean_t_ln, x_std_t_ln, y_mean_t_ln, y_scale_t_ln,
+            device, alpha_cap=args.alpha_cap,
+        ))
 
     # Save individual gengamma CSV (backward compatibility)
     cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
@@ -1380,12 +1623,17 @@ def train(args):
     df_gg = pd.DataFrame(cell_ll_rows_gg)
     df_g  = pd.DataFrame(cell_ll_rows_g)
     df_gs = pd.DataFrame(cell_ll_rows_gs)
+    df_ln = pd.DataFrame(cell_ll_rows_ln)
     df_combined = df_gg.merge(
         df_g[["dataset", "lineage_idx", "cell_idx", "ll_cell_gamma"]],
         on=["dataset", "lineage_idx", "cell_idx"],
         how="left",
     ).merge(
         df_gs[["dataset", "lineage_idx", "cell_idx", "ll_cell_gaussian"]],
+        on=["dataset", "lineage_idx", "cell_idx"],
+        how="left",
+    ).merge(
+        df_ln[["dataset", "lineage_idx", "cell_idx", "ll_cell_lognormal"]],
         on=["dataset", "lineage_idx", "cell_idx"],
         how="left",
     )
