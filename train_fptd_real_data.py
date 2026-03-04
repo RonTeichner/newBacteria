@@ -2158,6 +2158,191 @@ def fit_lasso_surrogate(args):
 
 
 # ---------------------------------------------------------------------------
+# Global log-normal fit
+# ---------------------------------------------------------------------------
+
+def fit_global_lognormal(args):
+    """Fit a single global log-normal distribution to all normalised T values.
+
+    Pools dimensionless cell division times T from all datasets in
+    ``args.datasets``, optionally using balanced-sampling weights
+    (``args.balanced_sampling``), fits a weighted MLE log-normal, computes the
+    analytical and empirical mean log-likelihoods, saves a JSON summary and a
+    diagnostic plot.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Must supply ``args.datasets``, ``args.outdir``, ``args.alpha_cap``, and
+        ``args.balanced_sampling``.
+    """
+    from scipy import stats as scipy_stats
+
+    os.makedirs(args.outdir, exist_ok=True)
+
+    # ------------------------------------------------------------------
+    # 1.  Load all datasets
+    # ------------------------------------------------------------------
+    T_parts: List[np.ndarray] = []
+    n_cells_per_dataset: dict = {}
+    for path in args.datasets:
+        obs, _gt, _ids = load_observations_and_gt(path)
+        obs_n, _U0, _T0 = normalize_dataset(obs)
+        _X_i, T_i = extract_cells(obs_n, alpha_cap=args.alpha_cap)
+        if T_i.shape[0] == 0:
+            print(f"[WARN fit_global_lognormal] No valid cells in {path}, skipping.")
+            n_cells_per_dataset[path] = 0
+            continue
+        T_parts.append(T_i)
+        n_cells_per_dataset[path] = int(T_i.shape[0])
+
+    if not T_parts:
+        raise RuntimeError("fit_global_lognormal: no valid cells found in any dataset.")
+
+    # ------------------------------------------------------------------
+    # 2.  Balanced-sampling weights
+    # ------------------------------------------------------------------
+    n_datasets = len(T_parts)
+    T_all = np.concatenate(T_parts, axis=0)
+    N = T_all.shape[0]
+
+    if args.balanced_sampling and n_datasets > 1:
+        weights_parts = []
+        for T_i in T_parts:
+            n_i = T_i.shape[0]
+            weights_parts.append(np.full(n_i, 1.0 / n_i, dtype=np.float64))
+        w = np.concatenate(weights_parts, axis=0)
+        w = w / w.sum()
+    else:
+        w = np.full(N, 1.0 / N, dtype=np.float64)
+
+    # ------------------------------------------------------------------
+    # 3.  Weighted MLE of log-normal parameters
+    # ------------------------------------------------------------------
+    s = np.log(T_all)
+    mu_hat = float(np.sum(w * s))
+    sigma_hat = float(np.sqrt(np.sum(w * (s - mu_hat) ** 2)))
+
+    # ------------------------------------------------------------------
+    # 4.  Analytical mean log-likelihood
+    # ------------------------------------------------------------------
+    analytical_mean_ll = float(
+        -mu_hat - 0.5 - 0.5 * math.log(2.0 * math.pi) - math.log(sigma_hat)
+    )
+
+    # ------------------------------------------------------------------
+    # 5.  Empirical (weighted) mean log-likelihood
+    # ------------------------------------------------------------------
+    log_pdf = (
+        -np.log(T_all)
+        - 0.5 * math.log(2.0 * math.pi)
+        - math.log(sigma_hat)
+        - 0.5 * ((s - mu_hat) / sigma_hat) ** 2
+    )
+    empirical_mean_ll = float(np.sum(w * log_pdf))
+    diff = analytical_mean_ll - empirical_mean_ll
+    print(f"  [sanity] analytical - empirical = {diff:.6g}")
+
+    # ------------------------------------------------------------------
+    # 6.  Output JSON
+    # ------------------------------------------------------------------
+    output = {
+        "description": (
+            "Global log-normal fit to all normalised (dimensionless) cell division "
+            "times T, pooled across datasets with balanced-sampling weights."
+        ),
+        "n_datasets": int(n_datasets),
+        "n_cells_per_dataset": n_cells_per_dataset,
+        "n_cells_total": int(N),
+        "balanced_sampling": bool(args.balanced_sampling),
+        "mu_hat": float(mu_hat),
+        "sigma_hat": float(sigma_hat),
+        "analytical_mean_log_likelihood": float(analytical_mean_ll),
+        "empirical_mean_log_likelihood": float(empirical_mean_ll),
+        "analytical_minus_empirical": float(diff),
+        "analytical_formula": (
+            "E[log p(T)] = -mu_hat - 0.5 - 0.5*log(2*pi) - log(sigma_hat)"
+            "   [exact for T ~ LogNormal(mu_hat, sigma_hat)]"
+        ),
+    }
+    json_path = os.path.join(args.outdir, "global_lognormal_fit.json")
+    with open(json_path, "w") as fh:
+        json.dump(output, fh, indent=2)
+
+    # ------------------------------------------------------------------
+    # 7.  Diagnostic plot
+    # ------------------------------------------------------------------
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+
+    # Left: histogram of log(T) with fitted Normal PDF
+    ax = axes[0]
+    ax.hist(s, weights=w * N, bins=50, density=True, alpha=0.6, label="log(T)")
+    t_grid = np.linspace(s.min(), s.max(), 300)
+    ax.plot(t_grid, scipy_stats.norm.pdf(t_grid, loc=mu_hat, scale=sigma_hat), "r-",
+            label=f"N({mu_hat:.3f}, {sigma_hat:.3f}²)")
+    ax.set_title("log(T) histogram with fitted Normal")
+    ax.set_xlabel("log(T)")
+    ax.set_ylabel("Density")
+    ax.legend()
+
+    # Middle: histogram of T with fitted log-normal PDF
+    ax = axes[1]
+    ax.hist(T_all, weights=w * N, bins=50, density=True, alpha=0.6, label="T")
+    T_grid = np.linspace(T_all.min(), T_all.max(), 300)
+    # scipy lognorm: shape=sigma, scale=exp(mu)
+    ln_pdf = scipy_stats.lognorm.pdf(T_grid, s=sigma_hat, scale=math.exp(mu_hat))
+    ax.plot(T_grid, ln_pdf, "r-", label=f"LogNormal({mu_hat:.3f}, {sigma_hat:.3f})")
+    ax.set_title("T histogram with fitted Log-Normal")
+    ax.set_xlabel("T")
+    ax.set_ylabel("Density")
+    ax.legend()
+
+    # Right: per-cell log p(T) distribution
+    ax = axes[2]
+    ax.hist(log_pdf, weights=w * N, bins=50, density=True, alpha=0.6,
+            label="per-cell log p(T)")
+    ax.axvline(analytical_mean_ll, color="r", linestyle="--",
+               label=f"Analytical mean = {analytical_mean_ll:.4f}")
+    ax.axvline(empirical_mean_ll, color="b", linestyle=":",
+               label=f"Empirical mean = {empirical_mean_ll:.4f}")
+    ax.set_title("Per-cell log p(T) distribution")
+    ax.set_xlabel("log p(T)")
+    ax.set_ylabel("Density")
+    ax.legend()
+
+    fig.tight_layout()
+    plot_path = os.path.join(args.outdir, "global_lognormal_fit.png")
+    fig.savefig(plot_path)
+    plt.close(fig)
+
+    # ------------------------------------------------------------------
+    # 8.  Console output
+    # ------------------------------------------------------------------
+    print("=== Global Log-Normal Fit ===")
+    print(
+        f"Datasets: {n_datasets} | Total cells: {N} | "
+        f"Balanced sampling: {args.balanced_sampling}"
+    )
+    print(f"Fitted mu_hat    = {mu_hat}")
+    print(f"Fitted sigma_hat = {sigma_hat}")
+    print()
+    print(f"Analytical mean log-likelihood  = {analytical_mean_ll}")
+    print(
+        "  (exact formula: -mu_hat - 0.5 - 0.5*log(2*pi) - log(sigma_hat))"
+    )
+    print(
+        f"Empirical mean log-likelihood   = {empirical_mean_ll}"
+        f"  (evaluated at observed T)"
+    )
+    print(f"Difference (analytical - empirical) = {diff}")
+    print()
+    print(f"Results saved to {args.outdir}/global_lognormal_fit.json")
+    print(f"Plot saved to   {args.outdir}/global_lognormal_fit.png")
+
+    return output
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -2230,9 +2415,23 @@ def parse_args():
              "small datasets are not underrepresented. Use --no-balanced-sampling to "
              "revert to the original pooled behaviour.",
     )
+    parser.add_argument(
+        "--lasso",
+        action="store_true",
+        help="Fit Lasso linear surrogates for the log-normal network after training.",
+    )
+    parser.add_argument(
+        "--fit-global-lognormal",
+        action="store_true",
+        help="Fit a global log-normal to all normalised T values and compute mean log-likelihood.",
+    )
     return parser.parse_args()
 
 
 if __name__ == "__main__":
     args = parse_args()
     train(args)
+    if args.lasso:
+        fit_lasso_surrogate(args)
+    if args.fit_global_lognormal:
+        fit_global_lognormal(args)
