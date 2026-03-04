@@ -894,23 +894,24 @@ def train(args):
     # ------------------------------------------------------------------
     # Helper: save training curve
     # ------------------------------------------------------------------
-    def _save_curve(train_hist, val_hist, csv_path, png_path, title):
+    def _save_curve(train_hist, val_hist, csv_path, png_path, title, ylabel="NLL"):
+        col = ylabel.lower().replace(" ", "_")
         df_dict = {
             "epoch": np.arange(1, len(train_hist) + 1),
-            "train_nll": train_hist,
+            f"train_{col}": train_hist,
         }
         if val_hist:
-            df_dict["val_nll"] = val_hist
+            df_dict[f"val_{col}"] = val_hist
         pd.DataFrame(df_dict).to_csv(csv_path, index=False)
         print(f"Training curve CSV saved to {csv_path}")
 
         fig, ax = plt.subplots(figsize=(8, 4))
         epochs_x = np.arange(1, len(train_hist) + 1)
-        ax.plot(epochs_x, train_hist, label="train NLL")
+        ax.plot(epochs_x, train_hist, label=f"train {ylabel}")
         if val_hist:
-            ax.plot(epochs_x, val_hist,   label="val NLL")
+            ax.plot(epochs_x, val_hist, label=f"val {ylabel}")
         ax.set_xlabel("Epoch")
-        ax.set_ylabel("NLL")
+        ax.set_ylabel(ylabel)
         ax.set_title(title)
         ax.legend()
         fig.tight_layout()
@@ -1026,6 +1027,7 @@ def train(args):
                 os.path.join(args.outdir, "warmup_curve_gengamma.csv"),
                 os.path.join(args.outdir, "warmup_curve_gengamma.png"),
                 "Warm-up MSE curve — Gengamma",
+                ylabel="MSE Loss",
             )
             print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
         print("[Stage 2 - NLL] Training gengamma model ...")
@@ -1130,6 +1132,7 @@ def train(args):
                 os.path.join(args.outdir, "warmup_curve_gamma.csv"),
                 os.path.join(args.outdir, "warmup_curve_gamma.png"),
                 "Warm-up MSE curve — Gamma",
+                ylabel="MSE Loss",
             )
             print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
         print("[Stage 2 - NLL] Training gamma model ...")
@@ -1234,6 +1237,7 @@ def train(args):
                 os.path.join(args.outdir, "warmup_curve_gaussian.csv"),
                 os.path.join(args.outdir, "warmup_curve_gaussian.png"),
                 "Warm-up MSE curve — Gaussian",
+                ylabel="MSE Loss",
             )
             print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
         print("[Stage 2 - NLL] Training gaussian model ...")
