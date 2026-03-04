@@ -43,6 +43,9 @@ python train_fptd_real_data.py \\
 """
 
 import argparse
+import csv
+import json
+import math
 import os
 import pickle
 from pathlib import Path
@@ -988,7 +991,10 @@ def train(args):
     # ------------------------------------------------------------------
     # Helper: run one training loop and return (best_model, history)
     # ------------------------------------------------------------------
-    def _train_loop(net, y_mean_t, y_scale_t, nll_fn, optimizer=None):
+    def _train_loop(
+        net, y_mean_t, y_scale_t, nll_fn, optimizer=None,
+        dist_label=None, param_extractor=None, log_param_names=None,
+    ):
         """Generic training loop; nll_fn(tb, log_params) -> per-sample NLL tensor."""
         if optimizer is None:
             optimizer = torch.optim.Adam(net.parameters(), lr=args.lr)
@@ -1005,12 +1011,31 @@ def train(args):
             net.train()
             tr_nll_sum = 0.0
             tr_n = 0
-            for xb, tb in train_loader:
+            for batch_idx, (xb, tb) in enumerate(train_loader):
                 optimizer.zero_grad()
                 yhat = net(xb)
                 log_params = yhat * y_scale_t + y_mean_t
                 log_params = torch.clamp(log_params, min=-10.0, max=10.0)
                 per_sample_nll = nll_fn(tb, log_params)
+                if (
+                    torch.isnan(per_sample_nll).any()
+                    or torch.isnan(log_params).any()
+                    or torch.isnan(yhat).any()
+                ):
+                    if dist_label is not None and param_extractor is not None:
+                        _dp = param_extractor(log_params)
+                        _diag, _jf = _check_nan_debug(
+                            yhat, log_params, _dp,
+                            log_param_names or [], tb, per_sample_nll,
+                            epoch, batch_idx, dist_label, args.outdir,
+                            stage="train",
+                        )
+                        print(
+                            f"[NaN DEBUG] epoch={epoch} batch={batch_idx} "
+                            f"dist={dist_label} diagnosis={_diag} "
+                            f"— skipping batch. Details: {_jf}"
+                        )
+                    continue
                 k_keep = max(1, int(per_sample_nll.shape[0] * args.trim_keep_frac))
                 nll_sorted, _ = torch.sort(per_sample_nll)
                 nll = nll_sorted[:k_keep].mean()
@@ -1026,11 +1051,30 @@ def train(args):
             va_nll_sum = 0.0
             va_n = 0
             with torch.no_grad():
-                for xb, tb in val_loader:
+                for val_batch_idx, (xb, tb) in enumerate(val_loader):
                     yhat = net(xb)
                     log_params = yhat * y_scale_t + y_mean_t
                     log_params = torch.clamp(log_params, min=-10.0, max=10.0)
                     per_sample_nll_v = nll_fn(tb, log_params)
+                    if (
+                        torch.isnan(per_sample_nll_v).any()
+                        or torch.isnan(log_params).any()
+                        or torch.isnan(yhat).any()
+                    ):
+                        if dist_label is not None and param_extractor is not None:
+                            _dp_v = param_extractor(log_params)
+                            _diag_v, _jf_v = _check_nan_debug(
+                                yhat, log_params, _dp_v,
+                                log_param_names or [], tb, per_sample_nll_v,
+                                epoch, val_batch_idx, dist_label, args.outdir,
+                                stage="val",
+                            )
+                            print(
+                                f"[NaN DEBUG] epoch={epoch} batch={val_batch_idx} "
+                                f"dist={dist_label} stage=val diagnosis={_diag_v} "
+                                f"— skipping batch. Details: {_jf_v}"
+                            )
+                        continue
                     k_keep_v = max(1, int(per_sample_nll_v.shape[0] * args.trim_keep_frac))
                     nll_v_sorted, _ = torch.sort(per_sample_nll_v)
                     nll_v = nll_v_sorted[:k_keep_v].mean()
@@ -1095,6 +1139,211 @@ def train(args):
         print(f"Training curve plot saved to {png_path}")
 
     # ------------------------------------------------------------------
+    # Helper: NaN debug writer
+    # ------------------------------------------------------------------
+    def _check_nan_debug(
+        yhat, log_params, dist_params, param_names, tb, per_sample_nll,
+        epoch, batch_idx, dist_label, outdir, stage="train"
+    ):
+        """Write a JSON debug file (and append a row to nan_debug_summary.csv)
+        when NaN/Inf is detected in training.  Wrapped in try/except so a
+        write failure never crashes training.
+
+        Parameters
+        ----------
+        yhat         : raw network output tensor (before de-normalisation)
+        log_params   : de-normalised log-param tensor (after clamp)
+        dist_params  : dict of {param_name: tensor} — exponentiated params
+        param_names  : list of column names for log_params columns
+        tb           : target observation tensor
+        per_sample_nll : per-sample NLL tensor (already computed)
+        epoch, batch_idx : current epoch / batch index
+        dist_label   : string label e.g. "gengamma"
+        outdir       : directory to write files into
+        stage        : "train" or "val"
+
+        Returns
+        -------
+        (diagnosis, json_filename)
+        """
+        try:
+            def _to_jv(v):
+                """Convert float NaN/Inf to None for JSON serialisation."""
+                if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+                    return None
+                return v
+
+            def _safe_stats(t):
+                """Stats over finite elements; NaN/Inf → None."""
+                tc = t.detach().cpu().float()
+                n_nan = int(torch.isnan(tc).sum())
+                n_inf = int(torch.isinf(tc).sum())
+                n_nonpositive = int((tc <= 0).sum())
+                finite = tc[torch.isfinite(tc)]
+                if finite.numel() > 0:
+                    return {
+                        "min": _to_jv(float(finite.min())),
+                        "max": _to_jv(float(finite.max())),
+                        "mean": _to_jv(float(finite.mean())),
+                        "n_nan": n_nan,
+                        "n_inf": n_inf,
+                        "n_nonpositive": n_nonpositive,
+                    }
+                return {"min": None, "max": None, "mean": None,
+                        "n_nan": n_nan, "n_inf": n_inf,
+                        "n_nonpositive": n_nonpositive}
+
+            yhat_c = yhat.detach().cpu().float()
+            yhat_has_nan = bool(torch.isnan(yhat_c).any())
+            yhat_has_inf = bool(torch.isinf(yhat_c).any())
+
+            lp_c = log_params.detach().cpu().float()
+            lp_has_nan = bool(torch.isnan(lp_c).any())
+            lp_has_inf = bool(torch.isinf(lp_c).any())
+
+            nll_c = per_sample_nll.detach().cpu().float()
+            n_nan_nll = int(torch.isnan(nll_c).sum())
+            n_inf_nll = int(torch.isinf(nll_c).sum())
+            n_finite_nll = int(torch.isfinite(nll_c).sum())
+            n_total_nll = nll_c.numel()
+
+            # --- determine diagnosis ---
+            if yhat_has_nan or yhat_has_inf:
+                diagnosis = "network_output_nan"
+            elif lp_has_nan or lp_has_inf:
+                diagnosis = "log_params_nan"
+            else:
+                any_param_invalid = False
+                for _ptensor in dist_params.values():
+                    pc = _ptensor.detach().cpu().float()
+                    if (torch.isnan(pc).any() or torch.isinf(pc).any()
+                            or (pc <= 0).any()):
+                        any_param_invalid = True
+                        break
+                if any_param_invalid:
+                    diagnosis = "dist_param_invalid"
+                elif n_nan_nll > 0:
+                    diagnosis = "nll_nan"
+                else:
+                    diagnosis = "ok_but_called"
+
+            # --- per-column log_params stats ---
+            lp_col_stats = []
+            for col_i, col_name in enumerate(param_names):
+                if col_i < lp_c.shape[1]:
+                    col = lp_c[:, col_i]
+                    finite_col = col[torch.isfinite(col)]
+                    lp_col_stats.append({
+                        "col": col_i,
+                        "name": col_name,
+                        "min": _to_jv(float(finite_col.min())) if finite_col.numel() > 0 else None,
+                        "max": _to_jv(float(finite_col.max())) if finite_col.numel() > 0 else None,
+                        "mean": _to_jv(float(finite_col.mean())) if finite_col.numel() > 0 else None,
+                        "n_nan": int(torch.isnan(col).sum()),
+                        "n_inf": int(torch.isinf(col).sum()),
+                    })
+
+            # --- yhat stats (no NaN/Inf counts per spec) ---
+            yhat_finite = yhat_c[torch.isfinite(yhat_c)]
+            yhat_stats = {
+                "min": _to_jv(float(yhat_finite.min())) if yhat_finite.numel() > 0 else None,
+                "max": _to_jv(float(yhat_finite.max())) if yhat_finite.numel() > 0 else None,
+                "mean": _to_jv(float(yhat_finite.mean())) if yhat_finite.numel() > 0 else None,
+                "std": _to_jv(float(yhat_finite.std())) if yhat_finite.numel() > 1 else None,
+            }
+
+            # --- tb stats ---
+            tb_c = tb.detach().cpu().float()
+            tb_finite = tb_c[torch.isfinite(tb_c)]
+            tb_stats = {
+                "min": _to_jv(float(tb_finite.min())) if tb_finite.numel() > 0 else None,
+                "max": _to_jv(float(tb_finite.max())) if tb_finite.numel() > 0 else None,
+                "mean": _to_jv(float(tb_finite.mean())) if tb_finite.numel() > 0 else None,
+                "n_nan": int(torch.isnan(tb_c).sum()),
+                "n_nonpositive": int((tb_c <= 0).sum()),
+            }
+
+            # --- NLL stats ---
+            nll_finite = nll_c[torch.isfinite(nll_c)]
+            nll_stats = {
+                "min": _to_jv(float(nll_finite.min())) if nll_finite.numel() > 0 else None,
+                "max": _to_jv(float(nll_finite.max())) if nll_finite.numel() > 0 else None,
+                "mean": _to_jv(float(nll_finite.mean())) if nll_finite.numel() > 0 else None,
+                "n_nan": n_nan_nll,
+                "n_inf": n_inf_nll,
+                "n_finite": n_finite_nll,
+                "frac_nan": n_nan_nll / max(1, n_total_nll),
+            }
+
+            record = {
+                "epoch": epoch,
+                "batch_idx": batch_idx,
+                "dist": dist_label,
+                "n_samples": int(yhat_c.shape[0]),
+                "stage": stage,
+                "yhat_has_nan": yhat_has_nan,
+                "yhat_has_inf": yhat_has_inf,
+                "yhat_stats": yhat_stats,
+                "log_params_has_nan": lp_has_nan,
+                "log_params_has_inf": lp_has_inf,
+                "log_params_stats_per_col": lp_col_stats,
+                "dist_params_stats": {
+                    pname: _safe_stats(ptensor)
+                    for pname, ptensor in dist_params.items()
+                },
+                "tb_stats": tb_stats,
+                "nll_stats": nll_stats,
+                "diagnosis": diagnosis,
+            }
+
+            json_fname = (
+                f"nan_debug_{dist_label}_epoch{epoch:03d}_batch{batch_idx:03d}.json"
+            )
+            json_path = os.path.join(outdir, json_fname)
+            tmp_path = json_path + ".tmp"
+            with open(tmp_path, "w") as _jf:
+                json.dump(record, _jf, indent=2)
+            os.replace(tmp_path, json_path)
+
+            # --- rolling CSV summary ---
+            csv_path = os.path.join(outdir, "nan_debug_summary.csv")
+            any_dist_param_nan = any(
+                bool(torch.isnan(v.detach().cpu().float()).any())
+                or bool(torch.isinf(v.detach().cpu().float()).any())
+                for v in dist_params.values()
+            )
+            any_dist_param_nonpositive = any(
+                bool((v.detach().cpu().float() <= 0).any())
+                for v in dist_params.values()
+            )
+            csv_row = {
+                "epoch": epoch,
+                "batch_idx": batch_idx,
+                "dist": dist_label,
+                "stage": stage,
+                "n_samples": int(yhat_c.shape[0]),
+                "yhat_has_nan": yhat_has_nan,
+                "yhat_has_inf": yhat_has_inf,
+                "log_params_has_nan": lp_has_nan,
+                "any_dist_param_nan": any_dist_param_nan,
+                "any_dist_param_nonpositive": any_dist_param_nonpositive,
+                "n_nll_nan": n_nan_nll,
+                "frac_nll_nan": n_nan_nll / max(1, n_total_nll),
+                "diagnosis": diagnosis,
+            }
+            with open(csv_path, "a", newline="") as _cf:
+                _writer = csv.DictWriter(_cf, fieldnames=list(csv_row.keys()))
+                if _cf.tell() == 0:  # file is empty (just created)
+                    _writer.writeheader()
+                _writer.writerow(csv_row)
+
+            return diagnosis, json_fname
+
+        except Exception as _exc:
+            print(f"[NaN DEBUG] Warning: debug write failed: {_exc}")
+            return "ok_but_called", ""
+
+    # ------------------------------------------------------------------
     # Helper: MSE warm-up loop (Stage 1)
     # ------------------------------------------------------------------
     def _warmup_loop(net, optimizer, loader, n_epochs, dist_type, y_mean, y_scale, device):
@@ -1108,7 +1357,7 @@ def train(args):
         for epoch in range(1, n_epochs + 1):
             epoch_loss = 0.0
             n_batches = 0
-            for xb, _tb, T_hat in loader:
+            for batch_idx_wu, (xb, _tb, T_hat) in enumerate(loader):
                 optimizer.zero_grad()
                 # sigma_target = |1 - T_hat|: the linear-regression prediction is
                 # an estimate of the normalised division time, which is close to 1
@@ -1146,6 +1395,36 @@ def train(args):
                 sigma_pred = torch.clamp(sigma_pred, 0.01, 100.0)
 
                 loss = F.mse_loss(mu_pred, T_hat) + F.mse_loss(sigma_pred, sigma_target)
+                if torch.isnan(loss):
+                    try:
+                        wu_record = {
+                            "epoch": epoch,
+                            "batch_idx": batch_idx_wu,
+                            "dist": dist_type,
+                            "stage": "warmup",
+                            "yhat_has_nan": bool(torch.isnan(output).any()),
+                            "yhat_has_inf": bool(torch.isinf(output).any()),
+                            "output_denorm_has_nan": bool(torch.isnan(output_denorm).any()),
+                            "mu_pred_has_nan": bool(torch.isnan(mu_pred).any()),
+                            "sigma_pred_has_nan": bool(torch.isnan(sigma_pred).any()),
+                            "T_hat_has_nan": bool(torch.isnan(T_hat).any()),
+                        }
+                        _wu_fname = (
+                            f"nan_debug_warmup_epoch{epoch:03d}"
+                            f"_batch{batch_idx_wu:03d}.json"
+                        )
+                        _wu_path = os.path.join(args.outdir, _wu_fname)
+                        _wu_tmp = _wu_path + ".tmp"
+                        with open(_wu_tmp, "w") as _wf:
+                            json.dump(wu_record, _wf, indent=2)
+                        os.replace(_wu_tmp, _wu_path)
+                    except Exception as _wu_exc:
+                        print(f"[NaN DEBUG] warmup debug write failed: {_wu_exc}")
+                    print(
+                        f"[NaN DEBUG] warmup epoch={epoch} batch={batch_idx_wu} "
+                        f"dist={dist_type} — NaN in loss, skipping batch."
+                    )
+                    continue
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
                 optimizer.step()
@@ -1187,6 +1466,14 @@ def train(args):
             s_p = torch.exp(lp[:, 2])
             return -gengamma_logpdf(tb, a_p, c_p, s_p)
 
+        def _gg_param_extractor(lp):
+            return {
+                "a": torch.exp(lp[:, 0]),
+                "c": torch.exp(lp[:, 1]),
+                "scale": torch.exp(lp[:, 2]),
+            }
+        _gg_log_param_names = ["log_a", "log_c", "log_scale"]
+
         y_mean_t3  = torch.tensor(y_mean3, dtype=torch.float32, device=device)
         y_scale_t3 = torch.tensor(y_scale3, dtype=torch.float32, device=device)
 
@@ -1215,7 +1502,9 @@ def train(args):
             print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
         print("[Stage 2 - NLL] Training gengamma model ...")
         model_gg, train_hist_gg, val_hist_gg, best_val_nll_gg = _train_loop(
-            model_gg, y_mean_t3, y_scale_t3, _gg_nll, optimizer=optimizer_gg
+            model_gg, y_mean_t3, y_scale_t3, _gg_nll, optimizer=optimizer_gg,
+            dist_label="gengamma", param_extractor=_gg_param_extractor,
+            log_param_names=_gg_log_param_names,
         )
 
         torch.save(
@@ -1292,6 +1581,13 @@ def train(args):
             theta_p = torch.exp(lp[:, 1])
             return -gamma_logpdf(tb, k_p, theta_p)
 
+        def _gamma_param_extractor(lp):
+            return {
+                "k": torch.exp(lp[:, 0]),
+                "theta": torch.exp(lp[:, 1]),
+            }
+        _gamma_log_param_names = ["log_k", "log_theta"]
+
         y_mean_t2  = torch.tensor(y_mean2, dtype=torch.float32, device=device)
         y_scale_t2 = torch.tensor(y_scale2, dtype=torch.float32, device=device)
 
@@ -1320,7 +1616,9 @@ def train(args):
             print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
         print("[Stage 2 - NLL] Training gamma model ...")
         model_gamma, train_hist_g, val_hist_g, _ = _train_loop(
-            model_gamma, y_mean_t2, y_scale_t2, _gamma_nll, optimizer=optimizer_gamma
+            model_gamma, y_mean_t2, y_scale_t2, _gamma_nll, optimizer=optimizer_gamma,
+            dist_label="gamma", param_extractor=_gamma_param_extractor,
+            log_param_names=_gamma_log_param_names,
         )
 
         torch.save(
@@ -1397,6 +1695,14 @@ def train(args):
             sigma_p = torch.exp(lp[:, 1])
             return -gaussian_logpdf(tb, mu_p, sigma_p)
 
+        def _gaussian_param_extractor(lp):
+            return {
+                "mu": lp[:, 0],
+                "log_sigma": lp[:, 1],
+                "sigma": torch.exp(lp[:, 1]),
+            }
+        _gaussian_log_param_names = ["mu", "log_sigma"]
+
         y_mean_t2  = torch.tensor(y_mean2, dtype=torch.float32, device=device)
         y_scale_t2 = torch.tensor(y_scale2, dtype=torch.float32, device=device)
 
@@ -1425,7 +1731,9 @@ def train(args):
             print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
         print("[Stage 2 - NLL] Training gaussian model ...")
         model_gaussian, train_hist_gs, val_hist_gs, _ = _train_loop(
-            model_gaussian, y_mean_t2, y_scale_t2, _gaussian_nll, optimizer=optimizer_gaussian
+            model_gaussian, y_mean_t2, y_scale_t2, _gaussian_nll, optimizer=optimizer_gaussian,
+            dist_label="gaussian", param_extractor=_gaussian_param_extractor,
+            log_param_names=_gaussian_log_param_names,
         )
 
         torch.save(
@@ -1502,6 +1810,14 @@ def train(args):
             sigma_ln_p = torch.exp(lp[:, 1])
             return -lognormal_logpdf(tb, mu_ln_p, sigma_ln_p)
 
+        def _lognormal_param_extractor(lp):
+            return {
+                "mu_ln": lp[:, 0],
+                "log_sigma_ln": lp[:, 1],
+                "sigma_ln": torch.exp(lp[:, 1]),
+            }
+        _lognormal_log_param_names = ["mu_ln", "log_sigma_ln"]
+
         y_mean_t2  = torch.tensor(y_mean2, dtype=torch.float32, device=device)
         y_scale_t2 = torch.tensor(y_scale2, dtype=torch.float32, device=device)
 
@@ -1530,7 +1846,9 @@ def train(args):
             print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
         print("[Stage 2 - NLL] Training lognormal model ...")
         model_lognormal, train_hist_ln, val_hist_ln, _ = _train_loop(
-            model_lognormal, y_mean_t2, y_scale_t2, _lognormal_nll, optimizer=optimizer_lognormal
+            model_lognormal, y_mean_t2, y_scale_t2, _lognormal_nll, optimizer=optimizer_lognormal,
+            dist_label="lognormal", param_extractor=_lognormal_param_extractor,
+            log_param_names=_lognormal_log_param_names,
         )
 
         torch.save(
