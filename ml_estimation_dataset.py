@@ -5499,6 +5499,139 @@ def plot_loglik_contours_around_mle_per_dataset(
         )
 
     return save_dir
+
+
+def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> None:
+    """Generate three model-comparison figures from the per-dataset log-likelihood CSV.
+
+    Figures saved to plot_dir:
+      A – ll_grouped_bar.png   : grouped bar chart (one bar group per dataset, one bar per model)
+      B – ll_delta_heatmap.png : ΔLL heatmap (rows=datasets, cols=models, cell=ll_model − max)
+      C – ll_rank_lines.png    : rank-lines / bump chart (x=models, y=rank 1=best, inverted)
+    """
+    _models = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal"]
+    _ll_cols = [f"ll_{m}" for m in _models]
+
+    if "dataset" not in df.columns:
+        return
+
+    _present_cols = [c for c in _ll_cols if c in df.columns]
+    _present_models = [m for m, c in zip(_models, _ll_cols) if c in df.columns]
+
+    if not _present_cols:
+        return
+
+    _df = df[df["dataset"].notna()].copy()
+    for c in _present_cols:
+        _df[c] = pd.to_numeric(_df[c], errors="coerce")
+    _df = _df.dropna(subset=_present_cols, how="all").reset_index(drop=True)
+    if len(_df) == 0:
+        return
+
+    os.makedirs(plot_dir, exist_ok=True)
+
+    _datasets = list(_df["dataset"].astype(str))
+    _n_ds = len(_datasets)
+    _n_m = len(_present_models)
+
+    _palette = [
+        "tab:blue", "tab:orange", "tab:green", "tab:red",
+        "tab:purple", "tab:brown", "tab:pink",
+    ]
+    _model_colors = {m: _palette[i % len(_palette)] for i, m in enumerate(_present_models)}
+
+    # ------------------------------------------------------------------ #
+    # Figure A – Grouped bar chart                                        #
+    # ------------------------------------------------------------------ #
+    _bar_width = 0.8 / _n_m
+    _x = np.arange(_n_ds)
+
+    fig_a, ax_a = plt.subplots(figsize=(max(10, _n_ds * 1.2), 5))
+    for i, (m, col) in enumerate(zip(_present_models, _present_cols)):
+        _vals = _df[col].values.astype(float)
+        _offsets = _x - 0.4 + _bar_width * (i + 0.5)
+        ax_a.bar(_offsets, _vals, width=_bar_width * 0.9, label=m, color=_model_colors[m])
+    ax_a.set_xticks(_x)
+    ax_a.set_xticklabels(_datasets, rotation=45, ha="right", fontsize=8)
+    ax_a.set_xlabel("Dataset")
+    ax_a.set_ylabel("Average log-likelihood")
+    ax_a.set_title("Dataset-level average log-likelihood by model")
+    ax_a.legend(frameon=False)
+    ax_a.grid(alpha=0.25, linestyle="--", axis="y")
+    fig_a.tight_layout()
+    fig_a.savefig(os.path.join(plot_dir, "ll_grouped_bar.png"), dpi=dpi)
+    plt.close(fig_a)
+
+    # ------------------------------------------------------------------ #
+    # Figure B – ΔLL heatmap                                             #
+    # ------------------------------------------------------------------ #
+    _ll_matrix = _df[_present_cols].values.astype(float)  # (n_ds, n_m)
+    _row_max = np.nanmax(_ll_matrix, axis=1, keepdims=True)
+    _delta = _ll_matrix - _row_max  # best model = 0, others ≤ 0
+
+    fig_b, ax_b = plt.subplots(figsize=(max(6, _n_m * 1.2), max(4, _n_ds * 0.6)))
+    _vmin = float(np.nanmin(_delta)) if np.any(np.isfinite(_delta)) else -1.0
+    _im = ax_b.imshow(_delta, cmap="RdYlGn", vmin=_vmin, vmax=0.0, aspect="auto")
+    fig_b.colorbar(_im, ax=ax_b, label="ΔLL (ll_model − max(ll_models))")
+    ax_b.set_xticks(np.arange(_n_m))
+    ax_b.set_xticklabels(_present_models, rotation=45, ha="right", fontsize=9)
+    ax_b.set_yticks(np.arange(_n_ds))
+    ax_b.set_yticklabels(_datasets, fontsize=8)
+    ax_b.set_title("ΔLL heatmap (0 = best model per row)")
+    for _r in range(_n_ds):
+        for _c in range(_n_m):
+            _val = _delta[_r, _c]
+            if np.isfinite(_val):
+                ax_b.text(_c, _r, f"{_val:.2f}", ha="center", va="center", fontsize=7,
+                          color="black")
+    fig_b.tight_layout()
+    fig_b.savefig(os.path.join(plot_dir, "ll_delta_heatmap.png"), dpi=dpi)
+    plt.close(fig_b)
+
+    # ------------------------------------------------------------------ #
+    # Figure C – Rank-lines (bump chart)                                  #
+    # ------------------------------------------------------------------ #
+    _rank_matrix = np.full((_n_ds, _n_m), np.nan)
+    for _r in range(_n_ds):
+        _row = _ll_matrix[_r]
+        _valid = np.isfinite(_row)
+        if not _valid.any():
+            continue
+        _sorted_idx = np.argsort(-np.where(_valid, _row, -np.inf))
+        for _rank_pos, _col_idx in enumerate(_sorted_idx):
+            if _valid[_col_idx]:
+                _rank_matrix[_r, _col_idx] = _rank_pos + 1
+
+    _cmap_c = plt.cm.tab20 if _n_ds > 10 else plt.cm.tab10
+    _ds_colors = _cmap_c(np.linspace(0, 1, _n_ds))
+    _x_rank = np.arange(_n_m)
+
+    fig_c, ax_c = plt.subplots(figsize=(max(8, _n_m * 1.5), max(5, _n_ds * 0.5)))
+    for _r, (_ds_name, _color) in enumerate(zip(_datasets, _ds_colors)):
+        _ranks = _rank_matrix[_r]
+        _valid = np.isfinite(_ranks)
+        if not _valid.any():
+            continue
+        ax_c.plot(_x_rank[_valid], _ranks[_valid], marker="o", color=_color, lw=1.5, alpha=0.8)
+        _first_v = int(np.argmax(_valid))
+        _last_v = int(_n_m - 1 - np.argmax(_valid[::-1]))
+        ax_c.text(_first_v - 0.05, _ranks[_first_v], _ds_name,
+                  ha="right", va="center", fontsize=7, color=_color)
+        if _last_v != _first_v:
+            ax_c.text(_last_v + 0.05, _ranks[_last_v], _ds_name,
+                      ha="left", va="center", fontsize=7, color=_color)
+    ax_c.set_xticks(_x_rank)
+    ax_c.set_xticklabels(_present_models, fontsize=9)
+    ax_c.set_xlabel("Model")
+    ax_c.set_ylabel("Rank (1 = best)")
+    ax_c.invert_yaxis()
+    ax_c.set_title("Model rank per dataset (rank-lines / bump chart)")
+    ax_c.grid(alpha=0.25, linestyle="--")
+    fig_c.tight_layout()
+    fig_c.savefig(os.path.join(plot_dir, "ll_rank_lines.png"), dpi=dpi)
+    plt.close(fig_c)
+
+
 # -----------------------------
 # Main driver
 # -----------------------------
@@ -6192,6 +6325,9 @@ def main():
 
         print(f"Saved dataset-level summary plots to: {plot_dir}")
 
+        # Model-comparison summary figures (grouped bar, ΔLL heatmap, rank-lines)
+        plot_model_comparison(pd.read_csv(args.out), plot_save_dir)
+
         # Generate per_cell_ll_overlay.png for each lineage using dataset-level MLE params
         _dpl_ds = 160
         _sur_sizer_ds = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
@@ -6271,6 +6407,31 @@ def main():
                         _ll_lfc_ds = np.full(len(_phi_ds), np.nan)
                         _ll_lfc_ds[_valid_ds] = _ll_lfc_valid_ds
 
+                _ll_fptd_ds = None
+                if sur_fptd_main is not None and "f" in _lin_ds:
+                    try:
+                        _ll_fptd_ds = fptd_loglik_per_cell(sur_fptd_main, _lin_ds)
+                    except Exception:
+                        _ll_fptd_ds = None
+                _ll_gamma_ds = None
+                if sur_gamma_main is not None and "f" in _lin_ds:
+                    try:
+                        _ll_gamma_ds = gamma_loglik_per_cell(sur_gamma_main, _lin_ds)
+                    except Exception:
+                        _ll_gamma_ds = None
+                _ll_gaussian_ds = None
+                if sur_gaussian_main is not None and "f" in _lin_ds:
+                    try:
+                        _ll_gaussian_ds = gaussian_loglik_per_cell(sur_gaussian_main, _lin_ds)
+                    except Exception:
+                        _ll_gaussian_ds = None
+                _ll_lognormal_ds = None
+                if sur_lognormal_main is not None and "f" in _lin_ds:
+                    try:
+                        _ll_lognormal_ds = lognormal_loglik_per_cell(sur_lognormal_main, _lin_ds)
+                    except Exception:
+                        _ll_lognormal_ds = None
+
                 # Build lineage trace t_births
                 _xb_np_ds = _lin_ds["xb"].cpu().numpy()
                 _xd_np_ds = _lin_ds["xd"].cpu().numpy()
@@ -6306,6 +6467,17 @@ def main():
                 _pct_ll_s_ds = None
                 _pct_ll_a_ds = None
                 _pct_ll_lfc_ds = None
+                _pct_ll_fptd_ds = None
+                _pct_ll_gamma_ds = None
+                _pct_ll_gaussian_ds = None
+                _pct_ll_lognormal_ds = None
+                _fin_s_ds = np.array([], dtype=float)
+                _fin_a_ds = np.array([], dtype=float)
+                _fin_lfc_ds = np.array([], dtype=float)
+                _fin_fptd_ds = np.array([], dtype=float)
+                _fin_gamma_ds = np.array([], dtype=float)
+                _fin_gaussian_ds = np.array([], dtype=float)
+                _fin_lognormal_ds = np.array([], dtype=float)
                 if _ll_s_ds is not None:
                     _n_s_ds = min(len(_t_births_ds), len(_ll_s_ds))
                     _lik_s_ds = _ll_s_ds[:_n_s_ds]
@@ -6375,6 +6547,86 @@ def main():
                     )
                     if _pct_ll_lfc_ds is not None:
                         _ax_ds.axhline(_pct_ll_lfc_ds, color="tab:green", linestyle="--", linewidth=1.2)
+                if _ll_fptd_ds is not None:
+                    _n_fptd_ds = min(len(_t_births_ds), len(_ll_fptd_ds))
+                    _lik_fptd_ds = _ll_fptd_ds[:_n_fptd_ds]
+                    _mask_fptd_ds = np.isfinite(_lik_fptd_ds)
+                    _fin_fptd_ds = _ll_fptd_ds[np.isfinite(_ll_fptd_ds)]
+                    if _fin_fptd_ds.size > 0:
+                        _pct_ll_fptd_ds = float(np.percentile(_fin_fptd_ds, args.ll_percentile))
+                        _lbl_fptd_ds = (
+                            f"fptd  (mean ll={np.mean(_fin_fptd_ds):.2f},"
+                            f" median ll={np.median(_fin_fptd_ds):.2f})"
+                        )
+                    else:
+                        _pct_ll_fptd_ds = None
+                        _lbl_fptd_ds = "fptd"
+                    _ax_ds.plot(
+                        _t_births_ds[:_n_fptd_ds][_mask_fptd_ds], _lik_fptd_ds[_mask_fptd_ds],
+                        label=_lbl_fptd_ds, marker="D", color="tab:red",
+                    )
+                    if _pct_ll_fptd_ds is not None:
+                        _ax_ds.axhline(_pct_ll_fptd_ds, color="tab:red", linestyle="--", linewidth=1.2)
+                if _ll_gamma_ds is not None:
+                    _n_gamma_ds = min(len(_t_births_ds), len(_ll_gamma_ds))
+                    _lik_gamma_ds = _ll_gamma_ds[:_n_gamma_ds]
+                    _mask_gamma_ds = np.isfinite(_lik_gamma_ds)
+                    _fin_gamma_ds = _ll_gamma_ds[np.isfinite(_ll_gamma_ds)]
+                    if _fin_gamma_ds.size > 0:
+                        _pct_ll_gamma_ds = float(np.percentile(_fin_gamma_ds, args.ll_percentile))
+                        _lbl_gamma_ds = (
+                            f"gamma  (mean ll={np.mean(_fin_gamma_ds):.2f},"
+                            f" median ll={np.median(_fin_gamma_ds):.2f})"
+                        )
+                    else:
+                        _pct_ll_gamma_ds = None
+                        _lbl_gamma_ds = "gamma"
+                    _ax_ds.plot(
+                        _t_births_ds[:_n_gamma_ds][_mask_gamma_ds], _lik_gamma_ds[_mask_gamma_ds],
+                        label=_lbl_gamma_ds, marker="P", color="tab:purple",
+                    )
+                    if _pct_ll_gamma_ds is not None:
+                        _ax_ds.axhline(_pct_ll_gamma_ds, color="tab:purple", linestyle="--", linewidth=1.2)
+                if _ll_gaussian_ds is not None:
+                    _n_gaussian_ds = min(len(_t_births_ds), len(_ll_gaussian_ds))
+                    _lik_gaussian_ds = _ll_gaussian_ds[:_n_gaussian_ds]
+                    _mask_gaussian_ds = np.isfinite(_lik_gaussian_ds)
+                    _fin_gaussian_ds = _ll_gaussian_ds[np.isfinite(_ll_gaussian_ds)]
+                    if _fin_gaussian_ds.size > 0:
+                        _pct_ll_gaussian_ds = float(np.percentile(_fin_gaussian_ds, args.ll_percentile))
+                        _lbl_gaussian_ds = (
+                            f"gaussian  (mean ll={np.mean(_fin_gaussian_ds):.2f},"
+                            f" median ll={np.median(_fin_gaussian_ds):.2f})"
+                        )
+                    else:
+                        _pct_ll_gaussian_ds = None
+                        _lbl_gaussian_ds = "gaussian"
+                    _ax_ds.plot(
+                        _t_births_ds[:_n_gaussian_ds][_mask_gaussian_ds], _lik_gaussian_ds[_mask_gaussian_ds],
+                        label=_lbl_gaussian_ds, marker="X", color="tab:brown",
+                    )
+                    if _pct_ll_gaussian_ds is not None:
+                        _ax_ds.axhline(_pct_ll_gaussian_ds, color="tab:brown", linestyle="--", linewidth=1.2)
+                if _ll_lognormal_ds is not None:
+                    _n_lognormal_ds = min(len(_t_births_ds), len(_ll_lognormal_ds))
+                    _lik_lognormal_ds = _ll_lognormal_ds[:_n_lognormal_ds]
+                    _mask_lognormal_ds = np.isfinite(_lik_lognormal_ds)
+                    _fin_lognormal_ds = _ll_lognormal_ds[np.isfinite(_ll_lognormal_ds)]
+                    if _fin_lognormal_ds.size > 0:
+                        _pct_ll_lognormal_ds = float(np.percentile(_fin_lognormal_ds, args.ll_percentile))
+                        _lbl_lognormal_ds = (
+                            f"lognormal  (mean ll={np.mean(_fin_lognormal_ds):.2f},"
+                            f" median ll={np.median(_fin_lognormal_ds):.2f})"
+                        )
+                    else:
+                        _pct_ll_lognormal_ds = None
+                        _lbl_lognormal_ds = "lognormal"
+                    _ax_ds.plot(
+                        _t_births_ds[:_n_lognormal_ds][_mask_lognormal_ds], _lik_lognormal_ds[_mask_lognormal_ds],
+                        label=_lbl_lognormal_ds, marker="*", color="tab:pink",
+                    )
+                    if _pct_ll_lognormal_ds is not None:
+                        _ax_ds.axhline(_pct_ll_lognormal_ds, color="tab:pink", linestyle="--", linewidth=1.2)
 
                 _ax_ds.set_xlabel("dimensionless time t")
                 _ax_ds.set_ylabel("log-likelihood (per cell)")
@@ -6382,7 +6634,11 @@ def main():
                 _ax_ds.legend(frameon=False)
                 _ax_ds.grid(alpha=0.25, linestyle="--")
 
-                if _pct_ll_s_ds is not None or _pct_ll_a_ds is not None or _pct_ll_lfc_ds is not None:
+                _all_pcts_ds = [v for v in (_pct_ll_s_ds, _pct_ll_a_ds, _pct_ll_lfc_ds,
+                                            _pct_ll_fptd_ds, _pct_ll_gamma_ds,
+                                            _pct_ll_gaussian_ds, _pct_ll_lognormal_ds)
+                                if v is not None]
+                if _all_pcts_ds:
                     if _ll_s_ds is not None:
                         _ax_zoom_ds.plot(
                             _t_births_ds[:_n_s_ds][_mask_s_ds], _lik_s_ds[_mask_s_ds],
@@ -6404,16 +6660,41 @@ def main():
                         )
                         if _pct_ll_lfc_ds is not None:
                             _ax_zoom_ds.axhline(_pct_ll_lfc_ds, color="tab:green", linestyle="--", linewidth=1.2)
-                    _zoom_bottom_ds = min(
-                        v for v in (_pct_ll_s_ds, _pct_ll_a_ds, _pct_ll_lfc_ds) if v is not None
-                    )
-                    _zoom_fin_parts_ds = []
-                    if _ll_s_ds is not None and _fin_s_ds.size > 0:
-                        _zoom_fin_parts_ds.append(_fin_s_ds)
-                    if _ll_a_ds is not None and _fin_a_ds.size > 0:
-                        _zoom_fin_parts_ds.append(_fin_a_ds)
-                    if _ll_lfc_ds is not None and _fin_lfc_ds.size > 0:
-                        _zoom_fin_parts_ds.append(_fin_lfc_ds)
+                    if _ll_fptd_ds is not None:
+                        _ax_zoom_ds.plot(
+                            _t_births_ds[:_n_fptd_ds][_mask_fptd_ds], _lik_fptd_ds[_mask_fptd_ds],
+                            label=_lbl_fptd_ds, marker="D", color="tab:red",
+                        )
+                        if _pct_ll_fptd_ds is not None:
+                            _ax_zoom_ds.axhline(_pct_ll_fptd_ds, color="tab:red", linestyle="--", linewidth=1.2)
+                    if _ll_gamma_ds is not None:
+                        _ax_zoom_ds.plot(
+                            _t_births_ds[:_n_gamma_ds][_mask_gamma_ds], _lik_gamma_ds[_mask_gamma_ds],
+                            label=_lbl_gamma_ds, marker="P", color="tab:purple",
+                        )
+                        if _pct_ll_gamma_ds is not None:
+                            _ax_zoom_ds.axhline(_pct_ll_gamma_ds, color="tab:purple", linestyle="--", linewidth=1.2)
+                    if _ll_gaussian_ds is not None:
+                        _ax_zoom_ds.plot(
+                            _t_births_ds[:_n_gaussian_ds][_mask_gaussian_ds], _lik_gaussian_ds[_mask_gaussian_ds],
+                            label=_lbl_gaussian_ds, marker="X", color="tab:brown",
+                        )
+                        if _pct_ll_gaussian_ds is not None:
+                            _ax_zoom_ds.axhline(_pct_ll_gaussian_ds, color="tab:brown", linestyle="--", linewidth=1.2)
+                    if _ll_lognormal_ds is not None:
+                        _ax_zoom_ds.plot(
+                            _t_births_ds[:_n_lognormal_ds][_mask_lognormal_ds], _lik_lognormal_ds[_mask_lognormal_ds],
+                            label=_lbl_lognormal_ds, marker="*", color="tab:pink",
+                        )
+                        if _pct_ll_lognormal_ds is not None:
+                            _ax_zoom_ds.axhline(_pct_ll_lognormal_ds, color="tab:pink", linestyle="--", linewidth=1.2)
+                    _zoom_bottom_ds = min(_all_pcts_ds)
+                    _zoom_fin_parts_ds = [
+                        arr for arr in (
+                            _fin_s_ds, _fin_a_ds, _fin_lfc_ds,
+                            _fin_fptd_ds, _fin_gamma_ds, _fin_gaussian_ds, _fin_lognormal_ds,
+                        ) if arr.size > 0
+                    ]
                     if _zoom_fin_parts_ds:
                         _all_fin_ds = np.concatenate(_zoom_fin_parts_ds)
                         _zoom_finite_ds = _all_fin_ds[np.isfinite(_all_fin_ds)]
@@ -6979,6 +7260,31 @@ def main():
                                 _ll_lfc_cells = np.full(len(_phi_lfc), np.nan)
                                 _ll_lfc_cells[_valid_lfc] = _ll_lfc_cells_valid
 
+                        _ll_fptd_cells = None
+                        if sur_fptd_main is not None and "f" in lin:
+                            try:
+                                _ll_fptd_cells = fptd_loglik_per_cell(sur_fptd_main, lin)
+                            except Exception:
+                                _ll_fptd_cells = None
+                        _ll_gamma_cells = None
+                        if sur_gamma_main is not None and "f" in lin:
+                            try:
+                                _ll_gamma_cells = gamma_loglik_per_cell(sur_gamma_main, lin)
+                            except Exception:
+                                _ll_gamma_cells = None
+                        _ll_gaussian_cells = None
+                        if sur_gaussian_main is not None and "f" in lin:
+                            try:
+                                _ll_gaussian_cells = gaussian_loglik_per_cell(sur_gaussian_main, lin)
+                            except Exception:
+                                _ll_gaussian_cells = None
+                        _ll_lognormal_cells = None
+                        if sur_lognormal_main is not None and "f" in lin:
+                            try:
+                                _ll_lognormal_cells = lognormal_loglik_per_cell(sur_lognormal_main, lin)
+                            except Exception:
+                                _ll_lognormal_cells = None
+
                         # per_cell_ll_distributions.png
                         _fig, _axes = plt.subplots(1, 2, figsize=(12, 4.5), constrained_layout=True)
                         if _ll_s_cells is not None:
@@ -7035,6 +7341,17 @@ def main():
                         _pct_ll_s = None
                         _pct_ll_a = None
                         _pct_ll_lfc = None
+                        _pct_ll_fptd = None
+                        _pct_ll_gamma = None
+                        _pct_ll_gaussian = None
+                        _pct_ll_lognormal = None
+                        _fin_s = np.array([], dtype=float)
+                        _fin_a = np.array([], dtype=float)
+                        _fin_lfc = np.array([], dtype=float)
+                        _fin_fptd = np.array([], dtype=float)
+                        _fin_gamma = np.array([], dtype=float)
+                        _fin_gaussian = np.array([], dtype=float)
+                        _fin_lognormal = np.array([], dtype=float)
                         if _ll_s_cells is not None:
                             _n_s = min(len(_t_births), len(_ll_s_cells))
                             _lik_s = _ll_s_cells[:_n_s]
@@ -7104,6 +7421,86 @@ def main():
                             )
                             if _pct_ll_lfc is not None:
                                 _ax.axhline(_pct_ll_lfc, color="tab:green", linestyle="--", linewidth=1.2)
+                        if _ll_fptd_cells is not None:
+                            _n_fptd = min(len(_t_births), len(_ll_fptd_cells))
+                            _lik_fptd = _ll_fptd_cells[:_n_fptd]
+                            _mask_fptd = np.isfinite(_lik_fptd)
+                            _fin_fptd = _ll_fptd_cells[np.isfinite(_ll_fptd_cells)]
+                            if _fin_fptd.size > 0:
+                                _pct_ll_fptd = float(np.percentile(_fin_fptd, args.ll_percentile))
+                                _lbl_fptd = (
+                                    f"fptd  (mean ll={np.mean(_fin_fptd):.2f},"
+                                    f" median ll={np.median(_fin_fptd):.2f})"
+                                )
+                            else:
+                                _pct_ll_fptd = None
+                                _lbl_fptd = "fptd"
+                            _ax.plot(
+                                _t_births[:_n_fptd][_mask_fptd], _lik_fptd[_mask_fptd],
+                                label=_lbl_fptd, marker="D", color="tab:red",
+                            )
+                            if _pct_ll_fptd is not None:
+                                _ax.axhline(_pct_ll_fptd, color="tab:red", linestyle="--", linewidth=1.2)
+                        if _ll_gamma_cells is not None:
+                            _n_gamma = min(len(_t_births), len(_ll_gamma_cells))
+                            _lik_gamma = _ll_gamma_cells[:_n_gamma]
+                            _mask_gamma = np.isfinite(_lik_gamma)
+                            _fin_gamma = _ll_gamma_cells[np.isfinite(_ll_gamma_cells)]
+                            if _fin_gamma.size > 0:
+                                _pct_ll_gamma = float(np.percentile(_fin_gamma, args.ll_percentile))
+                                _lbl_gamma = (
+                                    f"gamma  (mean ll={np.mean(_fin_gamma):.2f},"
+                                    f" median ll={np.median(_fin_gamma):.2f})"
+                                )
+                            else:
+                                _pct_ll_gamma = None
+                                _lbl_gamma = "gamma"
+                            _ax.plot(
+                                _t_births[:_n_gamma][_mask_gamma], _lik_gamma[_mask_gamma],
+                                label=_lbl_gamma, marker="P", color="tab:purple",
+                            )
+                            if _pct_ll_gamma is not None:
+                                _ax.axhline(_pct_ll_gamma, color="tab:purple", linestyle="--", linewidth=1.2)
+                        if _ll_gaussian_cells is not None:
+                            _n_gaussian = min(len(_t_births), len(_ll_gaussian_cells))
+                            _lik_gaussian = _ll_gaussian_cells[:_n_gaussian]
+                            _mask_gaussian = np.isfinite(_lik_gaussian)
+                            _fin_gaussian = _ll_gaussian_cells[np.isfinite(_ll_gaussian_cells)]
+                            if _fin_gaussian.size > 0:
+                                _pct_ll_gaussian = float(np.percentile(_fin_gaussian, args.ll_percentile))
+                                _lbl_gaussian = (
+                                    f"gaussian  (mean ll={np.mean(_fin_gaussian):.2f},"
+                                    f" median ll={np.median(_fin_gaussian):.2f})"
+                                )
+                            else:
+                                _pct_ll_gaussian = None
+                                _lbl_gaussian = "gaussian"
+                            _ax.plot(
+                                _t_births[:_n_gaussian][_mask_gaussian], _lik_gaussian[_mask_gaussian],
+                                label=_lbl_gaussian, marker="X", color="tab:brown",
+                            )
+                            if _pct_ll_gaussian is not None:
+                                _ax.axhline(_pct_ll_gaussian, color="tab:brown", linestyle="--", linewidth=1.2)
+                        if _ll_lognormal_cells is not None:
+                            _n_lognormal = min(len(_t_births), len(_ll_lognormal_cells))
+                            _lik_lognormal = _ll_lognormal_cells[:_n_lognormal]
+                            _mask_lognormal = np.isfinite(_lik_lognormal)
+                            _fin_lognormal = _ll_lognormal_cells[np.isfinite(_ll_lognormal_cells)]
+                            if _fin_lognormal.size > 0:
+                                _pct_ll_lognormal = float(np.percentile(_fin_lognormal, args.ll_percentile))
+                                _lbl_lognormal = (
+                                    f"lognormal  (mean ll={np.mean(_fin_lognormal):.2f},"
+                                    f" median ll={np.median(_fin_lognormal):.2f})"
+                                )
+                            else:
+                                _pct_ll_lognormal = None
+                                _lbl_lognormal = "lognormal"
+                            _ax.plot(
+                                _t_births[:_n_lognormal][_mask_lognormal], _lik_lognormal[_mask_lognormal],
+                                label=_lbl_lognormal, marker="*", color="tab:pink",
+                            )
+                            if _pct_ll_lognormal is not None:
+                                _ax.axhline(_pct_ll_lognormal, color="tab:pink", linestyle="--", linewidth=1.2)
 
                         _ax.set_xlabel("dimensionless time t")
                         _ax.set_ylabel("log-likelihood (per cell)")
@@ -7111,7 +7508,11 @@ def main():
                         _ax.legend(frameon=False)
                         _ax.grid(alpha=0.25, linestyle="--")
                         # Bottom subplot: zoomed-in copy of the middle subplot
-                        if _pct_ll_s is not None or _pct_ll_a is not None or _pct_ll_lfc is not None:
+                        _all_pcts = [v for v in (_pct_ll_s, _pct_ll_a, _pct_ll_lfc,
+                                                  _pct_ll_fptd, _pct_ll_gamma,
+                                                  _pct_ll_gaussian, _pct_ll_lognormal)
+                                     if v is not None]
+                        if _all_pcts:
                             if _ll_s_cells is not None:
                                 _ax_zoom.plot(
                                     _t_births[:_n_s][_mask_s], _lik_s[_mask_s],
@@ -7133,16 +7534,41 @@ def main():
                                 )
                                 if _pct_ll_lfc is not None:
                                     _ax_zoom.axhline(_pct_ll_lfc, color="tab:green", linestyle="--", linewidth=1.2)
-                            _zoom_bottom = min(
-                                v for v in (_pct_ll_s, _pct_ll_a, _pct_ll_lfc) if v is not None
-                            )
-                            _zoom_fin_parts = []
-                            if _ll_s_cells is not None and _fin_s.size > 0:
-                                _zoom_fin_parts.append(_fin_s)
-                            if _ll_a_cells is not None and _fin_a.size > 0:
-                                _zoom_fin_parts.append(_fin_a)
-                            if _ll_lfc_cells is not None and _fin_lfc.size > 0:
-                                _zoom_fin_parts.append(_fin_lfc)
+                            if _ll_fptd_cells is not None:
+                                _ax_zoom.plot(
+                                    _t_births[:_n_fptd][_mask_fptd], _lik_fptd[_mask_fptd],
+                                    label=_lbl_fptd, marker="D", color="tab:red",
+                                )
+                                if _pct_ll_fptd is not None:
+                                    _ax_zoom.axhline(_pct_ll_fptd, color="tab:red", linestyle="--", linewidth=1.2)
+                            if _ll_gamma_cells is not None:
+                                _ax_zoom.plot(
+                                    _t_births[:_n_gamma][_mask_gamma], _lik_gamma[_mask_gamma],
+                                    label=_lbl_gamma, marker="P", color="tab:purple",
+                                )
+                                if _pct_ll_gamma is not None:
+                                    _ax_zoom.axhline(_pct_ll_gamma, color="tab:purple", linestyle="--", linewidth=1.2)
+                            if _ll_gaussian_cells is not None:
+                                _ax_zoom.plot(
+                                    _t_births[:_n_gaussian][_mask_gaussian], _lik_gaussian[_mask_gaussian],
+                                    label=_lbl_gaussian, marker="X", color="tab:brown",
+                                )
+                                if _pct_ll_gaussian is not None:
+                                    _ax_zoom.axhline(_pct_ll_gaussian, color="tab:brown", linestyle="--", linewidth=1.2)
+                            if _ll_lognormal_cells is not None:
+                                _ax_zoom.plot(
+                                    _t_births[:_n_lognormal][_mask_lognormal], _lik_lognormal[_mask_lognormal],
+                                    label=_lbl_lognormal, marker="*", color="tab:pink",
+                                )
+                                if _pct_ll_lognormal is not None:
+                                    _ax_zoom.axhline(_pct_ll_lognormal, color="tab:pink", linestyle="--", linewidth=1.2)
+                            _zoom_bottom = min(_all_pcts)
+                            _zoom_fin_parts = [
+                                arr for arr in (
+                                    _fin_s, _fin_a, _fin_lfc,
+                                    _fin_fptd, _fin_gamma, _fin_gaussian, _fin_lognormal,
+                                ) if arr.size > 0
+                            ]
                             if _zoom_fin_parts:
                                 _all_fin = np.concatenate(_zoom_fin_parts)
                                 _zoom_finite = _all_fin[np.isfinite(_all_fin)]
