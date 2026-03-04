@@ -737,6 +737,12 @@ def train(args):
         if not X_parts:
             raise RuntimeError("No valid cells found in any dataset.")
 
+        # Record dataset membership for balanced sampling
+        dataset_cell_counts = [part.shape[0] for part in X_parts]
+        dataset_labels = np.concatenate([
+            np.full(n, i, dtype=np.int64) for i, n in enumerate(dataset_cell_counts)
+        ])  # shape (N,) — dataset index for each cell
+
         X = np.concatenate(X_parts, axis=0)   # (N, 14)
         T_obs = np.concatenate(T_parts, axis=0)  # (N,)
         N = X.shape[0]
@@ -796,19 +802,64 @@ def train(args):
         )
 
         train_ds = TensorDataset(Xtr_t, Ttr_t)
-        train_loader = DataLoader(
-            train_ds, batch_size=args.batch_size, shuffle=True, drop_last=False
-        )
         # Warmup DataLoader carries precomputed T_hat as a 3rd element so that
         # _warmup_loop does not need to call lr_model.predict() per batch.
         warmup_ds = TensorDataset(Xtr_t, Ttr_t, T_hat_tr)
-        warmup_loader = DataLoader(
-            warmup_ds, batch_size=args.batch_size, shuffle=True, drop_last=False
-        )
         val_ds = TensorDataset(Xva_t, Tva_t)
-        val_loader = DataLoader(
-            val_ds, batch_size=args.batch_size, shuffle=False, drop_last=False
-        )
+
+        n_datasets = len(dataset_cell_counts)
+        if args.balanced_sampling and n_datasets > 1:
+            print(f"Balanced sampling enabled: {n_datasets} datasets, each weighted equally.")
+            for i, (path, n) in enumerate(zip(args.datasets, dataset_cell_counts)):
+                print(f"  Dataset {i}: {path} — {n} cells (weight per cell: {1.0/n:.4e})")
+
+            # Training sampler
+            cell_weights_tr = np.zeros(len(idx_tr), dtype=np.float64)
+            for ds_idx in range(n_datasets):
+                mask = (dataset_labels[idx_tr] == ds_idx)
+                if mask.sum() > 0:
+                    cell_weights_tr[mask] = 1.0 / mask.sum()
+            cell_weights_tr = cell_weights_tr / cell_weights_tr.sum() if cell_weights_tr.sum() > 0 else cell_weights_tr
+
+            sampler_tr = torch.utils.data.WeightedRandomSampler(
+                weights=torch.tensor(cell_weights_tr, dtype=torch.float64),
+                num_samples=len(idx_tr),
+                replacement=True,
+            )
+            train_loader = DataLoader(
+                train_ds, batch_size=args.batch_size, sampler=sampler_tr, drop_last=False
+            )
+            warmup_loader = DataLoader(
+                warmup_ds, batch_size=args.batch_size, sampler=sampler_tr, drop_last=False
+            )
+
+            # Validation sampler
+            cell_weights_va = np.zeros(len(idx_val), dtype=np.float64)
+            for ds_idx in range(n_datasets):
+                mask = (dataset_labels[idx_val] == ds_idx)
+                if mask.sum() > 0:
+                    cell_weights_va[mask] = 1.0 / mask.sum()
+            cell_weights_va = cell_weights_va / cell_weights_va.sum() if cell_weights_va.sum() > 0 else cell_weights_va
+
+            sampler_va = torch.utils.data.WeightedRandomSampler(
+                weights=torch.tensor(cell_weights_va, dtype=torch.float64),
+                num_samples=len(idx_val),
+                replacement=True,
+            )
+            val_loader = DataLoader(
+                val_ds, batch_size=args.batch_size, sampler=sampler_va, drop_last=False
+            )
+        else:
+            print("Balanced sampling disabled (or only one dataset): using pooled uniform sampling.")
+            train_loader = DataLoader(
+                train_ds, batch_size=args.batch_size, shuffle=True, drop_last=False
+            )
+            warmup_loader = DataLoader(
+                warmup_ds, batch_size=args.batch_size, shuffle=True, drop_last=False
+            )
+            val_loader = DataLoader(
+                val_ds, batch_size=args.batch_size, shuffle=False, drop_last=False
+            )
 
     # ------------------------------------------------------------------
     # Helper: run one training loop and return (best_model, history)
@@ -1409,6 +1460,14 @@ def parse_args():
         "--no-warmup",
         action="store_true",
         help="Skip Stage 1 warm-up and go directly to NLL training.",
+    )
+    parser.add_argument(
+        "--balanced-sampling",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="If True (default), sample equally from each dataset per batch so that "
+             "small datasets are not underrepresented. Use --no-balanced-sampling to "
+             "revert to the original pooled behaviour.",
     )
     return parser.parse_args()
 
