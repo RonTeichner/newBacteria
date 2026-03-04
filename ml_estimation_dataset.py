@@ -225,11 +225,14 @@ def plot_ml_summary_from_csv(
             _ll_a = _finite(sub["ll_adder"])
             _ll_l = _finite(sub["ll_lfc"]) if "ll_lfc" in sub.columns else np.array([], dtype=float)
             _ll_f = _finite(sub["ll_fptd"]) if "ll_fptd" in sub.columns else np.array([], dtype=float)
-            if _ll_s.size > 0 or _ll_a.size > 0 or _ll_l.size > 0 or _ll_f.size > 0:
+            _ll_gm = _finite(sub["ll_gamma"])    if "ll_gamma"    in sub.columns else np.array([], dtype=float)
+            _ll_gs = _finite(sub["ll_gaussian"]) if "ll_gaussian" in sub.columns else np.array([], dtype=float)
+            _ll_ln = _finite(sub["ll_lognormal"]) if "ll_lognormal" in sub.columns else np.array([], dtype=float)
+            if _ll_s.size > 0 or _ll_a.size > 0 or _ll_l.size > 0 or _ll_f.size > 0 or _ll_gm.size > 0 or _ll_gs.size > 0 or _ll_ln.size > 0:
                 fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
 
                 # Compute common xlim from all
-                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a, _ll_l, _ll_f] if x.size > 0])
+                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a, _ll_l, _ll_f, _ll_gm, _ll_gs, _ll_ln] if x.size > 0])
                 _xlim = (float(np.min(_all_ll)), float(np.max(_all_ll)))
                 _pad = 0.03 * (_xlim[1] - _xlim[0]) if _xlim[1] > _xlim[0] else 0.5
                 _xlim = (_xlim[0] - _pad, _xlim[1] + _pad)
@@ -243,7 +246,13 @@ def plot_ml_summary_from_csv(
                     ax_pdf.hist(_ll_l, bins=30, alpha=0.7, color="tab:green", label="lfc", density=True)
                 if _ll_f.size > 0:
                     ax_pdf.hist(_ll_f, bins=30, alpha=0.7, color="tab:red", label="fptd", density=True)
-                ax_pdf.set_title(f"Percentile LL PDF — sizer vs adder vs lfc vs fptd [lineage level]{title_suffix}")
+                if _ll_gm.size > 0:
+                    ax_pdf.hist(_ll_gm, bins=30, alpha=0.7, color="tab:purple", label="gamma", density=True)
+                if _ll_gs.size > 0:
+                    ax_pdf.hist(_ll_gs, bins=30, alpha=0.7, color="tab:brown", label="gaussian", density=True)
+                if _ll_ln.size > 0:
+                    ax_pdf.hist(_ll_ln, bins=30, alpha=0.7, color="tab:pink", label="lognormal", density=True)
+                ax_pdf.set_title(f"Percentile LL PDF — sizer vs adder vs lfc vs fptd vs gamma vs gaussian vs lognormal [lineage level]{title_suffix}")
                 ax_pdf.set_xlabel("percentile log-likelihood")
                 ax_pdf.set_ylabel("density")
                 ax_pdf.set_xlim(*_xlim)
@@ -263,6 +272,15 @@ def plot_ml_summary_from_csv(
                 if _ll_f.size > 0:
                     xs_f, ys_f = _ecdf(_ll_f)
                     ax_cdf.plot(xs_f, ys_f, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
+                if _ll_gm.size > 0:
+                    xs_gm, ys_gm = _ecdf(_ll_gm)
+                    ax_cdf.plot(xs_gm, ys_gm, lw=2.0, alpha=0.9, color="tab:purple", label="gamma")
+                if _ll_gs.size > 0:
+                    xs_gs, ys_gs = _ecdf(_ll_gs)
+                    ax_cdf.plot(xs_gs, ys_gs, lw=2.0, alpha=0.9, color="tab:brown", label="gaussian")
+                if _ll_ln.size > 0:
+                    xs_ln, ys_ln = _ecdf(_ll_ln)
+                    ax_cdf.plot(xs_ln, ys_ln, lw=2.0, alpha=0.9, color="tab:pink", label="lognormal")
                 ax_cdf.set_title(f"Percentile LL CDF (ECDF) [lineage level]{title_suffix}")
                 ax_cdf.set_xlabel("percentile log-likelihood")
                 ax_cdf.set_ylabel("CDF")
