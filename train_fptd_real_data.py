@@ -2421,7 +2421,7 @@ def parse_args():
         help="Fit Lasso linear surrogates for the log-normal network after training.",
     )
     parser.add_argument(
-        "--fit-global-lognormal",
+        "--fit_global_lognormal",
         action="store_true",
         help="Fit a global log-normal to all normalised T values and compute mean log-likelihood.",
     )
