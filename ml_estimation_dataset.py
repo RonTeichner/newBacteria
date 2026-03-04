@@ -5522,8 +5522,8 @@ def main():
     ap.add_argument("--scaler-gamma", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers_gamma.npz", help="Path to the Gamma scaler file (.npz). If not provided, Gamma model is skipped.")
     ap.add_argument("--model-gaussian", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_model_gaussian.pt", help="Path to the trained Gaussian model checkpoint (.pt). If not provided, Gaussian model is skipped.")
     ap.add_argument("--scaler-gaussian", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers_gaussian.npz", help="Path to the Gaussian scaler file (.npz). If not provided, Gaussian model is skipped.")
-    ap.add_argument("--model-lognormal", default=None, help="Path to the trained LogNormal model checkpoint (.pt). If not provided, LogNormal model is skipped.")
-    ap.add_argument("--scaler-lognormal", default=None, help="Path to the LogNormal scaler file (.npz). If not provided, LogNormal model is skipped.")
+    ap.add_argument("--model-lognormal", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_model_lognormal.pt", help="Path to the trained LogNormal model checkpoint (.pt). If not provided, LogNormal model is skipped.")
+    ap.add_argument("--scaler-lognormal", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers_lognormal.npz", help="Path to the LogNormal scaler file (.npz). If not provided, LogNormal model is skipped.")
     
     ap.add_argument("--device", default="cpu", help="cpu/cuda")
     ap.add_argument("--steps", type=int, default=600)
