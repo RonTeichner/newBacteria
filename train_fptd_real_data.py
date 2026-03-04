@@ -1131,11 +1131,14 @@ def train(args):
                     mu_out, log_sigma = output_denorm[:, 0], output_denorm[:, 1]
                     mu_pred = mu_out
                     sigma_pred = torch.exp(log_sigma)
-                else:  # lognormal
+                elif dist_type == "lognormal":
                     mu_ln_out, log_sigma_ln = output_denorm[:, 0], output_denorm[:, 1]
-                    # For lognormal: E[T] = exp(mu_ln + sigma_ln^2/2), approx exp(mu_ln) for small sigma
+                    # Warmup approximation: use exp(mu_ln) as a proxy for E[T] = exp(mu_ln + sigma_ln^2/2).
+                    # The full formula is more complex; this simplified form is stable during early training.
                     mu_pred = torch.exp(mu_ln_out)
                     sigma_pred = torch.exp(log_sigma_ln)
+                else:
+                    raise ValueError(f"Unknown dist_type: {dist_type!r}")
 
                 # Clamp to [0.01, 100] to prevent exploding gradients from
                 # unbounded exponentials during early training.
