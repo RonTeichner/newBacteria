@@ -5582,7 +5582,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
         for _c in range(_n_m):
             _val = _delta[_r, _c]
             if np.isfinite(_val):
-                ax_b.text(_c, _r, f"{_val:.2f}", ha="center", va="center", fontsize=7,
+                ax_b.text(_c, _r, f"{_val:.3f}", ha="center", va="center", fontsize=7,
                           color="black")
     fig_b.tight_layout()
     fig_b.savefig(os.path.join(plot_dir, "ll_delta_heatmap.png"), dpi=dpi)
