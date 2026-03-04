@@ -51,6 +51,8 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
+from sklearn.linear_model import LinearRegression
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -777,14 +779,31 @@ def train(args):
         Ttr = T_obs[idx_tr].astype(np.float32)
         Tva = T_obs[idx_val].astype(np.float32)
 
+        # Fit linear regression once on normalized training data (for Stage 1 warm-up)
+        lr_model = LinearRegression()
+        lr_model.fit(Xtr, Ttr)
+
         Xtr_t = torch.tensor(Xtr, dtype=torch.float32, device=device)
         Ttr_t = torch.tensor(Ttr, dtype=torch.float32, device=device)
         Xva_t = torch.tensor(Xva, dtype=torch.float32, device=device)
         Tva_t = torch.tensor(Tva, dtype=torch.float32, device=device)
 
+        # Precompute LR predictions for the entire training set to avoid
+        # repeated CPU-GPU transfers during Stage 1 warm-up.
+        T_hat_tr = torch.tensor(
+            lr_model.predict(Xtr).astype(np.float32),
+            dtype=torch.float32, device=device,
+        )
+
         train_ds = TensorDataset(Xtr_t, Ttr_t)
         train_loader = DataLoader(
             train_ds, batch_size=args.batch_size, shuffle=True, drop_last=False
+        )
+        # Warmup DataLoader carries precomputed T_hat as a 3rd element so that
+        # _warmup_loop does not need to call lr_model.predict() per batch.
+        warmup_ds = TensorDataset(Xtr_t, Ttr_t, T_hat_tr)
+        warmup_loader = DataLoader(
+            warmup_ds, batch_size=args.batch_size, shuffle=True, drop_last=False
         )
         val_ds = TensorDataset(Xva_t, Tva_t)
         val_loader = DataLoader(
@@ -794,9 +813,10 @@ def train(args):
     # ------------------------------------------------------------------
     # Helper: run one training loop and return (best_model, history)
     # ------------------------------------------------------------------
-    def _train_loop(net, y_mean_t, y_scale_t, nll_fn):
+    def _train_loop(net, y_mean_t, y_scale_t, nll_fn, optimizer=None):
         """Generic training loop; nll_fn(tb, log_params) -> per-sample NLL tensor."""
-        optimizer = torch.optim.Adam(net.parameters(), lr=args.lr)
+        if optimizer is None:
+            optimizer = torch.optim.Adam(net.parameters(), lr=args.lr)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimizer, T_max=args.epochs, eta_min=0.0
         )
@@ -875,17 +895,20 @@ def train(args):
     # Helper: save training curve
     # ------------------------------------------------------------------
     def _save_curve(train_hist, val_hist, csv_path, png_path, title):
-        pd.DataFrame({
+        df_dict = {
             "epoch": np.arange(1, len(train_hist) + 1),
             "train_nll": train_hist,
-            "val_nll": val_hist,
-        }).to_csv(csv_path, index=False)
+        }
+        if val_hist:
+            df_dict["val_nll"] = val_hist
+        pd.DataFrame(df_dict).to_csv(csv_path, index=False)
         print(f"Training curve CSV saved to {csv_path}")
 
         fig, ax = plt.subplots(figsize=(8, 4))
         epochs_x = np.arange(1, len(train_hist) + 1)
         ax.plot(epochs_x, train_hist, label="train NLL")
-        ax.plot(epochs_x, val_hist,   label="val NLL")
+        if val_hist:
+            ax.plot(epochs_x, val_hist,   label="val NLL")
         ax.set_xlabel("Epoch")
         ax.set_ylabel("NLL")
         ax.set_title(title)
@@ -894,6 +917,63 @@ def train(args):
         fig.savefig(png_path, dpi=120)
         plt.close(fig)
         print(f"Training curve plot saved to {png_path}")
+
+    # ------------------------------------------------------------------
+    # Helper: MSE warm-up loop (Stage 1)
+    # ------------------------------------------------------------------
+    def _warmup_loop(net, optimizer, loader, n_epochs, dist_type, y_mean, y_scale, device):
+        """Stage 1: MSE warm-up to anchor mu/sigma to linear-regression predictions.
+
+        ``loader`` must yield ``(x_batch, t_batch, T_hat_batch)`` where
+        ``T_hat_batch`` is the precomputed linear-regression prediction.
+        """
+        net.train()
+        warmup_hist = []
+        for epoch in range(1, n_epochs + 1):
+            epoch_loss = 0.0
+            n_batches = 0
+            for xb, _tb, T_hat in loader:
+                optimizer.zero_grad()
+                # sigma_target = |1 - T_hat|: the linear-regression prediction is
+                # an estimate of the normalised division time, which is close to 1
+                # on average, so |1 - T_hat| gives a reasonable initial scale for
+                # the spread around the mean.
+                sigma_target = torch.clamp(torch.abs(1.0 - T_hat), min=1e-3)
+
+                output = net(xb)
+                output_denorm = output * y_scale + y_mean
+
+                if dist_type == "gengamma":
+                    log_a, _log_c, log_scale = output_denorm[:, 0], output_denorm[:, 1], output_denorm[:, 2]
+                    mu_pred = torch.exp(log_scale) * torch.exp(log_a)
+                    sigma_pred = torch.exp(log_scale) * torch.sqrt(torch.exp(log_a))
+                elif dist_type == "gamma":
+                    log_k, log_theta = output_denorm[:, 0], output_denorm[:, 1]
+                    mu_pred = torch.exp(log_k) * torch.exp(log_theta)
+                    sigma_pred = torch.sqrt(torch.exp(log_k)) * torch.exp(log_theta)
+                else:  # gaussian
+                    mu_out, log_sigma = output_denorm[:, 0], output_denorm[:, 1]
+                    mu_pred = mu_out
+                    sigma_pred = torch.exp(log_sigma)
+
+                # Clamp to [0.01, 100] to prevent exploding gradients from
+                # unbounded exponentials during early training.
+                mu_pred = torch.clamp(mu_pred, 0.01, 100.0)
+                sigma_pred = torch.clamp(sigma_pred, 0.01, 100.0)
+
+                loss = F.mse_loss(mu_pred, T_hat) + F.mse_loss(sigma_pred, sigma_target)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+                optimizer.step()
+
+                epoch_loss += loss.item()
+                n_batches += 1
+
+            avg_loss = epoch_loss / max(1, n_batches)
+            warmup_hist.append(avg_loss)
+            print(f"[Stage 1 - Warmup] Epoch {epoch}/{n_epochs}: loss={avg_loss:.6g}")
+
+        return warmup_hist
 
     # ==================================================================
     # 4a.  Gengamma model
@@ -933,9 +1013,24 @@ def train(args):
             dropout=args.dropout,
             out_dim=3,
         ).to(device)
-        print("Training gengamma model ...")
+        optimizer_gg = torch.optim.Adam(model_gg.parameters(), lr=args.lr)
+        if not args.no_warmup and args.warmup_epochs > 0:
+            print(f"[Stage 1 - Warmup] MSE warm-up for {args.warmup_epochs} epochs (gengamma) ...")
+            warmup_hist_gg = _warmup_loop(
+                model_gg, optimizer_gg, warmup_loader,
+                n_epochs=args.warmup_epochs, dist_type="gengamma",
+                y_mean=y_mean_t3, y_scale=y_scale_t3, device=device,
+            )
+            _save_curve(
+                warmup_hist_gg, [],
+                os.path.join(args.outdir, "warmup_curve_gengamma.csv"),
+                os.path.join(args.outdir, "warmup_curve_gengamma.png"),
+                "Warm-up MSE curve — Gengamma",
+            )
+            print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
+        print("[Stage 2 - NLL] Training gengamma model ...")
         model_gg, train_hist_gg, val_hist_gg, best_val_nll_gg = _train_loop(
-            model_gg, y_mean_t3, y_scale_t3, _gg_nll
+            model_gg, y_mean_t3, y_scale_t3, _gg_nll, optimizer=optimizer_gg
         )
 
         torch.save(
@@ -1022,9 +1117,24 @@ def train(args):
             dropout=args.dropout,
             out_dim=2,
         ).to(device)
-        print("Training gamma model ...")
+        optimizer_gamma = torch.optim.Adam(model_gamma.parameters(), lr=args.lr)
+        if not args.no_warmup and args.warmup_epochs > 0:
+            print(f"[Stage 1 - Warmup] MSE warm-up for {args.warmup_epochs} epochs (gamma) ...")
+            warmup_hist_g = _warmup_loop(
+                model_gamma, optimizer_gamma, warmup_loader,
+                n_epochs=args.warmup_epochs, dist_type="gamma",
+                y_mean=y_mean_t2, y_scale=y_scale_t2, device=device,
+            )
+            _save_curve(
+                warmup_hist_g, [],
+                os.path.join(args.outdir, "warmup_curve_gamma.csv"),
+                os.path.join(args.outdir, "warmup_curve_gamma.png"),
+                "Warm-up MSE curve — Gamma",
+            )
+            print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
+        print("[Stage 2 - NLL] Training gamma model ...")
         model_gamma, train_hist_g, val_hist_g, _ = _train_loop(
-            model_gamma, y_mean_t2, y_scale_t2, _gamma_nll
+            model_gamma, y_mean_t2, y_scale_t2, _gamma_nll, optimizer=optimizer_gamma
         )
 
         torch.save(
@@ -1111,9 +1221,24 @@ def train(args):
             dropout=args.dropout,
             out_dim=2,
         ).to(device)
-        print("Training gaussian model ...")
+        optimizer_gaussian = torch.optim.Adam(model_gaussian.parameters(), lr=args.lr)
+        if not args.no_warmup and args.warmup_epochs > 0:
+            print(f"[Stage 1 - Warmup] MSE warm-up for {args.warmup_epochs} epochs (gaussian) ...")
+            warmup_hist_gs = _warmup_loop(
+                model_gaussian, optimizer_gaussian, warmup_loader,
+                n_epochs=args.warmup_epochs, dist_type="gaussian",
+                y_mean=y_mean_t2, y_scale=y_scale_t2, device=device,
+            )
+            _save_curve(
+                warmup_hist_gs, [],
+                os.path.join(args.outdir, "warmup_curve_gaussian.csv"),
+                os.path.join(args.outdir, "warmup_curve_gaussian.png"),
+                "Warm-up MSE curve — Gaussian",
+            )
+            print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
+        print("[Stage 2 - NLL] Training gaussian model ...")
         model_gaussian, train_hist_gs, val_hist_gs, _ = _train_loop(
-            model_gaussian, y_mean_t2, y_scale_t2, _gaussian_nll
+            model_gaussian, y_mean_t2, y_scale_t2, _gaussian_nll, optimizer=optimizer_gaussian
         )
 
         torch.save(
@@ -1270,6 +1395,17 @@ def parse_args():
         ),
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--warmup-epochs",
+        type=int,
+        default=50,
+        help="Number of MSE warm-up epochs before NLL training. Default: 50",
+    )
+    parser.add_argument(
+        "--no-warmup",
+        action="store_true",
+        help="Skip Stage 1 warm-up and go directly to NLL training.",
+    )
     return parser.parse_args()
 
 
