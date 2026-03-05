@@ -57,7 +57,7 @@ import pandas as pd
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from sklearn.linear_model import LassoCV, LinearRegression
+from sklearn.linear_model import Lasso, LassoCV, LinearRegression
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -1969,13 +1969,12 @@ def train(args):
 def fit_lasso_surrogate(args):
     """Fit Lasso linear surrogates for the log-normal MLP network.
 
-    Loads the already-trained log-normal network and its scalers from
-    ``args.outdir``, runs all cells through the network to obtain the two
-    targets (``mu_ln`` = ``log_params[:, 0]`` and ``log_sigma_ln`` =
-    ``log_params[:, 1]``), fits two independent ``LassoCV`` models (one per
-    target) in the same standardised feature space the network sees, and
-    saves a summary JSON to
-    ``<args.outdir>/lognormal_lasso_surrogate.json``.
+    Reads the best OLS feature combo from ``lognormal_ols_surrogate.json``,
+    loads the already-trained log-normal network, applies the same
+    ``trim_keep_frac`` trimming used by ``fit_ols_surrogate``, then sweeps
+    a log-spaced grid of Lasso regularisation values over the 7-column
+    OLS feature sub-matrix.  Saves a figure showing the regularisation path
+    and a JSON summary.
 
     Parameters
     ----------
@@ -1983,7 +1982,30 @@ def fit_lasso_surrogate(args):
         Must supply ``args.outdir``, ``args.datasets``, and
         ``args.alpha_cap``.  The ``args.batch_size`` attribute is used for
         memory-efficient inference; if absent it defaults to 512.
+        ``args.trim_keep_frac`` controls which fraction of cells (by network
+        log-likelihood) is kept; defaults to 1.0.
     """
+    _LOG_2PI_NP = float(np.log(2.0 * np.pi))
+    _EPSILON = 1e-12
+
+    # ------------------------------------------------------------------
+    # 1.  Read the best OLS combo
+    # ------------------------------------------------------------------
+    ols_json_path = os.path.join(args.outdir, "lognormal_ols_surrogate.json")
+    if not os.path.exists(ols_json_path):
+        raise FileNotFoundError(
+            f"OLS surrogate JSON not found: {ols_json_path}\n"
+            "Run fit_ols_surrogate(args) first before calling fit_lasso_surrogate."
+        )
+    with open(ols_json_path, "r") as fh:
+        ols_data = json.load(fh)
+    best_combo = ols_data["best_combo"]
+    selected_col_indices = best_combo["selected_col_indices"]   # list of 7 ints
+    selected_feature_names = best_combo["feature_selection"]    # list of 7 names
+
+    # ------------------------------------------------------------------
+    # 2.  Load the trained network and its scalers
+    # ------------------------------------------------------------------
     model_path   = os.path.join(args.outdir, "fptd_real_model_lognormal.pt")
     scaler_path  = os.path.join(args.outdir, "fptd_real_scalers_lognormal.npz")
 
@@ -1998,9 +2020,6 @@ def fit_lasso_surrogate(args):
             "Run train(args) first to train and save the log-normal network."
         )
 
-    # ------------------------------------------------------------------
-    # 1.  Load the trained network and its scalers
-    # ------------------------------------------------------------------
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     ckpt = torch.load(model_path, map_location=device)
@@ -2020,36 +2039,32 @@ def fit_lasso_surrogate(args):
     y_mean    = scalers["y_mean"].astype(np.float64)
     y_scale   = scalers["y_scale"].astype(np.float64)
 
-    feature_names = [
-        "f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
-        "xb_prev_norm", "log_xb_prev_norm",
-        "xd_prev_norm", "log_xd_prev_norm", "alpha_prev", "log_alpha_prev",
-        "T_prev", "log_T_prev",
-    ]
-
     # ------------------------------------------------------------------
-    # 2.  Load all datasets and build the full feature matrix
+    # 3.  Load all datasets and build the full feature matrix
     # ------------------------------------------------------------------
     alpha_cap = getattr(args, "alpha_cap", 50.0)
     X_parts: List[np.ndarray] = []
+    T_parts: List[np.ndarray] = []
     for path in args.datasets:
         obs, _gt, _ids = load_observations_and_gt(path)
         obs_n, _U0, _T0 = normalize_dataset(obs)
-        X_i, _T_i = extract_cells(obs_n, alpha_cap=alpha_cap)
+        X_i, T_i = extract_cells(obs_n, alpha_cap=alpha_cap)
         if X_i.shape[0] == 0:
             print(f"[WARN fit_lasso_surrogate] No valid cells in {path}, skipping.")
             continue
         X_parts.append(X_i)
+        T_parts.append(T_i)
 
     if not X_parts:
         raise RuntimeError("fit_lasso_surrogate: no valid cells found in any dataset.")
 
-    X = np.concatenate(X_parts, axis=0).astype(np.float64)   # (N, 14)
-    N = X.shape[0]
+    X     = np.concatenate(X_parts,  axis=0).astype(np.float64)   # (N, 14)
+    T_all = np.concatenate(T_parts,  axis=0).astype(np.float64)   # (N,)
+    N     = X.shape[0]
     print(f"fit_lasso_surrogate: total cells = {N}")
 
     # ------------------------------------------------------------------
-    # 3.  Run the network batch-wise to collect raw outputs, then de-standardise
+    # 4.  Run the network batch-wise to get log_params (N, 2)
     # ------------------------------------------------------------------
     batch_size = getattr(args, "batch_size", 512)
 
@@ -2065,94 +2080,157 @@ def fit_lasso_surrogate(args):
                 X[start : start + batch_size], dtype=torch.float32, device=device
             )
             X_scaled_batch = (X_batch - x_mean_t) / x_scale_t
-            y_hat = model(X_scaled_batch)                        # (B, 2), scaled
-            log_params_batch = y_hat * y_scale_t + y_mean_t     # (B, 2), de-standardised
+            y_hat = model(X_scaled_batch)
+            log_params_batch = y_hat * y_scale_t + y_mean_t
             all_log_params.append(log_params_batch.cpu().numpy())
 
     log_params = np.concatenate(all_log_params, axis=0)  # (N, 2)
 
-    target_0 = log_params[:, 0]   # mu_ln
-    target_1 = log_params[:, 1]   # log_sigma_ln
+    # ------------------------------------------------------------------
+    # 4b.  Apply trim_keep_frac trimming via network log-likelihood
+    # ------------------------------------------------------------------
+    mu_ln_net    = log_params[:, 0]
+    sigma_ln_net = np.exp(log_params[:, 1])
+    log_T        = np.log(np.maximum(T_all, _EPSILON))
+    network_ll_per_cell = (
+        -log_T
+        - 0.5 * _LOG_2PI_NP
+        - np.log(np.maximum(sigma_ln_net, _EPSILON))
+        - 0.5 * ((log_T - mu_ln_net) / np.maximum(sigma_ln_net, _EPSILON)) ** 2
+    )
+
+    trim_keep_frac = getattr(args, "trim_keep_frac", 1.0)
+    k_keep = max(1, int(N * trim_keep_frac))
+    sorted_ll_idx = np.argsort(network_ll_per_cell)[::-1]
+    keep_idx = np.sort(sorted_ll_idx[:k_keep])
+
+    X_keep = X[keep_idx]
+    T_keep = T_all[keep_idx]
+    print(
+        f"fit_lasso_surrogate: trim_keep_frac={trim_keep_frac:.3f} "
+        f"→ keeping {k_keep}/{N} cells"
+    )
 
     # ------------------------------------------------------------------
-    # 4.  Standardise inputs in the same space the network sees
+    # 5.  Build the 7-column feature sub-matrix
     # ------------------------------------------------------------------
-    X_scaled = (X - x_mean) / x_scale   # (N, 14)
-
-    # ------------------------------------------------------------------
-    # 5.  Fit two independent LassoCV regressions
-    # ------------------------------------------------------------------
-    results = {}
-    for target_name, target_vec, target_desc in [
-        (
-            "mu_ln",
-            target_0,
-            "mu_ln  (= log_params[:, 0] = network_output_scaled * y_scale[0] + y_mean[0])",
-        ),
-        (
-            "log_sigma_ln",
-            target_1,
-            "log_sigma_ln  (= log_params[:, 1] = network_output_scaled * y_scale[1] + y_mean[1])",
-        ),
-    ]:
-        print(f"\nfit_lasso_surrogate: fitting LassoCV for target '{target_name}' ...")
-        lasso = LassoCV(cv=5, max_iter=10000)
-        lasso.fit(X_scaled, target_vec)
-
-        y_pred   = lasso.predict(X_scaled)
-        ss_res   = float(np.sum((target_vec - y_pred) ** 2))
-        ss_tot   = float(np.sum((target_vec - np.mean(target_vec)) ** 2))
-        r2       = 1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan")
-        rmse     = float(np.sqrt(np.mean((target_vec - y_pred) ** 2)))
-
-        nonzero_mask    = lasso.coef_ != 0.0
-        nonzero_features = [
-            {"feature": feature_names[j], "coefficient": float(lasso.coef_[j])}
-            for j in range(len(feature_names))
-            if nonzero_mask[j]
-        ]
-
-        print(f"  selected lasso_alpha : {lasso.alpha_:.6g}")
-        print(f"  R²  (full dataset)   : {r2:.6f}")
-        print(f"  RMSE (full dataset)  : {rmse:.6g}")
-        print(f"  Non-zero coefficients ({int(nonzero_mask.sum())}/{len(feature_names)}):")
-        for entry in nonzero_features:
-            print(f"    {entry['feature']:25s}  {entry['coefficient']:.6g}")
-
-        results[target_name] = {
-            "target": target_desc,
-            "lasso_alpha": float(lasso.alpha_),
-            "intercept": float(lasso.intercept_),
-            "coefficients": {feature_names[j]: float(lasso.coef_[j]) for j in range(len(feature_names))},
-            "nonzero_features": nonzero_features,
-            "r2_full": r2,
-            "rmse_full": rmse,
-        }
+    X_scaled_full = (X_keep - x_mean) / x_scale   # (k_keep, 14)  float64
+    X_sub = X_scaled_full[:, selected_col_indices]  # (k_keep, 7)
 
     # ------------------------------------------------------------------
-    # 6.  Save to JSON
+    # 6.  Lasso targets from network predictions on kept cells
+    # ------------------------------------------------------------------
+    log_params_keep = log_params[keep_idx]   # (k_keep, 2)
+    target_mu    = log_params_keep[:, 0]     # mu_ln
+    target_sigma = log_params_keep[:, 1]     # log_sigma_ln
+
+    # ------------------------------------------------------------------
+    # 7.  Sweep Lasso alpha grid
+    # ------------------------------------------------------------------
+    alpha_grid = np.logspace(-5, 1, 60)
+
+    # Network mean LL over kept cells (reference line)
+    log_T_keep = np.log(np.maximum(T_keep, _EPSILON))
+    sigma_ln_keep = np.exp(log_params_keep[:, 1])
+    network_ll_keep = (
+        -log_T_keep
+        - 0.5 * _LOG_2PI_NP
+        - np.log(np.maximum(sigma_ln_keep, _EPSILON))
+        - 0.5 * ((log_T_keep - log_params_keep[:, 0]) / np.maximum(sigma_ln_keep, _EPSILON)) ** 2
+    )
+    network_mean_ll = float(np.mean(network_ll_keep))
+
+    sweep_results = []
+    for alpha_val in alpha_grid:
+        lasso_mu    = Lasso(alpha=alpha_val, max_iter=10000)
+        lasso_sigma = Lasso(alpha=alpha_val, max_iter=10000)
+        lasso_mu.fit(X_sub, target_mu)
+        lasso_sigma.fit(X_sub, target_sigma)
+
+        n_total_nonzero_coefs = int(
+            (lasso_mu.coef_ != 0).sum() + (lasso_sigma.coef_ != 0).sum()
+        )
+
+        mu_pred    = lasso_mu.predict(X_sub)
+        sigma_pred = np.exp(lasso_sigma.predict(X_sub))
+        sigma_pred = np.maximum(sigma_pred, _EPSILON)
+        lasso_ll_per_cell = (
+            -log_T_keep
+            - 0.5 * _LOG_2PI_NP
+            - np.log(sigma_pred)
+            - 0.5 * ((log_T_keep - mu_pred) / sigma_pred) ** 2
+        )
+        lasso_mean_ll = float(np.mean(lasso_ll_per_cell))
+
+        active_input_mask = (lasso_mu.coef_ != 0) | (lasso_sigma.coef_ != 0)
+        n_active_inputs = int(active_input_mask.sum())
+
+        sweep_results.append(
+            (float(alpha_val), lasso_mean_ll, n_active_inputs, n_total_nonzero_coefs)
+        )
+
+    # ------------------------------------------------------------------
+    # 8.  Print summary table
+    # ------------------------------------------------------------------
+    print(f"\n{'alpha':>12s}  {'mean_ll':>12s}  {'n_active_inputs':>15s}  {'n_nonzero_coefs':>15s}")
+    print("-" * 60)
+    for alpha_val, mean_ll, n_active, n_nz in sweep_results:
+        print(f"{alpha_val:12.5g}  {mean_ll:12.6f}  {n_active:15d}  {n_nz:15d}")
+
+    # ------------------------------------------------------------------
+    # 9.  Save figure
+    # ------------------------------------------------------------------
+    alphas   = [r[0] for r in sweep_results]
+    mean_lls = [r[1] for r in sweep_results]
+    n_actives = [r[2] for r in sweep_results]
+
+    fig, (ax_top, ax_bot) = plt.subplots(2, 1, sharex=True, figsize=(8, 6))
+
+    ax_top.semilogx(alphas, mean_lls, label="Lasso mean LL")
+    ax_top.axhline(network_mean_ll, linestyle="--", color="gray", label="Network mean LL")
+    ax_top.set_ylabel("Mean log-likelihood")
+    ax_top.legend()
+
+    ax_bot.semilogx(alphas, n_actives)
+    ax_bot.set_ylabel("# active input features")
+    ax_bot.set_xlabel("Lasso alpha")
+
+    fig.suptitle("Lasso surrogate path — log-normal model")
+    fig.tight_layout()
+    fig_path = os.path.join(args.outdir, "lasso_surrogate_path.png")
+    fig.savefig(fig_path, dpi=120)
+    plt.close(fig)
+    print(f"fit_lasso_surrogate: figure saved to {fig_path}")
+
+    # ------------------------------------------------------------------
+    # 10.  Save results to JSON
     # ------------------------------------------------------------------
     output = {
         "description": (
-            "Lasso linear surrogate for the log-normal MLP network. "
-            "Operates on standardised inputs (x_mean/x_scale from network scalers). "
-            "Targets are the de-standardised network outputs log_params "
-            "(= network_output_scaled * y_scale + y_mean), i.e. mu_ln and log_sigma_ln "
-            "in the original parameter space."
+            "Lasso surrogate path sweep for the log-normal MLP, "
+            "using the best OLS feature combination."
         ),
-        "feature_names": feature_names,
+        "ols_json": ols_json_path,
+        "selected_col_indices": selected_col_indices,
+        "selected_feature_names": selected_feature_names,
+        "trim_keep_frac": trim_keep_frac,
+        "k_keep": k_keep,
+        "N_total": N,
+        "network_mean_ll_keep": network_mean_ll,
+        "alpha_grid": [r[0] for r in sweep_results],
+        "mean_ll": [r[1] for r in sweep_results],
+        "n_active_inputs": [r[2] for r in sweep_results],
+        "n_nonzero_coefs": [r[3] for r in sweep_results],
         "x_mean": x_mean.tolist(),
         "x_scale": x_scale.tolist(),
         "y_mean": y_mean.tolist(),
         "y_scale": y_scale.tolist(),
-        "mu_ln": results["mu_ln"],
-        "log_sigma_ln": results["log_sigma_ln"],
     }
 
     out_path = os.path.join(args.outdir, "lognormal_lasso_surrogate.json")
     with open(out_path, "w") as fh:
         json.dump(output, fh, indent=2)
-    print(f"\nfit_lasso_surrogate: results saved to {out_path}")
+    print(f"fit_lasso_surrogate: results saved to {out_path}")
 
     return output
 
