@@ -231,11 +231,12 @@ def plot_ml_summary_from_csv(
             _ll_ln = _finite(sub["ll_lognormal"]) if "ll_lognormal" in sub.columns else np.array([], dtype=float)
             _ll_ln_lc = _finite(sub["ll_lognormal_lasso_C"]) if "ll_lognormal_lasso_C" in sub.columns else np.array([], dtype=float)
             _ll_ln_ols_c = _finite(sub["ll_lognormal_ols_C"]) if "ll_lognormal_ols_C" in sub.columns else np.array([], dtype=float)
-            if _ll_s.size > 0 or _ll_a.size > 0 or _ll_l.size > 0 or _ll_f.size > 0 or _ll_gm.size > 0 or _ll_gs.size > 0 or _ll_ln.size > 0 or _ll_ln_lc.size > 0 or _ll_ln_ols_c.size > 0:
+            _ll_ln_red = _finite(sub["ll_lognormal_reduced"]) if "ll_lognormal_reduced" in sub.columns else np.array([], dtype=float)
+            if _ll_s.size > 0 or _ll_a.size > 0 or _ll_l.size > 0 or _ll_f.size > 0 or _ll_gm.size > 0 or _ll_gs.size > 0 or _ll_ln.size > 0 or _ll_ln_lc.size > 0 or _ll_ln_ols_c.size > 0 or _ll_ln_red.size > 0:
                 fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
 
                 # Compute common xlim from all
-                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a, _ll_l, _ll_f, _ll_gm, _ll_gs, _ll_ln, _ll_ln_lc, _ll_ln_ols_c] if x.size > 0])
+                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a, _ll_l, _ll_f, _ll_gm, _ll_gs, _ll_ln, _ll_ln_lc, _ll_ln_ols_c, _ll_ln_red] if x.size > 0])
                 _xlim = (float(np.min(_all_ll)), float(np.max(_all_ll)))
                 _pad = 0.03 * (_xlim[1] - _xlim[0]) if _xlim[1] > _xlim[0] else 0.5
                 _xlim = (_xlim[0] - _pad, _xlim[1] + _pad)
@@ -259,6 +260,8 @@ def plot_ml_summary_from_csv(
                     ax_pdf.hist(_ll_ln_lc, bins=30, alpha=0.7, color="tab:cyan", label="lognormal_lasso_C", density=True)
                 if _ll_ln_ols_c.size > 0:
                     ax_pdf.hist(_ll_ln_ols_c, bins=30, alpha=0.7, color="tab:olive", label="lognormal_ols_C", density=True)
+                if _ll_ln_red.size > 0:
+                    ax_pdf.hist(_ll_ln_red, bins=30, alpha=0.7, color="tab:pink", label="lognormal_reduced", density=True)
                 ax_pdf.set_title(f"Percentile LL PDF — sizer vs adder vs lfc vs fptd vs gamma vs gaussian vs lognormal [lineage level]{title_suffix}")
                 ax_pdf.set_xlabel("percentile log-likelihood")
                 ax_pdf.set_ylabel("density")
@@ -294,6 +297,9 @@ def plot_ml_summary_from_csv(
                 if _ll_ln_ols_c.size > 0:
                     xs_ln_ols_c, ys_ln_ols_c = _ecdf(_ll_ln_ols_c)
                     ax_cdf.plot(xs_ln_ols_c, ys_ln_ols_c, lw=2.0, alpha=0.9, color="tab:olive", label="lognormal_ols_C")
+                if _ll_ln_red.size > 0:
+                    xs_ln_red, ys_ln_red = _ecdf(_ll_ln_red)
+                    ax_cdf.plot(xs_ln_red, ys_ln_red, lw=2.0, alpha=0.9, color="tab:pink", label="lognormal_reduced")
                 ax_cdf.set_title(f"Percentile LL CDF (ECDF) [lineage level]{title_suffix}")
                 ax_cdf.set_xlabel("percentile log-likelihood")
                 ax_cdf.set_ylabel("CDF")
@@ -857,6 +863,7 @@ def plot_per_cell_ll_distributions_dataset_level(
     scaler_lognormal: str | None = None,
     sur_lasso_ln: "SurrogateLassoLogNormal | None" = None,
     sur_ols_ln: "SurrogateLassoLogNormal | None" = None,
+    sur_lognormal_red: "SurrogateLogNormal | None" = None,
 ) -> str:
     df = pd.read_csv(results_csv_path)
 
@@ -912,6 +919,7 @@ def plot_per_cell_ll_distributions_dataset_level(
     pooled_lognormal = []
     pooled_lognormal_lasso_C = []
     pooled_lognormal_ols_C = []
+    pooled_lognormal_red = []
 
     def _safe_name(s: str) -> str:
         return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
@@ -1132,6 +1140,36 @@ def plot_per_cell_ll_distributions_dataset_level(
                 print(f"[plot_per_cell_ll_distributions] OlsLogNormal-C error for {ds_name}: {_ef}")
                 per_lognormal_ols_C = np.array([], dtype=float)
 
+        per_lognormal_red = np.array([], dtype=float)
+        if sur_lognormal_red is not None:
+            try:
+                _obs_ln_red, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_ln_red, _, _ = normalize_dataset(_obs_ln_red)
+                _lognormal_red_parts = []
+                for _i in range(_obs_ln_red.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_ln_red, _, _ = normalize_dataset(_obs_ln_red[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_ln_red = lineage_tensors(_obs_n_lin_ln_red[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_ln_red = lineage_tensors(_obs_n_ln_red[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if _lin_ln_red:
+                        _ll_ln_red = lognormal_reduced_loglik_per_cell(sur_lognormal_red, _lin_ln_red)
+                        _fin_ln_red = _ll_ln_red[np.isfinite(_ll_ln_red)]
+                        if _fin_ln_red.size > 0:
+                            _lognormal_red_parts.append(_fin_ln_red)
+                if _lognormal_red_parts:
+                    per_lognormal_red = np.concatenate(_lognormal_red_parts)
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_lognormal_red.size > max_cells_per_dataset:
+                        _idx_ln_red = rng.choice(per_lognormal_red.size, size=max_cells_per_dataset, replace=False)
+                        per_lognormal_red = per_lognormal_red[_idx_ln_red]
+            except Exception as _ef:
+                print(f"[plot_per_cell_ll_distributions] LogNormal-Reduced error for {ds_name}: {_ef}")
+                per_lognormal_red = np.array([], dtype=float)
+
         if per_s.size:
             pooled_sizer.append(per_s)
         if per_a.size:
@@ -1148,10 +1186,12 @@ def plot_per_cell_ll_distributions_dataset_level(
             pooled_lognormal_lasso_C.append(per_lognormal_lasso_C)
         if per_lognormal_ols_C.size:
             pooled_lognormal_ols_C.append(per_lognormal_ols_C)
+        if per_lognormal_red.size:
+            pooled_lognormal_red.append(per_lognormal_red)
 
         union = np.concatenate(
-            [x for x in [per_s, per_a, per_fptd, per_gamma, per_gaussian, per_lognormal, per_lognormal_lasso_C, per_lognormal_ols_C] if x.size > 0]
-        ) if (per_s.size or per_a.size or per_fptd.size or per_gamma.size or per_gaussian.size or per_lognormal.size or per_lognormal_lasso_C.size or per_lognormal_ols_C.size) else np.array([])
+            [x for x in [per_s, per_a, per_fptd, per_gamma, per_gaussian, per_lognormal, per_lognormal_lasso_C, per_lognormal_ols_C, per_lognormal_red] if x.size > 0]
+        ) if (per_s.size or per_a.size or per_fptd.size or per_gamma.size or per_gaussian.size or per_lognormal.size or per_lognormal_lasso_C.size or per_lognormal_ols_C.size or per_lognormal_red.size) else np.array([])
         xlim = _xlim_from_pooled(union, q=q_xlim) if union.size else None
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
@@ -1220,7 +1260,8 @@ def plot_per_cell_ll_distributions_dataset_level(
     pooled_ln = np.concatenate(pooled_lognormal) if pooled_lognormal else np.array([], dtype=float)
     pooled_ln_lc = np.concatenate(pooled_lognormal_lasso_C) if pooled_lognormal_lasso_C else np.array([], dtype=float)
     pooled_ln_ols_c = np.concatenate(pooled_lognormal_ols_C) if pooled_lognormal_ols_C else np.array([], dtype=float)
-    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_fp, pooled_gm, pooled_gs, pooled_ln, pooled_ln_lc, pooled_ln_ols_c] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_fp.size or pooled_gm.size or pooled_gs.size or pooled_ln.size or pooled_ln_lc.size or pooled_ln_ols_c.size) else np.array([], dtype=float)
+    pooled_ln_red = np.concatenate(pooled_lognormal_red) if pooled_lognormal_red else np.array([], dtype=float)
+    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_fp, pooled_gm, pooled_gs, pooled_ln, pooled_ln_lc, pooled_ln_ols_c, pooled_ln_red] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_fp.size or pooled_gm.size or pooled_gs.size or pooled_ln.size or pooled_ln_lc.size or pooled_ln_ols_c.size or pooled_ln_red.size) else np.array([], dtype=float)
     xlim = _xlim_from_pooled(union, q=q_xlim) if union.size else None
 
     if union.size:
@@ -1294,6 +1335,7 @@ def plot_per_cell_ll_overlay_dataset_level(
     scaler_lognormal: str | None = None,
     sur_lasso_ln: "SurrogateLassoLogNormal | None" = None,
     sur_ols_ln: "SurrogateLassoLogNormal | None" = None,
+    sur_lognormal_red: "SurrogateLogNormal | None" = None,
 ) -> str:
     """
     (6) Per-cell LL overlay (sizer vs adder)
@@ -1352,6 +1394,7 @@ def plot_per_cell_ll_overlay_dataset_level(
     pooled_lognormal = []
     pooled_lognormal_lasso_C = []
     pooled_lognormal_ols_C = []
+    pooled_lognormal_red = []
 
     def _safe_name(s: str) -> str:
         return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
@@ -1627,6 +1670,36 @@ def plot_per_cell_ll_overlay_dataset_level(
                 print(f"[WARN] OlsLogNormal-C per-cell LL failed for {ds_name}: {_ef}")
                 per_lognormal_ols_C_ds = np.array([], dtype=float)
 
+        per_lognormal_red_ds = np.array([], dtype=float)
+        if sur_lognormal_red is not None:
+            try:
+                _obs_ln_red_ov, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_ln_red_ov, _, _ = normalize_dataset(_obs_ln_red_ov)
+                _lognormal_red_ov_parts = []
+                for _i in range(_obs_ln_red_ov.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_ln_red_ov, _, _ = normalize_dataset(_obs_ln_red_ov[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_ov_ln_red = lineage_tensors(_obs_n_lin_ln_red_ov[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_ov_ln_red = lineage_tensors(_obs_n_ln_red_ov[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if _lin_ov_ln_red:
+                        _ll_ov_ln_red = lognormal_reduced_loglik_per_cell(sur_lognormal_red, _lin_ov_ln_red)
+                        _fin_ov_ln_red = _ll_ov_ln_red[np.isfinite(_ll_ov_ln_red)]
+                        if _fin_ov_ln_red.size > 0:
+                            _lognormal_red_ov_parts.append(_fin_ov_ln_red)
+                if _lognormal_red_ov_parts:
+                    per_lognormal_red_ds = np.concatenate(_lognormal_red_ov_parts)
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_lognormal_red_ds.size > max_cells_per_dataset:
+                        _idx_ov_ln_red = rng.choice(per_lognormal_red_ds.size, size=max_cells_per_dataset, replace=False)
+                        per_lognormal_red_ds = per_lognormal_red_ds[_idx_ov_ln_red]
+            except Exception as _ef:
+                print(f"[WARN] LogNormal-Reduced per-cell LL failed for {ds_name}: {_ef}")
+                per_lognormal_red_ds = np.array([], dtype=float)
+
         if per_s.size:
             pooled_s.append(per_s)
         if per_a.size:
@@ -1645,9 +1718,11 @@ def plot_per_cell_ll_overlay_dataset_level(
             pooled_lognormal_lasso_C.append(per_lognormal_lasso_C_ds)
         if per_lognormal_ols_C_ds.size:
             pooled_lognormal_ols_C.append(per_lognormal_ols_C_ds)
+        if per_lognormal_red_ds.size:
+            pooled_lognormal_red.append(per_lognormal_red_ds)
 
         xlim = _xlim_from_data_union(
-            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) + ([per_fptd_ds] if per_fptd_ds.size > 0 else []) + ([per_gamma_ds] if per_gamma_ds.size > 0 else []) + ([per_gaussian_ds] if per_gaussian_ds.size > 0 else []) + ([per_lognormal_ds] if per_lognormal_ds.size > 0 else []) + ([per_lognormal_lasso_C_ds] if per_lognormal_lasso_C_ds.size > 0 else []) + ([per_lognormal_ols_C_ds] if per_lognormal_ols_C_ds.size > 0 else []) if x.size > 0],
+            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) + ([per_fptd_ds] if per_fptd_ds.size > 0 else []) + ([per_gamma_ds] if per_gamma_ds.size > 0 else []) + ([per_gaussian_ds] if per_gaussian_ds.size > 0 else []) + ([per_lognormal_ds] if per_lognormal_ds.size > 0 else []) + ([per_lognormal_lasso_C_ds] if per_lognormal_lasso_C_ds.size > 0 else []) + ([per_lognormal_ols_C_ds] if per_lognormal_ols_C_ds.size > 0 else []) + ([per_lognormal_red_ds] if per_lognormal_red_ds.size > 0 else []) if x.size > 0],
             q=q_xlim,
         )
         if xlim is not None:
@@ -1679,6 +1754,8 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_pdf.hist(per_lognormal_lasso_C_ds, bins=bins, density=True, alpha=0.45, color="tab:cyan", label=f"lognormal_lasso_C (n={per_lognormal_lasso_C_ds.size})", range=_hist_range)
         if per_lognormal_ols_C_ds.size:
             ax_pdf.hist(per_lognormal_ols_C_ds, bins=bins, density=True, alpha=0.45, color="tab:olive", label=f"lognormal_ols_C (n={per_lognormal_ols_C_ds.size})", range=_hist_range)
+        if per_lognormal_red_ds.size:
+            ax_pdf.hist(per_lognormal_red_ds, bins=bins, density=True, alpha=0.45, color="tab:pink", label=f"lognormal_reduced (n={per_lognormal_red_ds.size})", range=_hist_range)
         ax_pdf.set_title("Per-cell log-likelihood PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1713,6 +1790,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         if per_lognormal_ols_C_ds.size:
             xs, ys = _ecdf(per_lognormal_ols_C_ds)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:olive", label="lognormal_ols_C")
+        if per_lognormal_red_ds.size:
+            xs, ys = _ecdf(per_lognormal_red_ds)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:pink", label="lognormal_reduced")
         ax_cdf.set_title("Per-cell log-likelihood CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1743,7 +1823,8 @@ def plot_per_cell_ll_overlay_dataset_level(
     pooled_lognormal_arr = np.concatenate(pooled_lognormal) if pooled_lognormal else np.array([], dtype=float)
     pooled_lognormal_lasso_C_arr = np.concatenate(pooled_lognormal_lasso_C) if pooled_lognormal_lasso_C else np.array([], dtype=float)
     pooled_lognormal_ols_C_arr = np.concatenate(pooled_lognormal_ols_C) if pooled_lognormal_ols_C else np.array([], dtype=float)
-    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr, pooled_gamma_arr, pooled_gaussian_arr, pooled_lognormal_arr, pooled_lognormal_lasso_C_arr, pooled_lognormal_ols_C_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size or pooled_gamma_arr.size or pooled_gaussian_arr.size or pooled_lognormal_arr.size or pooled_lognormal_lasso_C_arr.size or pooled_lognormal_ols_C_arr.size) else np.array([], dtype=float)
+    pooled_lognormal_red_arr = np.concatenate(pooled_lognormal_red) if pooled_lognormal_red else np.array([], dtype=float)
+    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr, pooled_gamma_arr, pooled_gaussian_arr, pooled_lognormal_arr, pooled_lognormal_lasso_C_arr, pooled_lognormal_ols_C_arr, pooled_lognormal_red_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size or pooled_gamma_arr.size or pooled_gaussian_arr.size or pooled_lognormal_arr.size or pooled_lognormal_lasso_C_arr.size or pooled_lognormal_ols_C_arr.size or pooled_lognormal_red_arr.size) else np.array([], dtype=float)
 
     if union.size:
         xlim = _xlim_from_pooled(union, q=q_xlim)
@@ -1770,6 +1851,8 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_pdf.hist(pooled_lognormal_lasso_C_arr, bins=bins, density=True, alpha=0.45, color="tab:cyan", label=f"lognormal_lasso_C (n={pooled_lognormal_lasso_C_arr.size})", range=_hist_range)
         if pooled_lognormal_ols_C_arr.size:
             ax_pdf.hist(pooled_lognormal_ols_C_arr, bins=bins, density=True, alpha=0.45, color="tab:olive", label=f"lognormal_ols_C (n={pooled_lognormal_ols_C_arr.size})", range=_hist_range)
+        if pooled_lognormal_red_arr.size:
+            ax_pdf.hist(pooled_lognormal_red_arr, bins=bins, density=True, alpha=0.45, color="tab:pink", label=f"lognormal_reduced (n={pooled_lognormal_red_arr.size})", range=_hist_range)
         ax_pdf.set_title("POOLED per-cell LL PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1802,6 +1885,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         if pooled_lognormal_ols_C_arr.size:
             xs, ys = _ecdf(pooled_lognormal_ols_C_arr)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:olive", label="lognormal_ols_C")
+        if pooled_lognormal_red_arr.size:
+            xs, ys = _ecdf(pooled_lognormal_red_arr)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:pink", label="lognormal_reduced")
         ax_cdf.set_title("POOLED per-cell LL CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1850,6 +1936,7 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
     scaler_lognormal: str | None = None,
     sur_lasso_ln: "SurrogateLassoLogNormal | None" = None,
     sur_ols_ln: "SurrogateLassoLogNormal | None" = None,
+    sur_lognormal_red: "SurrogateLogNormal | None" = None,
 ) -> str:
     df = pd.read_csv(results_csv_path)
 
@@ -2228,6 +2315,54 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
             except Exception:
                 pass
 
+        lognormal_reduced_sizer_ratios = np.array([], dtype=float)
+        lognormal_reduced_adder_ratios = np.array([], dtype=float)
+        if sur_lognormal_red is not None:
+            try:
+                _obs_rr_ln_red, _, _ = load_observations_and_gt(ds_path)
+                if not normalize_per_lineage:
+                    _obs_n_rr_ln_red, _, _ = normalize_dataset(_obs_rr_ln_red)
+                _per_s_rr_ln_red_parts = []
+                _per_a_rr_ln_red_parts = []
+                _per_ln_red_rr_parts = []
+                for _i in range(_obs_rr_ln_red.shape[0]):
+                    if normalize_per_lineage:
+                        try:
+                            _obs_n_lin_rr_ln_red, _, _ = normalize_dataset(_obs_rr_ln_red[_i : _i + 1])
+                        except ValueError:
+                            continue
+                        _lin_rr_ln_red = lineage_tensors(_obs_n_lin_rr_ln_red[0], device=dev, alpha_cap=float(alpha_cap))
+                    else:
+                        _lin_rr_ln_red = lineage_tensors(_obs_n_rr_ln_red[_i], device=dev, alpha_cap=float(alpha_cap))
+                    if not _lin_rr_ln_red:
+                        continue
+                    _cs_rr_ln_red = per_cell_contribs_for_lineage(
+                        "sizer", _lin_rr_ln_red, sur_sizer, mu_s, tau_s, sig_s, include_initial=include_initial
+                    )
+                    _ca_rr_ln_red = per_cell_contribs_for_lineage(
+                        "adder", _lin_rr_ln_red, sur_adder, mu_a, tau_a, sig_a, include_initial=include_initial
+                    )
+                    _ll_ln_red_rr = lognormal_reduced_loglik_per_cell(sur_lognormal_red, _lin_rr_ln_red)
+                    _m_rr_ln_red = min(len(_cs_rr_ln_red), len(_ca_rr_ln_red), len(_ll_ln_red_rr))
+                    if _m_rr_ln_red > 0:
+                        _per_s_rr_ln_red_parts.append(_cs_rr_ln_red[:_m_rr_ln_red])
+                        _per_a_rr_ln_red_parts.append(_ca_rr_ln_red[:_m_rr_ln_red])
+                        _per_ln_red_rr_parts.append(_ll_ln_red_rr[:_m_rr_ln_red])
+                if _per_s_rr_ln_red_parts:
+                    _ps_rr_ln_red = np.concatenate(_per_s_rr_ln_red_parts)
+                    _pa_rr_ln_red = np.concatenate(_per_a_rr_ln_red_parts)
+                    _pln_red_rr = np.concatenate(_per_ln_red_rr_parts)
+                    _valid_rr_ln_red = np.isfinite(_pln_red_rr) & np.isfinite(_ps_rr_ln_red) & np.isfinite(_pa_rr_ln_red)
+                    lognormal_reduced_sizer_ratios = _pln_red_rr[_valid_rr_ln_red] - _ps_rr_ln_red[_valid_rr_ln_red]
+                    lognormal_reduced_adder_ratios = _pln_red_rr[_valid_rr_ln_red] - _pa_rr_ln_red[_valid_rr_ln_red]
+                    if max_cells_per_dataset is not None and max_cells_per_dataset > 0:
+                        if lognormal_reduced_sizer_ratios.size > max_cells_per_dataset:
+                            _idx_rr_ln_red = rng.choice(lognormal_reduced_sizer_ratios.size, size=max_cells_per_dataset, replace=False)
+                            lognormal_reduced_sizer_ratios = lognormal_reduced_sizer_ratios[_idx_rr_ln_red]
+                            lognormal_reduced_adder_ratios = lognormal_reduced_adder_ratios[_idx_rr_ln_red]
+            except Exception:
+                pass
+
         xlim = _xlim_from_pooled(ratios, q=q_xlim) if ratios.size else None
 
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
@@ -2262,6 +2397,10 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
             ax_pdf.hist(lognormal_ols_C_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:olive", label="lognormal_ols_C − sizer")
         if lognormal_ols_C_adder_ratios.size:
             ax_pdf.hist(lognormal_ols_C_adder_ratios, bins=bins, density=True, alpha=0.55, color="darkkhaki", label="lognormal_ols_C − adder")
+        if lognormal_reduced_sizer_ratios.size:
+            ax_pdf.hist(lognormal_reduced_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:pink", label="lognormal_reduced − sizer")
+        if lognormal_reduced_adder_ratios.size:
+            ax_pdf.hist(lognormal_reduced_adder_ratios, bins=bins, density=True, alpha=0.55, color="lightpink", label="lognormal_reduced − adder")
         ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_pdf.set_title("Per-cell LL ratio PDF: sizer(θ̂_s) − adder(θ̂_a)")
         ax_pdf.set_xlabel("Δ per-cycle log-likelihood contribution")
@@ -2308,6 +2447,12 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if lognormal_ols_C_adder_ratios.size:
             xs, ys = _ecdf(lognormal_ols_C_adder_ratios)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="darkkhaki", label="lognormal_ols_C − adder")
+        if lognormal_reduced_sizer_ratios.size:
+            xs, ys = _ecdf(lognormal_reduced_sizer_ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:pink", label="lognormal_reduced − sizer")
+        if lognormal_reduced_adder_ratios.size:
+            xs, ys = _ecdf(lognormal_reduced_adder_ratios)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="lightpink", label="lognormal_reduced − adder")
         ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_cdf.set_title("Per-cell LL ratio CDF: sizer(θ̂_s) − adder(θ̂_a)")
         ax_cdf.set_xlabel("Δ per-cycle log-likelihood contribution")
@@ -4988,6 +5133,128 @@ def lognormal_lasso_C_ll_dataset(
     return float(np.mean(all_fin))
 
 
+# Indices of the 6 reduced features within the 14-feature vector.
+# 14-feature order: f(0), xb_norm(1), alpha(2), log_f(3), log_xb_norm(4),
+#   log_alpha(5), xb_prev_norm(6), log_xb_prev_norm(7), xd_prev_norm(8),
+#   log_xd_prev_norm(9), alpha_prev(10), log_alpha_prev(11), T_prev(12), log_T_prev(13)
+# Reduced 6 features: xb_norm(1), alpha(2), xb_prev_norm(6), log_xb_norm(4),
+#   log_alpha(5), log_xb_prev_norm(7)
+_LOGNORMAL_REDUCED_FEAT_INDICES = [1, 2, 6, 4, 5, 7]
+
+
+def lognormal_reduced_loglik_per_cell(
+    sur_lognormal_red: "SurrogateLogNormal",
+    lin: Dict[str, torch.Tensor],
+) -> np.ndarray:
+    """Per-cell Log-normal log-likelihood for the reduced 6-feature network.
+
+    Uses only xb_norm, alpha, xb_prev_norm, log_xb_norm, log_alpha,
+    log_xb_prev_norm (no birth-fraction ``f`` required).
+
+    Parameters
+    ----------
+    sur_lognormal_red : SurrogateLogNormal instance loaded with the
+        6-feature checkpoint (in_dim=6).
+    lin : lineage dict from lineage_tensors (must contain 'xb', 'T', 'alpha').
+
+    Returns
+    -------
+    ll : 1-D numpy array of per-cell log-pdf values (NaN for invalid cells).
+         The first cell in each lineage (no predecessor) receives NaN.
+    """
+    xb_t = lin["xb"]
+    T_t = lin["T"]
+    alpha_t = lin["alpha"]
+
+    device = xb_t.device
+    dtype = torch.get_default_dtype()
+    n = xb_t.shape[0]
+    ll = np.full(n, np.nan, dtype=float)
+
+    if n < 2:
+        return ll
+
+    xb_np = xb_t.cpu().numpy()
+    T_np = T_t.cpu().numpy()
+    alpha_np = alpha_t.cpu().numpy()
+
+    xb_prev_np = np.empty_like(xb_np)
+    xb_prev_np[0] = np.nan
+    xb_prev_np[1:] = xb_np[:-1]
+
+    valid = (
+        np.isfinite(xb_np) & (xb_np > 0)
+        & np.isfinite(alpha_np) & (alpha_np > 0)
+        & np.isfinite(T_np) & (T_np > 0)
+        & np.isfinite(xb_prev_np) & (xb_prev_np > 0)
+    )
+    if not np.any(valid):
+        return ll
+
+    eps = 1e-12
+    xb_v = xb_np[valid]
+    alpha_v = alpha_np[valid]
+    T_v = T_np[valid]
+    xb_prev_v = xb_prev_np[valid]
+
+    log_xb = np.log(np.maximum(xb_v, eps))
+    log_alpha = np.log(np.maximum(alpha_v, eps))
+    log_xb_prev = np.log(np.maximum(xb_prev_v, eps))
+
+    # Build (M, 6) feature matrix in the order expected by the reduced network:
+    # [xb_norm, alpha, xb_prev_norm, log_xb_norm, log_alpha, log_xb_prev_norm]
+    feats_np = np.stack(
+        [xb_v, alpha_v, xb_prev_v, log_xb, log_alpha, log_xb_prev],
+        axis=1,
+    )  # (M, 6)
+    feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
+
+    with torch.no_grad():
+        Xs = (feats_t - sur_lognormal_red.x_mean) / sur_lognormal_red.x_scale
+        Yhat_s = sur_lognormal_red.model(Xs)
+        Yhat = Yhat_s * sur_lognormal_red.y_scale + sur_lognormal_red.y_mean
+
+        mu_ln = Yhat[:, 0]
+        log_sigma_ln = torch.clamp(Yhat[:, 1], -12.0, 12.0)
+        sigma_ln = torch.exp(log_sigma_ln)
+
+        T_t_v = torch.tensor(T_v, dtype=dtype, device=device)
+        ll_v = lognormal_logpdf(T_t_v, mu_ln, sigma_ln)
+
+    ll[valid] = ll_v.cpu().numpy()
+    return ll
+
+
+def lognormal_reduced_ll_dataset(
+    lineages: List[Dict[str, torch.Tensor]],
+    sur_lognormal_red: "SurrogateLogNormal",
+    percentile: float = 0.0,
+) -> float:
+    """Dataset-level mean per-cell log-likelihood under the reduced 6-feature Log-normal model."""
+    all_ll = []
+    for lin in lineages:
+        ll = lognormal_reduced_loglik_per_cell(sur_lognormal_red, lin)
+        fin = ll[np.isfinite(ll)]
+        if fin.size > 0:
+            all_ll.append(fin)
+
+    if not all_ll:
+        return np.nan
+
+    all_fin = np.concatenate(all_ll)
+    if all_fin.size == 0:
+        return np.nan
+
+    if percentile > 0.0:
+        min_ll = np.percentile(all_fin, percentile)
+        above = all_fin[all_fin > min_ll]
+        if above.size == 0:
+            return np.nan
+        return float(np.mean(above))
+
+    return float(np.mean(all_fin))
+
+
 def fit_lfc_mle_dataset(
     lineages: List[Dict[str, torch.Tensor]],
     bounds_lfc: Dict[str, Tuple[float, float]],
@@ -6178,7 +6445,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
 # -----------------------------
 # Main driver
 # -----------------------------
-ALL_MECHANISMS = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C", "lognormal_ols_C"]
+ALL_MECHANISMS = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C", "lognormal_ols_C", "lognormal_reduced"]
 
 
 def main():
@@ -6203,6 +6470,8 @@ def main():
     ap.add_argument("--scaler-gaussian", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers_gaussian.npz", help="Path to the Gaussian scaler file (.npz). If not provided, Gaussian model is skipped.")
     ap.add_argument("--model-lognormal", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_model_lognormal.pt", help="Path to the trained LogNormal model checkpoint (.pt). If not provided, LogNormal model is skipped.")
     ap.add_argument("--scaler-lognormal", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers_lognormal.npz", help="Path to the LogNormal scaler file (.npz). If not provided, LogNormal model is skipped.")
+    ap.add_argument("--model-lognormal-reduced", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/model_lognormal_reduced_6features.pt", help="Path to the trained reduced 6-feature LogNormal model checkpoint (.pt). If not provided, model is skipped.")
+    ap.add_argument("--scaler-lognormal-reduced", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/scalers_lognormal_reduced_6features.npz", help="Path to the reduced 6-feature LogNormal scaler file (.npz). If not provided, model is skipped.")
     ap.add_argument("--lasso-lognormal-json", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/lognormal_lasso_best_eval.json", help="Path to lognormal_lasso_best_eval.json (Combination C). If not provided or file missing, model is skipped.")
     ap.add_argument("--ols-surrogate", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/lognormal_ols_surrogate.json", help="Path to lognormal_ols_surrogate.json produced by fit_ols_surrogate in train_fptd_real_data.py")
     ap.add_argument(
@@ -6423,6 +6692,22 @@ def main():
             print(f"Warning: could not load LogNormal model ({_e_lognormal}); LogNormal will be skipped.")
             sur_lognormal_main = None
 
+    sur_lognormal_red_main = None
+    _lognormal_red_available = (
+        "lognormal_reduced" in active_mechanisms
+        and args.model_lognormal_reduced is not None
+        and args.scaler_lognormal_reduced is not None
+        and os.path.exists(args.model_lognormal_reduced)
+        and os.path.exists(args.scaler_lognormal_reduced)
+    )
+    if _lognormal_red_available:
+        try:
+            sur_lognormal_red_main = SurrogateLogNormal(args.model_lognormal_reduced, args.scaler_lognormal_reduced, device=args.device)
+            print(f"Loaded LogNormal-Reduced (6-feature) surrogate model from {args.model_lognormal_reduced}")
+        except Exception as _e_lognormal_red:
+            print(f"Warning: could not load LogNormal-Reduced model ({_e_lognormal_red}); LogNormal-Reduced will be skipped.")
+            sur_lognormal_red_main = None
+
     sur_lasso_ln_main = None
     _lasso_ln_available = (
         "lognormal_lasso_C" in active_mechanisms
@@ -6550,6 +6835,7 @@ def main():
                         "ll_lognormal": np.nan,
                         "ll_lognormal_lasso_C": np.nan,
                         "ll_lognormal_ols_C": np.nan,
+                        "ll_lognormal_reduced": np.nan,
                         "ll_sizer_median": np.nan,
                         "ll_adder_median": np.nan,
                         "score_sizer": np.nan,
@@ -6634,6 +6920,10 @@ def main():
                 if sur_ols_ln_main is not None:
                     ll_lognormal_ols_C = lognormal_lasso_C_ll_dataset(lineages, sur_ols_ln_main, percentile=args.ll_percentile)
 
+                ll_lognormal_reduced = np.nan
+                if sur_lognormal_red_main is not None:
+                    ll_lognormal_reduced = lognormal_reduced_ll_dataset(lineages, sur_lognormal_red_main, percentile=args.ll_percentile)
+
                 ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                 ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
                 ok_lfc = (th_lfc is not None) and np.isfinite(ll_lfc) and (ll_lfc > -1e20)
@@ -6699,6 +6989,9 @@ def main():
                 ok_ols_ln = (sur_ols_ln_main is not None) and np.isfinite(ll_lognormal_ols_C) and (ll_lognormal_ols_C > -1e20)
                 if ok_ols_ln:
                     valid_lls["lognormal_ols_C"] = ll_lognormal_ols_C
+                ok_ln_red = (sur_lognormal_red_main is not None) and np.isfinite(ll_lognormal_reduced) and (ll_lognormal_reduced > -1e20)
+                if ok_ln_red:
+                    valid_lls["lognormal_reduced"] = ll_lognormal_reduced
 
                 if len(valid_lls) == 0:
                     pred = "undetermined"
@@ -6734,6 +7027,7 @@ def main():
                     "ll_lognormal": ll_lognormal,
                     "ll_lognormal_lasso_C": ll_lognormal_lasso_C,
                     "ll_lognormal_ols_C": ll_lognormal_ols_C,
+                    "ll_lognormal_reduced": ll_lognormal_reduced,
                     "ll_sizer_median": ll_sizer_median,
                     "ll_adder_median": ll_adder_median,
                     "score_sizer": score_sizer,
@@ -6769,7 +7063,8 @@ def main():
                 _ll_lognormal_str = f"{ll_lognormal:.3f}" if np.isfinite(ll_lognormal) else str(ll_lognormal)
                 _ll_lognormal_lasso_C_str = f"{ll_lognormal_lasso_C:.3f}" if np.isfinite(ll_lognormal_lasso_C) else str(ll_lognormal_lasso_C)
                 _ll_lognormal_ols_C_str = f"{ll_lognormal_ols_C:.3f}" if np.isfinite(ll_lognormal_ols_C) else str(ll_lognormal_ols_C)
-                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={_ll_fptd_str}, ll_gamma={_ll_gamma_str}, ll_gaussian={_ll_gaussian_str}, ll_lognormal={_ll_lognormal_str}, ll_lognormal_lasso_C={_ll_lognormal_lasso_C_str}, ll_lognormal_ols_C={_ll_lognormal_ols_C_str}")
+                _ll_lognormal_reduced_str = f"{ll_lognormal_reduced:.3f}" if np.isfinite(ll_lognormal_reduced) else str(ll_lognormal_reduced)
+                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={_ll_fptd_str}, ll_gamma={_ll_gamma_str}, ll_gaussian={_ll_gaussian_str}, ll_lognormal={_ll_lognormal_str}, ll_lognormal_lasso_C={_ll_lognormal_lasso_C_str}, ll_lognormal_ols_C={_ll_lognormal_ols_C_str}, ll_lognormal_reduced={_ll_lognormal_reduced_str}")
     
             # Write CSV
             out_df = pd.DataFrame(rows)
@@ -6831,6 +7126,7 @@ def main():
             scaler_lognormal=args.scaler_lognormal,
             sur_lasso_ln=sur_lasso_ln_main,
             sur_ols_ln=sur_ols_ln_main,
+            sur_lognormal_red=sur_lognormal_red_main,
         )
 
         # (6) Overlay LL distributions (1x2)
@@ -6859,6 +7155,7 @@ def main():
             scaler_lognormal=args.scaler_lognormal,
             sur_lasso_ln=sur_lasso_ln_main,
             sur_ols_ln=sur_ols_ln_main,
+            sur_lognormal_red=sur_lognormal_red_main,
         )
 
         # (7) Per-cell ratio distributions (1x2)
@@ -6887,6 +7184,7 @@ def main():
             scaler_lognormal=args.scaler_lognormal,
             sur_lasso_ln=sur_lasso_ln_main,
             sur_ols_ln=sur_ols_ln_main,
+            sur_lognormal_red=sur_lognormal_red_main,
         )
 
         # (8) Pooled ratio plot with per-dataset curves
@@ -7064,6 +7362,12 @@ def main():
                         _ll_lognormal_lasso_C_ds = lognormal_lasso_C_loglik_per_cell(sur_lasso_ln_main, _lin_ds)
                     except Exception:
                         _ll_lognormal_lasso_C_ds = None
+                _ll_lognormal_reduced_ds = None
+                if sur_lognormal_red_main is not None:
+                    try:
+                        _ll_lognormal_reduced_ds = lognormal_reduced_loglik_per_cell(sur_lognormal_red_main, _lin_ds)
+                    except Exception:
+                        _ll_lognormal_reduced_ds = None
 
                 # Build lineage trace t_births
                 _xb_np_ds = _lin_ds["xb"].cpu().numpy()
@@ -7113,6 +7417,8 @@ def main():
                 _fin_lognormal_ds = np.array([], dtype=float)
                 _pct_ll_lognormal_lasso_C_ds = None
                 _fin_lognormal_lasso_C_ds = np.array([], dtype=float)
+                _pct_ll_lognormal_reduced_ds = None
+                _fin_lognormal_reduced_ds = np.array([], dtype=float)
                 if _ll_s_ds is not None:
                     _n_s_ds = min(len(_t_births_ds), len(_ll_s_ds))
                     _lik_s_ds = _ll_s_ds[:_n_s_ds]
@@ -7285,6 +7591,28 @@ def main():
                     if _pct_ll_lognormal_lasso_C_ds is not None:
                         _ax_ds.axhline(_pct_ll_lognormal_lasso_C_ds, color="tab:cyan", linestyle="--", linewidth=1.2)
 
+                if _ll_lognormal_reduced_ds is not None:
+                    _n_lognormal_reduced_ds = min(len(_t_births_ds), len(_ll_lognormal_reduced_ds))
+                    _lik_lognormal_reduced_ds = _ll_lognormal_reduced_ds[:_n_lognormal_reduced_ds]
+                    _mask_lognormal_reduced_ds = np.isfinite(_lik_lognormal_reduced_ds)
+                    _fin_lognormal_reduced_ds = _ll_lognormal_reduced_ds[np.isfinite(_ll_lognormal_reduced_ds)]
+                    if _fin_lognormal_reduced_ds.size > 0:
+                        _pct_ll_lognormal_reduced_ds = float(np.percentile(_fin_lognormal_reduced_ds, args.ll_percentile))
+                        _lbl_lognormal_reduced_ds = (
+                            f"lognormal_reduced  (mean ll={np.mean(_fin_lognormal_reduced_ds):.2f},"
+                            f" median ll={np.median(_fin_lognormal_reduced_ds):.2f})"
+                        )
+                    else:
+                        _pct_ll_lognormal_reduced_ds = None
+                        _lbl_lognormal_reduced_ds = "lognormal_reduced"
+                    _ax_ds.plot(
+                        _t_births_ds[:_n_lognormal_reduced_ds][_mask_lognormal_reduced_ds],
+                        _lik_lognormal_reduced_ds[_mask_lognormal_reduced_ds],
+                        label=_lbl_lognormal_reduced_ds, marker="h", color="tab:olive",
+                    )
+                    if _pct_ll_lognormal_reduced_ds is not None:
+                        _ax_ds.axhline(_pct_ll_lognormal_reduced_ds, color="tab:olive", linestyle="--", linewidth=1.2)
+
                 _ax_ds.set_xlabel("dimensionless time t")
                 _ax_ds.set_ylabel("log-likelihood (per cell)")
                 _ax_ds.set_title(f"Per-cell LL overlay (lineage_{_lid_ds}) [{_ds_display}]")
@@ -7294,7 +7622,8 @@ def main():
                 _all_pcts_ds = [v for v in (_pct_ll_s_ds, _pct_ll_a_ds, _pct_ll_lfc_ds,
                                             _pct_ll_fptd_ds, _pct_ll_gamma_ds,
                                             _pct_ll_gaussian_ds, _pct_ll_lognormal_ds,
-                                            _pct_ll_lognormal_lasso_C_ds)
+                                            _pct_ll_lognormal_lasso_C_ds,
+                                            _pct_ll_lognormal_reduced_ds)
                                 if v is not None]
                 if _all_pcts_ds:
                     if _ll_s_ds is not None:
@@ -7354,12 +7683,20 @@ def main():
                         )
                         if _pct_ll_lognormal_lasso_C_ds is not None:
                             _ax_zoom_ds.axhline(_pct_ll_lognormal_lasso_C_ds, color="tab:cyan", linestyle="--", linewidth=1.2)
+                    if _ll_lognormal_reduced_ds is not None:
+                        _ax_zoom_ds.plot(
+                            _t_births_ds[:_n_lognormal_reduced_ds][_mask_lognormal_reduced_ds],
+                            _lik_lognormal_reduced_ds[_mask_lognormal_reduced_ds],
+                            label=_lbl_lognormal_reduced_ds, marker="h", color="tab:olive",
+                        )
+                        if _pct_ll_lognormal_reduced_ds is not None:
+                            _ax_zoom_ds.axhline(_pct_ll_lognormal_reduced_ds, color="tab:olive", linestyle="--", linewidth=1.2)
                     _zoom_bottom_ds = min(_all_pcts_ds)
                     _zoom_fin_parts_ds = [
                         arr for arr in (
                             _fin_s_ds, _fin_a_ds, _fin_lfc_ds,
                             _fin_fptd_ds, _fin_gamma_ds, _fin_gaussian_ds, _fin_lognormal_ds,
-                            _fin_lognormal_lasso_C_ds,
+                            _fin_lognormal_lasso_C_ds, _fin_lognormal_reduced_ds,
                         ) if arr.size > 0
                     ]
                     if _zoom_fin_parts_ds:
@@ -7479,6 +7816,9 @@ def main():
                         _ll_lognormal_lasso_C_c = None
                         if sur_lasso_ln_main is not None:
                             _ll_lognormal_lasso_C_c = lognormal_lasso_C_loglik_per_cell(sur_lasso_ln_main, _lin_c)
+                        _ll_lognormal_reduced_c = None
+                        if sur_lognormal_red_main is not None:
+                            _ll_lognormal_reduced_c = lognormal_reduced_loglik_per_cell(sur_lognormal_red_main, _lin_c)
 
                         _n_cells_c = len(_lin_c["T"])
                         for _cell_idx_c in range(_n_cells_c):
@@ -7507,6 +7847,8 @@ def main():
                                 _row_c["ll_cell_lognormal"] = float(_ll_lognormal_c[_cell_idx_c])
                             if _ll_lognormal_lasso_C_c is not None and _cell_idx_c < len(_ll_lognormal_lasso_C_c):
                                 _row_c["ll_cell_lognormal_lasso_C"] = float(_ll_lognormal_lasso_C_c[_cell_idx_c])
+                            if _ll_lognormal_reduced_c is not None and _cell_idx_c < len(_ll_lognormal_reduced_c):
+                                _row_c["ll_cell_lognormal_reduced"] = float(_ll_lognormal_reduced_c[_cell_idx_c])
                             _cell_rows.append(_row_c)
 
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_dataset)), exist_ok=True)
@@ -7971,6 +8313,12 @@ def main():
                                 _ll_lognormal_lasso_C_cells = lognormal_lasso_C_loglik_per_cell(sur_lasso_ln_main, lin)
                             except Exception:
                                 _ll_lognormal_lasso_C_cells = None
+                        _ll_lognormal_reduced_cells = None
+                        if sur_lognormal_red_main is not None:
+                            try:
+                                _ll_lognormal_reduced_cells = lognormal_reduced_loglik_per_cell(sur_lognormal_red_main, lin)
+                            except Exception:
+                                _ll_lognormal_reduced_cells = None
 
                         # per_cell_ll_distributions.png
                         _fig, _axes = plt.subplots(1, 2, figsize=(12, 4.5), constrained_layout=True)
@@ -8041,6 +8389,8 @@ def main():
                         _fin_lognormal = np.array([], dtype=float)
                         _pct_ll_lognormal_lasso_C = None
                         _fin_lognormal_lasso_C = np.array([], dtype=float)
+                        _pct_ll_lognormal_reduced = None
+                        _fin_lognormal_reduced = np.array([], dtype=float)
                         if _ll_s_cells is not None:
                             _n_s = min(len(_t_births), len(_ll_s_cells))
                             _lik_s = _ll_s_cells[:_n_s]
@@ -8215,6 +8565,28 @@ def main():
                             if _pct_ll_lognormal_lasso_C is not None:
                                 _ax.axhline(_pct_ll_lognormal_lasso_C, color="tab:cyan", linestyle="--", linewidth=1.2)
 
+                        if _ll_lognormal_reduced_cells is not None:
+                            _n_lognormal_reduced = min(len(_t_births), len(_ll_lognormal_reduced_cells))
+                            _lik_lognormal_reduced = _ll_lognormal_reduced_cells[:_n_lognormal_reduced]
+                            _mask_lognormal_reduced = np.isfinite(_lik_lognormal_reduced)
+                            _fin_lognormal_reduced = _ll_lognormal_reduced_cells[np.isfinite(_ll_lognormal_reduced_cells)]
+                            if _fin_lognormal_reduced.size > 0:
+                                _pct_ll_lognormal_reduced = float(np.percentile(_fin_lognormal_reduced, args.ll_percentile))
+                                _lbl_lognormal_reduced = (
+                                    f"lognormal_reduced  (mean ll={np.mean(_fin_lognormal_reduced):.2f},"
+                                    f" median ll={np.median(_fin_lognormal_reduced):.2f})"
+                                )
+                            else:
+                                _pct_ll_lognormal_reduced = None
+                                _lbl_lognormal_reduced = "lognormal_reduced"
+                            _ax.plot(
+                                _t_births[:_n_lognormal_reduced][_mask_lognormal_reduced],
+                                _lik_lognormal_reduced[_mask_lognormal_reduced],
+                                label=_lbl_lognormal_reduced, marker="h", color="tab:olive",
+                            )
+                            if _pct_ll_lognormal_reduced is not None:
+                                _ax.axhline(_pct_ll_lognormal_reduced, color="tab:olive", linestyle="--", linewidth=1.2)
+
                         _ax.set_xlabel("dimensionless time t")
                         _ax.set_ylabel("log-likelihood (per cell)")
                         _ax.set_title(f"Per-cell LL overlay (lineage_{lid})")
@@ -8224,7 +8596,8 @@ def main():
                         _all_pcts = [v for v in (_pct_ll_s, _pct_ll_a, _pct_ll_lfc,
                                                   _pct_ll_fptd, _pct_ll_gamma,
                                                   _pct_ll_gaussian, _pct_ll_lognormal,
-                                                  _pct_ll_lognormal_lasso_C)
+                                                  _pct_ll_lognormal_lasso_C,
+                                                  _pct_ll_lognormal_reduced)
                                      if v is not None]
                         if _all_pcts:
                             if _ll_s_cells is not None:
@@ -8284,12 +8657,20 @@ def main():
                                 )
                                 if _pct_ll_lognormal_lasso_C is not None:
                                     _ax_zoom.axhline(_pct_ll_lognormal_lasso_C, color="tab:cyan", linestyle="--", linewidth=1.2)
+                            if _ll_lognormal_reduced_cells is not None:
+                                _ax_zoom.plot(
+                                    _t_births[:_n_lognormal_reduced][_mask_lognormal_reduced],
+                                    _lik_lognormal_reduced[_mask_lognormal_reduced],
+                                    label=_lbl_lognormal_reduced, marker="h", color="tab:olive",
+                                )
+                                if _pct_ll_lognormal_reduced is not None:
+                                    _ax_zoom.axhline(_pct_ll_lognormal_reduced, color="tab:olive", linestyle="--", linewidth=1.2)
                             _zoom_bottom = min(_all_pcts)
                             _zoom_fin_parts = [
                                 arr for arr in (
                                     _fin_s, _fin_a, _fin_lfc,
                                     _fin_fptd, _fin_gamma, _fin_gaussian, _fin_lognormal,
-                                    _fin_lognormal_lasso_C,
+                                    _fin_lognormal_lasso_C, _fin_lognormal_reduced,
                                 ) if arr.size > 0
                             ]
                             if _zoom_fin_parts:
