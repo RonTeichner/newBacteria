@@ -6052,7 +6052,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
       B – ll_delta_heatmap.png : ΔLL heatmap (rows=datasets, cols=models, cell=ll_model − max)
       C – ll_rank_lines.png    : rank-lines / bump chart (x=models, y=rank 1=best, inverted)
     """
-    _models = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal"]
+    _models = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C", "lognormal_ols_C"]
     _ll_cols = [f"ll_{m}" for m in _models]
 
     if "dataset" not in df.columns:
@@ -6079,7 +6079,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
 
     _palette = [
         "tab:blue", "tab:orange", "tab:green", "tab:red",
-        "tab:purple", "tab:brown", "tab:pink",
+        "tab:purple", "tab:brown", "tab:pink", "tab:cyan", "tab:olive",
     ]
     _model_colors = {m: _palette[i % len(_palette)] for i, m in enumerate(_present_models)}
 
