@@ -3221,6 +3221,315 @@ def fit_global_lognormal(args):
 
 
 # ---------------------------------------------------------------------------
+# Permutation sensitivity analysis
+# ---------------------------------------------------------------------------
+
+def permutation_sensitivity(args):
+    """Measure how much the log-normal network relies on each of the 5 basic
+    input features via feature permutation.
+
+    For each basic feature the function:
+
+    1. Randomly permutes that feature's values across all cells (replacing each
+       cell's value with a value drawn from a different randomly selected cell).
+    2. Recalculates all derived features that depend on the permuted feature so
+       that the rest of the feature vector remains internally consistent.
+    3. Evaluates the trained network on the permuted data and records the mean
+       per-cell log-likelihood.
+    4. Reports sensitivity as ``baseline_ll - permuted_ll``.
+
+    This is repeated ``args.sensitivity_trials`` times per feature and the
+    mean across trials is used for robustness.
+
+    Feature layout (14 columns)
+    ----------------------------
+    idx  name
+     0   f
+     1   xb_norm
+     2   alpha
+     3   log_f
+     4   log_xb_norm
+     5   log_alpha
+     6   xb_prev_norm
+     7   log_xb_prev_norm
+     8   xd_prev_norm         = xb_norm / f
+     9   log_xd_prev_norm
+    10   alpha_prev           = log(xd_prev_norm / xb_prev_norm) / T_prev
+    11   log_alpha_prev
+    12   T_prev
+    13   log_T_prev
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Must supply ``args.outdir``, ``args.datasets``, ``args.alpha_cap``,
+        ``args.batch_size``, ``args.sensitivity_trials``, and ``args.seed``.
+    """
+    model_path  = os.path.join(args.outdir, "fptd_real_model_lognormal.pt")
+    scaler_path = os.path.join(args.outdir, "fptd_real_scalers_lognormal.npz")
+
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(
+            f"Log-normal model checkpoint not found: {model_path}\n"
+            "Run train(args) first to train and save the log-normal network."
+        )
+    if not os.path.exists(scaler_path):
+        raise FileNotFoundError(
+            f"Log-normal scaler file not found: {scaler_path}\n"
+            "Run train(args) first to train and save the log-normal network."
+        )
+
+    os.makedirs(args.outdir, exist_ok=True)
+
+    # ------------------------------------------------------------------
+    # 1.  Load the trained network and its scalers
+    # ------------------------------------------------------------------
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    ckpt = torch.load(model_path, map_location=device)
+    model = MLP(
+        in_dim=ckpt.get("in_dim", 14),
+        hidden_sizes=ckpt.get("hidden_sizes", (64, 32, 32)),
+        head_hidden=ckpt.get("head_hidden", 32),
+        dropout=ckpt.get("dropout", 0.0),
+        out_dim=ckpt.get("out_dim", 2),
+    ).to(device)
+    model.load_state_dict(ckpt["state_dict"])
+    model.eval()
+
+    scalers  = np.load(scaler_path)
+    x_mean_t  = torch.tensor(scalers["x_mean"].astype(np.float32),  device=device)
+    x_scale_t = torch.tensor(scalers["x_scale"].astype(np.float32), device=device)
+    y_mean_t  = torch.tensor(scalers["y_mean"].astype(np.float32),  device=device)
+    y_scale_t = torch.tensor(scalers["y_scale"].astype(np.float32), device=device)
+
+    # ------------------------------------------------------------------
+    # 2.  Load all datasets and build the full feature matrix
+    # ------------------------------------------------------------------
+    alpha_cap  = getattr(args, "alpha_cap", 50.0)
+    batch_size = getattr(args, "batch_size", 512)
+
+    X_parts: List[np.ndarray] = []
+    T_parts: List[np.ndarray] = []
+    for path in args.datasets:
+        obs, _gt, _ids = load_observations_and_gt(path)
+        obs_n, _U0, _T0 = normalize_dataset(obs)
+        X_i, T_i = extract_cells(obs_n, alpha_cap=alpha_cap)
+        if X_i.shape[0] == 0:
+            print(f"[WARN permutation_sensitivity] No valid cells in {path}, skipping.")
+            continue
+        X_parts.append(X_i)
+        T_parts.append(T_i)
+
+    if not X_parts:
+        raise RuntimeError("permutation_sensitivity: no valid cells found in any dataset.")
+
+    X     = np.concatenate(X_parts, axis=0).astype(np.float64)   # (N, 14)
+    T_all = np.concatenate(T_parts, axis=0).astype(np.float64)   # (N,)
+    N     = X.shape[0]
+    print(f"permutation_sensitivity: total cells = {N}")
+
+    # ------------------------------------------------------------------
+    # 3.  Helper: compute mean log-likelihood for an arbitrary X matrix
+    # ------------------------------------------------------------------
+    T_t = torch.tensor(T_all, dtype=torch.float32)
+
+    def _mean_ll(X_feat: np.ndarray) -> float:
+        """Return mean per-cell log-likelihood under the log-normal network."""
+        all_log_params: List[np.ndarray] = []
+        with torch.no_grad():
+            for start in range(0, N, batch_size):
+                X_batch = torch.tensor(
+                    X_feat[start : start + batch_size], dtype=torch.float32, device=device
+                )
+                X_scaled = (X_batch - x_mean_t) / x_scale_t
+                yhat      = model(X_scaled)
+                log_params = yhat * y_scale_t + y_mean_t
+                all_log_params.append(log_params.cpu().numpy())
+        log_params = np.concatenate(all_log_params, axis=0)   # (N, 2)
+        mu_ln    = torch.tensor(log_params[:, 0], dtype=torch.float32)
+        sigma_ln = torch.tensor(np.exp(log_params[:, 1]), dtype=torch.float32)
+        return float(lognormal_logpdf(T_t, mu_ln, sigma_ln).mean().item())
+
+    # ------------------------------------------------------------------
+    # 4.  Baseline log-likelihood
+    # ------------------------------------------------------------------
+    baseline_ll = _mean_ll(X)
+    print(f"permutation_sensitivity: baseline mean log-likelihood = {baseline_ll:.6f}")
+
+    # ------------------------------------------------------------------
+    # 5.  Permutation loop
+    # ------------------------------------------------------------------
+    # Basic feature → column index in the 14-feature vector
+    BASIC_FEATURES: List[Tuple[str, int]] = [
+        ("f",            0),
+        ("xb_norm",      1),
+        ("alpha",        2),
+        ("xb_prev_norm", 6),
+        ("T_prev",       12),
+    ]
+
+    n_trials = getattr(args, "sensitivity_trials", 10)
+    rng      = np.random.default_rng(getattr(args, "seed", 42))
+
+    sensitivities: Dict[str, float] = {}
+
+    for feat_name, feat_col in BASIC_FEATURES:
+        trial_lls: List[float] = []
+        for _trial in range(n_trials):
+            X_perm = X.copy()
+
+            # --- permute the target basic feature ---
+            perm_idx = rng.permutation(N)
+            X_perm[:, feat_col] = X[perm_idx, feat_col]
+
+            # --- aliases into the (already permuted) columns ---
+            f_col       = X_perm[:, 0]   # f
+            xb_col      = X_perm[:, 1]   # xb_norm
+            alpha_col   = X_perm[:, 2]   # alpha
+            xb_prev_col = X_perm[:, 6]   # xb_prev_norm
+            xd_prev_col = X_perm[:, 8]   # xd_prev_norm  (may be stale)
+            T_prev_col  = X_perm[:, 12]  # T_prev
+
+            # --- recalculate derived features that depend on the permuted one ---
+            if feat_name == "f":
+                # log_f (col 3)
+                f_safe = np.maximum(f_col, 1e-8)
+                X_perm[:, 3] = np.log(f_safe)
+                # xd_prev_norm = xb_norm / f  (col 8 & 9)
+                xd_prev_new = np.maximum(xb_col / f_safe, 1e-8)
+                X_perm[:, 8] = xd_prev_new
+                X_perm[:, 9] = np.log(xd_prev_new)
+                # alpha_prev = log(xd_prev / xb_prev) / T_prev  (col 10 & 11)
+                xb_prev_safe = np.maximum(xb_prev_col, 1e-8)
+                T_prev_safe  = np.maximum(T_prev_col,  1e-8)
+                alpha_prev_new = np.clip(
+                    np.log(xd_prev_new / xb_prev_safe) / T_prev_safe,
+                    1e-8, alpha_cap,
+                )
+                X_perm[:, 10] = alpha_prev_new
+                X_perm[:, 11] = np.log(alpha_prev_new)
+
+            elif feat_name == "xb_norm":
+                # log_xb_norm (col 4)
+                xb_safe = np.maximum(xb_col, 1e-8)
+                X_perm[:, 4] = np.log(xb_safe)
+                # xd_prev_norm = xb_norm / f  (col 8 & 9)
+                f_safe = np.maximum(f_col, 1e-8)
+                xd_prev_new = np.maximum(xb_safe / f_safe, 1e-8)
+                X_perm[:, 8] = xd_prev_new
+                X_perm[:, 9] = np.log(xd_prev_new)
+                # alpha_prev  (col 10 & 11)
+                xb_prev_safe = np.maximum(xb_prev_col, 1e-8)
+                T_prev_safe  = np.maximum(T_prev_col,  1e-8)
+                alpha_prev_new = np.clip(
+                    np.log(xd_prev_new / xb_prev_safe) / T_prev_safe,
+                    1e-8, alpha_cap,
+                )
+                X_perm[:, 10] = alpha_prev_new
+                X_perm[:, 11] = np.log(alpha_prev_new)
+
+            elif feat_name == "alpha":
+                # log_alpha (col 5) — no further derived features depend on alpha
+                alpha_safe = np.maximum(alpha_col, 1e-8)
+                X_perm[:, 5] = np.log(alpha_safe)
+
+            elif feat_name == "xb_prev_norm":
+                # log_xb_prev_norm (col 7)
+                xb_prev_safe = np.maximum(xb_prev_col, 1e-8)
+                X_perm[:, 7] = np.log(xb_prev_safe)
+                # alpha_prev  (col 10 & 11)
+                xd_prev_safe = np.maximum(xd_prev_col, 1e-8)
+                T_prev_safe  = np.maximum(T_prev_col,  1e-8)
+                alpha_prev_new = np.clip(
+                    np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe,
+                    1e-8, alpha_cap,
+                )
+                X_perm[:, 10] = alpha_prev_new
+                X_perm[:, 11] = np.log(alpha_prev_new)
+
+            elif feat_name == "T_prev":
+                # log_T_prev (col 13)
+                T_prev_safe = np.maximum(T_prev_col, 1e-8)
+                X_perm[:, 13] = np.log(T_prev_safe)
+                # alpha_prev  (col 10 & 11)
+                xb_prev_safe = np.maximum(xb_prev_col, 1e-8)
+                xd_prev_safe = np.maximum(xd_prev_col, 1e-8)
+                alpha_prev_new = np.clip(
+                    np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe,
+                    1e-8, alpha_cap,
+                )
+                X_perm[:, 10] = alpha_prev_new
+                X_perm[:, 11] = np.log(alpha_prev_new)
+
+            trial_lls.append(_mean_ll(X_perm))
+
+        mean_perm_ll = float(np.mean(trial_lls))
+        sensitivity  = baseline_ll - mean_perm_ll
+        sensitivities[feat_name] = sensitivity
+        print(
+            f"  {feat_name:20s}: perm_ll={mean_perm_ll:.6f}  "
+            f"sensitivity={sensitivity:+.6f}"
+        )
+
+    # ------------------------------------------------------------------
+    # 6.  Print summary
+    # ------------------------------------------------------------------
+    print(f"\nPermutation Sensitivity Analysis (Log-normal Network)")
+    print(f"Baseline mean log-likelihood : {baseline_ll:.6f}")
+    print(f"Trials per feature           : {n_trials}")
+    print(f"\nFeature sensitivities (sorted, higher → network relies more on feature):")
+    for feat_name, sens in sorted(sensitivities.items(), key=lambda kv: -kv[1]):
+        print(f"  {feat_name:20s}: {sens:+.6f}")
+
+    # ------------------------------------------------------------------
+    # 7.  Save JSON results
+    # ------------------------------------------------------------------
+    results = {
+        "baseline_ll":    baseline_ll,
+        "n_cells":        N,
+        "n_trials":       n_trials,
+        "sensitivities":  sensitivities,
+    }
+    json_path = os.path.join(args.outdir, "sensitivity_results.json")
+    with open(json_path, "w") as fp:
+        json.dump(results, fp, indent=2)
+    print(f"\nSensitivity results saved to {json_path}")
+
+    # ------------------------------------------------------------------
+    # 8.  Bar-chart visualization
+    # ------------------------------------------------------------------
+    feat_order = [name for name, _ in BASIC_FEATURES]
+    sens_values = [sensitivities[n] for n in feat_order]
+
+    fig, ax = plt.subplots(figsize=(8, 5))
+    colors = ["#4C72B0" if v >= 0 else "#DD8452" for v in sens_values]
+    bars = ax.bar(feat_order, sens_values, color=colors, edgecolor="black", linewidth=0.7)
+    ax.axhline(0, color="black", linewidth=0.8, linestyle="--")
+    ax.set_xlabel("Basic input feature", fontsize=12)
+    ax.set_ylabel("Sensitivity  (baseline LL − permuted LL)", fontsize=12)
+    ax.set_title(
+        f"Log-normal network: permutation sensitivity\n"
+        f"(baseline LL = {baseline_ll:.4f}, {n_trials} trial(s) per feature)",
+        fontsize=11,
+    )
+    for bar, val in zip(bars, sens_values):
+        ax.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            bar.get_height() + 0.002 * max(abs(min(sens_values, key=abs)), 1),
+            f"{val:+.4f}",
+            ha="center", va="bottom", fontsize=9,
+        )
+    plt.tight_layout()
+    plot_path = os.path.join(args.outdir, "sensitivity_plot.png")
+    fig.savefig(plot_path, dpi=120)
+    plt.close(fig)
+    print(f"Sensitivity plot saved to {plot_path}")
+
+    return sensitivities
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -3304,6 +3613,25 @@ def parse_args():
         action="store_true",
         help="Fit a global log-normal to all normalised T values and compute mean log-likelihood.",
     )
+    parser.add_argument(
+        "--sensitivity",
+        action="store_true",
+        help=(
+            "Run permutation sensitivity analysis on the trained log-normal network. "
+            "Measures how much the network relies on each of the 5 basic input features "
+            "by comparing baseline log-likelihood with permuted log-likelihood."
+        ),
+    )
+    parser.add_argument(
+        "--sensitivity-trials",
+        type=int,
+        default=10,
+        dest="sensitivity_trials",
+        help=(
+            "Number of random permutation trials per feature for the sensitivity analysis. "
+            "Results are averaged across trials for robustness. Default: 10"
+        ),
+    )
     return parser.parse_args()
 
 
@@ -3316,3 +3644,5 @@ if __name__ == "__main__":
         fit_lasso_surrogate(args)
     if args.fit_global_lognormal:
         fit_global_lognormal(args)
+    if args.sensitivity:
+        permutation_sensitivity(args)
