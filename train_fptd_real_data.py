@@ -2547,6 +2547,11 @@ def fit_lasso_surrogate(args):
     mu_pred_B = lasso_mu.predict(X_sub)
     mean_ll_B = _mean_ll(mu_pred_B, log_sigma_ols_pred)
 
+    # Combination C: best Lasso mu + best Lasso sigma (both Lasso, neither OLS frozen)
+    mu_pred_C = lasso_mu.predict(X_sub)
+    log_sigma_pred_C = lasso_sigma.predict(X_sub)
+    mean_ll_C = _mean_ll(mu_pred_C, log_sigma_pred_C)
+
     # Network mean LL on kept cells
     network_mean_ll_on_kept = float(np.mean(network_ll_per_cell[keep_idx]))
 
@@ -2562,6 +2567,7 @@ def fit_lasso_surrogate(args):
     print(f"  {'OLS joint (mu + sigma)':<40} {ols_joint_mean_ll:>12.6f}")
     print(f"  {'Combination A (OLS mu + Lasso sigma)':<40} {mean_ll_A:>12.6f}")
     print(f"  {'Combination B (Lasso mu + OLS sigma)':<40} {mean_ll_B:>12.6f}")
+    print(f"  {'Combination C (Lasso mu + Lasso sigma)':<40} {mean_ll_C:>12.6f}")
     print(f"{'='*60}")
 
     # ------------------------------------------------------------------
@@ -2581,6 +2587,7 @@ def fit_lasso_surrogate(args):
 
     df_lasso_sigma_rows: List[dict] = []
     df_lasso_mu_rows:    List[dict] = []
+    df_lasso_both_rows:  List[dict] = []
 
     for i, path in enumerate(args.datasets):
         ds_display = ds_names[i]
@@ -2598,6 +2605,12 @@ def fit_lasso_surrogate(args):
             coef_sigma_ols, intercept_sigma_ols,
             alpha_cap, col_name="ll_cell_lognormal_lasso_mu",
         ))
+        df_lasso_both_rows.extend(_compute_lasso_per_cell_ll(
+            obs_n, ds_display, col_indices, x_mean, x_scale,
+            lasso_mu.coef_, float(lasso_mu.intercept_),
+            lasso_sigma.coef_, float(lasso_sigma.intercept_),
+            alpha_cap, col_name="ll_cell_lognormal_lasso_both",
+        ))
 
     # ------------------------------------------------------------------
     # Step D — Update cell_ll_combined.csv
@@ -2607,11 +2620,15 @@ def fit_lasso_surrogate(args):
         df_existing = pd.read_csv(combined_csv)
         df_lasso_sigma = pd.DataFrame(df_lasso_sigma_rows)
         df_lasso_mu    = pd.DataFrame(df_lasso_mu_rows)
+        df_lasso_both  = pd.DataFrame(df_lasso_both_rows)
         df_updated = df_existing.merge(
             df_lasso_sigma[["dataset", "lineage_idx", "cell_idx", "ll_cell_lognormal_lasso_sigma"]],
             on=["dataset", "lineage_idx", "cell_idx"], how="left",
         ).merge(
             df_lasso_mu[["dataset", "lineage_idx", "cell_idx", "ll_cell_lognormal_lasso_mu"]],
+            on=["dataset", "lineage_idx", "cell_idx"], how="left",
+        ).merge(
+            df_lasso_both[["dataset", "lineage_idx", "cell_idx", "ll_cell_lognormal_lasso_both"]],
             on=["dataset", "lineage_idx", "cell_idx"], how="left",
         )
         df_updated.to_csv(combined_csv, index=False)
@@ -2627,7 +2644,7 @@ def fit_lasso_surrogate(args):
     # ------------------------------------------------------------------
     best_eval_output = {
         "description": (
-            "Evaluation of the two best Lasso combinations from the alpha sweep, "
+            "Evaluation of the best Lasso combinations from the alpha sweep, "
             "fitted on all kept cells and evaluated on all cells."
         ),
         "feature_selection": ols_feature_sel,
@@ -2656,6 +2673,18 @@ def fit_lasso_surrogate(args):
             "coef_sigma_ols": coef_sigma_ols.tolist(),
             "intercept_sigma_ols": intercept_sigma_ols,
             "mean_ll_on_kept": float(mean_ll_B),
+        },
+        "combination_C": {
+            "description": "best Lasso mu_ln + best Lasso log_sigma_ln (both Lasso, neither OLS frozen)",
+            "best_alpha_mu": float(best_alpha_mu),
+            "best_alpha_sigma": float(best_alpha_sigma),
+            "lasso_mu_coef": lasso_mu.coef_.tolist(),
+            "lasso_mu_intercept": float(lasso_mu.intercept_),
+            "lasso_mu_n_nonzero": int(np.sum(lasso_mu.coef_ != 0)),
+            "lasso_sigma_coef": lasso_sigma.coef_.tolist(),
+            "lasso_sigma_intercept": float(lasso_sigma.intercept_),
+            "lasso_sigma_n_nonzero": int(np.sum(lasso_sigma.coef_ != 0)),
+            "mean_ll_on_kept": float(mean_ll_C),
         },
     }
 
