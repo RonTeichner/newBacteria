@@ -1991,6 +1991,7 @@ def fit_lasso_surrogate(args):
         ``args.trim_keep_frac`` controls which cells are kept (default 1.0).
     """
     from sklearn.linear_model import Lasso
+    from sklearn.model_selection import KFold
 
     # ------------------------------------------------------------------
     # 0.  Check that the OLS JSON exists (must run --ols first)
@@ -2178,9 +2179,26 @@ def fit_lasso_surrogate(args):
     print(f"fit_lasso_surrogate: OLS joint mean LL = {ols_joint_mean_ll:.6f}")
 
     # ------------------------------------------------------------------
-    # α grid
+    # α grid and CV setup
     # ------------------------------------------------------------------
     alpha_grid = np.logspace(-5, 1, 60).tolist()
+    k_folds = 5
+    kf = KFold(n_splits=k_folds, shuffle=False)
+
+    # ------------------------------------------------------------------
+    # Helper: per-cell log-likelihood for a single val fold
+    # ------------------------------------------------------------------
+    def _fold_ll(mu_pred_val, log_sigma_pred_val, T_val):
+        sigma_val = np.exp(log_sigma_pred_val)
+        T_safe    = np.maximum(T_val, eps)
+        sigma_safe = np.maximum(sigma_val, eps)
+        log_T     = np.log(T_safe)
+        return (
+            -log_T
+            - 0.5 * log_2pi
+            - np.log(sigma_safe)
+            - 0.5 * ((log_T - mu_pred_val) / sigma_safe) ** 2
+        )
 
     # ------------------------------------------------------------------
     # Search 1 — Lasso on log_sigma_ln, mu_ln frozen to OLS
@@ -2189,23 +2207,36 @@ def fit_lasso_surrogate(args):
     print("fit_lasso_surrogate: Search 1 — Lasso on log_sigma_ln (mu_ln frozen to OLS)")
     print(f"{'='*60}")
 
-    s1_mean_ll_list = []
+    search1_cv_ll = []
+    search1_nnz   = []
     for alpha_val in alpha_grid:
-        lasso = Lasso(alpha=alpha_val, max_iter=10000)
-        lasso.fit(X_sub, log_params_keep[:, 1])
-        log_sigma_lasso_pred = lasso.predict(X_sub)
-        mll = _mean_ll(mu_ln_ols_pred, log_sigma_lasso_pred)
-        s1_mean_ll_list.append(mll)
-        print(f"  Search 1 | alpha={alpha_val:.6g} | mean_ll={mll:.6f}")
+        fold_ll_cells = []
+        last_lasso = None
+        for train_idx, val_idx in kf.split(X_sub):
+            lasso = Lasso(alpha=alpha_val, fit_intercept=True, max_iter=10000)
+            lasso.fit(X_sub[train_idx], log_params_keep[train_idx, 1])
+            log_sigma_pred_val = lasso.predict(X_sub[val_idx])
+            mu_pred_val        = mu_ln_ols_pred[val_idx]
+            ll_val = _fold_ll(mu_pred_val, log_sigma_pred_val, T_keep[val_idx])
+            fold_ll_cells.append(ll_val)
+            last_lasso = lasso
+        cv_mean_ll = float(np.mean(np.concatenate(fold_ll_cells)))
+        n_nonzero  = int(np.sum(last_lasso.coef_ != 0))
+        search1_cv_ll.append(cv_mean_ll)
+        search1_nnz.append(n_nonzero)
+        print(
+            f"  Search 1 | alpha={alpha_val:.6g} | cv_mean_ll={cv_mean_ll:.6f}"
+            f" | n_nonzero={n_nonzero}"
+        )
 
-    s1_best_idx    = int(np.argmax(s1_mean_ll_list))
-    s1_best_alpha  = alpha_grid[s1_best_idx]
-    s1_best_mean_ll = s1_mean_ll_list[s1_best_idx]
+    s1_best_idx     = int(np.argmax(search1_cv_ll))
+    s1_best_alpha   = alpha_grid[s1_best_idx]
+    s1_best_cv_ll   = search1_cv_ll[s1_best_idx]
 
     print(f"\n  Search 1 summary:")
-    print(f"    Best alpha   : {s1_best_alpha:.6g}")
-    print(f"    Best mean LL : {s1_best_mean_ll:.6f}")
-    print(f"    OLS joint LL : {ols_joint_mean_ll:.6f}")
+    print(f"    Best alpha      : {s1_best_alpha:.6g}")
+    print(f"    Best CV mean LL : {s1_best_cv_ll:.6f}")
+    print(f"    OLS joint LL    : {ols_joint_mean_ll:.6f}")
 
     # ------------------------------------------------------------------
     # Search 2 — Lasso on mu_ln, log_sigma_ln frozen to OLS
@@ -2214,69 +2245,122 @@ def fit_lasso_surrogate(args):
     print("fit_lasso_surrogate: Search 2 — Lasso on mu_ln (log_sigma_ln frozen to OLS)")
     print(f"{'='*60}")
 
-    s2_mean_ll_list = []
+    search2_cv_ll = []
+    search2_nnz   = []
     for alpha_val in alpha_grid:
-        lasso = Lasso(alpha=alpha_val, max_iter=10000)
-        lasso.fit(X_sub, log_params_keep[:, 0])
-        mu_lasso_pred = lasso.predict(X_sub)
-        mll = _mean_ll(mu_lasso_pred, log_sigma_ols_pred)
-        s2_mean_ll_list.append(mll)
-        print(f"  Search 2 | alpha={alpha_val:.6g} | mean_ll={mll:.6f}")
+        fold_ll_cells = []
+        last_lasso = None
+        for train_idx, val_idx in kf.split(X_sub):
+            lasso = Lasso(alpha=alpha_val, fit_intercept=True, max_iter=10000)
+            lasso.fit(X_sub[train_idx], log_params_keep[train_idx, 0])
+            mu_pred_val            = lasso.predict(X_sub[val_idx])
+            log_sigma_pred_val     = log_sigma_ols_pred[val_idx]
+            ll_val = _fold_ll(mu_pred_val, log_sigma_pred_val, T_keep[val_idx])
+            fold_ll_cells.append(ll_val)
+            last_lasso = lasso
+        cv_mean_ll = float(np.mean(np.concatenate(fold_ll_cells)))
+        n_nonzero  = int(np.sum(last_lasso.coef_ != 0))
+        search2_cv_ll.append(cv_mean_ll)
+        search2_nnz.append(n_nonzero)
+        print(
+            f"  Search 2 | alpha={alpha_val:.6g} | cv_mean_ll={cv_mean_ll:.6f}"
+            f" | n_nonzero={n_nonzero}"
+        )
 
-    s2_best_idx     = int(np.argmax(s2_mean_ll_list))
+    s2_best_idx     = int(np.argmax(search2_cv_ll))
     s2_best_alpha   = alpha_grid[s2_best_idx]
-    s2_best_mean_ll = s2_mean_ll_list[s2_best_idx]
+    s2_best_cv_ll   = search2_cv_ll[s2_best_idx]
 
     print(f"\n  Search 2 summary:")
-    print(f"    Best alpha   : {s2_best_alpha:.6g}")
-    print(f"    Best mean LL : {s2_best_mean_ll:.6f}")
-    print(f"    OLS joint LL : {ols_joint_mean_ll:.6f}")
+    print(f"    Best alpha      : {s2_best_alpha:.6g}")
+    print(f"    Best CV mean LL : {s2_best_cv_ll:.6f}")
+    print(f"    OLS joint LL    : {ols_joint_mean_ll:.6f}")
 
     # ------------------------------------------------------------------
-    # Plots
+    # Twin-axis plots
     # ------------------------------------------------------------------
-    # Plot 1 — Search 1
-    fig1, ax1 = plt.subplots(figsize=(8, 5))
-    ax1.semilogx(alpha_grid, s1_mean_ll_list, marker=".", label="Lasso mean LL")
-    ax1.axvline(s1_best_alpha, color="red", linestyle="--",
-                label=f"best α = {s1_best_alpha:.4g}")
-    ax1.axhline(ols_joint_mean_ll, color="gray", linestyle="--",
-                label=f"OLS joint LL = {ols_joint_mean_ll:.4f}")
-    ax1.set_xlabel("α (log scale)")
-    ax1.set_ylabel("Mean log-likelihood")
-    ax1.set_title("Lasso α sweep for log_sigma_ln (mu_ln frozen to OLS)")
-    ax1.legend()
-    ax1.annotate(
+    # Plot 1 — Search 1 (log_sigma_ln swept, mu_ln frozen)
+    fig1, ax1_ll = plt.subplots(figsize=(8, 5))
+    ax1_nnz = ax1_ll.twinx()
+
+    ax1_ll.semilogx(
+        alpha_grid, search1_cv_ll, color="blue", marker=".", label="CV mean log-likelihood"
+    )
+    ax1_ll.axhline(
+        ols_joint_mean_ll, color="red", linestyle="--", label="OLS joint LL"
+    )
+    ax1_ll.axvline(
+        s1_best_alpha, color="grey", linestyle="--",
+        label=f"best α = {s1_best_alpha:.4g}"
+    )
+    ax1_ll.annotate(
         f"α={s1_best_alpha:.4g}",
-        xy=(s1_best_alpha, s1_best_mean_ll),
-        xytext=(s1_best_alpha * 3, s1_best_mean_ll),
+        xy=(s1_best_alpha, s1_best_cv_ll),
+        xytext=(s1_best_alpha * 3, s1_best_cv_ll),
         arrowprops=dict(arrowstyle="->"),
         fontsize=9,
     )
+    ax1_ll.set_xlabel("Lasso α")
+    ax1_ll.set_ylabel("CV mean log-likelihood", color="blue")
+    ax1_ll.tick_params(axis="y", labelcolor="blue")
+
+    ax1_nnz.semilogx(
+        alpha_grid, search1_nnz, color="orange", marker="s", linestyle="--",
+        label="# non-zero coefficients"
+    )
+    ax1_nnz.set_ylabel("# non-zero coefficients", color="orange")
+    ax1_nnz.tick_params(axis="y", labelcolor="orange")
+    ax1_nnz.set_yticks(range(0, 8))
+
+    ax1_ll.set_title("Lasso α sweep for log_sigma_ln (mu_ln frozen to OLS)")
+    lines1, labels1 = ax1_ll.get_legend_handles_labels()
+    lines2, labels2 = ax1_nnz.get_legend_handles_labels()
+    ax1_ll.legend(lines1 + lines2, labels1 + labels2, fontsize=8)
+
     fig1.tight_layout()
     plot1_path = os.path.join(args.outdir, "lasso_alpha_sweep_sigma.png")
     fig1.savefig(plot1_path, dpi=120)
     plt.close(fig1)
     print(f"\nfit_lasso_surrogate: plot saved to {plot1_path}")
 
-    # Plot 2 — Search 2
-    fig2, ax2 = plt.subplots(figsize=(8, 5))
-    ax2.semilogx(alpha_grid, s2_mean_ll_list, marker=".", label="Lasso mean LL")
-    ax2.axvline(s2_best_alpha, color="red", linestyle="--",
-                label=f"best α = {s2_best_alpha:.4g}")
-    ax2.axhline(ols_joint_mean_ll, color="gray", linestyle="--",
-                label=f"OLS joint LL = {ols_joint_mean_ll:.4f}")
-    ax2.set_xlabel("α (log scale)")
-    ax2.set_ylabel("Mean log-likelihood")
-    ax2.set_title("Lasso α sweep for mu_ln (log_sigma_ln frozen to OLS)")
-    ax2.legend()
-    ax2.annotate(
+    # Plot 2 — Search 2 (mu_ln swept, log_sigma_ln frozen)
+    fig2, ax2_ll = plt.subplots(figsize=(8, 5))
+    ax2_nnz = ax2_ll.twinx()
+
+    ax2_ll.semilogx(
+        alpha_grid, search2_cv_ll, color="blue", marker=".", label="CV mean log-likelihood"
+    )
+    ax2_ll.axhline(
+        ols_joint_mean_ll, color="red", linestyle="--", label="OLS joint LL"
+    )
+    ax2_ll.axvline(
+        s2_best_alpha, color="grey", linestyle="--",
+        label=f"best α = {s2_best_alpha:.4g}"
+    )
+    ax2_ll.annotate(
         f"α={s2_best_alpha:.4g}",
-        xy=(s2_best_alpha, s2_best_mean_ll),
-        xytext=(s2_best_alpha * 3, s2_best_mean_ll),
+        xy=(s2_best_alpha, s2_best_cv_ll),
+        xytext=(s2_best_alpha * 3, s2_best_cv_ll),
         arrowprops=dict(arrowstyle="->"),
         fontsize=9,
     )
+    ax2_ll.set_xlabel("Lasso α")
+    ax2_ll.set_ylabel("CV mean log-likelihood", color="blue")
+    ax2_ll.tick_params(axis="y", labelcolor="blue")
+
+    ax2_nnz.semilogx(
+        alpha_grid, search2_nnz, color="orange", marker="s", linestyle="--",
+        label="# non-zero coefficients"
+    )
+    ax2_nnz.set_ylabel("# non-zero coefficients", color="orange")
+    ax2_nnz.tick_params(axis="y", labelcolor="orange")
+    ax2_nnz.set_yticks(range(0, 8))
+
+    ax2_ll.set_title("Lasso α sweep for mu_ln (log_sigma_ln frozen to OLS)")
+    lines1, labels1 = ax2_ll.get_legend_handles_labels()
+    lines2, labels2 = ax2_nnz.get_legend_handles_labels()
+    ax2_ll.legend(lines1 + lines2, labels1 + labels2, fontsize=8)
+
     fig2.tight_layout()
     plot2_path = os.path.join(args.outdir, "lasso_alpha_sweep_mu.png")
     fig2.savefig(plot2_path, dpi=120)
@@ -2288,28 +2372,34 @@ def fit_lasso_surrogate(args):
     # ------------------------------------------------------------------
     output = {
         "description": (
-            "Lasso α-sweep surrogate for the log-normal MLP network. "
-            "Uses the best OLS feature selection as the 7-column feature subset. "
-            "Two independent searches: (1) Lasso on log_sigma_ln with mu_ln frozen "
-            "to the OLS best prediction; (2) Lasso on mu_ln with log_sigma_ln frozen "
-            "to the OLS best prediction."
+            "Lasso alpha sweep for log_sigma_ln and mu_ln using CV log-likelihood. "
+            "Best OLS feature combo used. 5-fold CV. Inputs are network-standardised "
+            "(not re-standardised)."
         ),
         "ols_best_combo_int": ols_best_combo_int,
         "feature_selection": ols_feature_sel,
+        "n_features": len(ols_feature_sel),
         "alpha_grid": alpha_grid,
+        "k_folds": k_folds,
+        "ols_joint_mean_ll": ols_joint_mean_ll,
         "search1_freeze_mu_sweep_sigma": {
-            "description": "Lasso on log_sigma_ln, mu_ln frozen to OLS best",
-            "mean_ll_per_alpha": s1_mean_ll_list,
+            "description": (
+                "Lasso on log_sigma_ln, mu_ln frozen to OLS best predictions"
+            ),
+            "cv_mean_ll_per_alpha": search1_cv_ll,
+            "n_nonzero_per_alpha": search1_nnz,
             "best_alpha": s1_best_alpha,
-            "best_mean_ll": s1_best_mean_ll,
+            "best_cv_mean_ll": s1_best_cv_ll,
         },
         "search2_freeze_sigma_sweep_mu": {
-            "description": "Lasso on mu_ln, log_sigma_ln frozen to OLS best",
-            "mean_ll_per_alpha": s2_mean_ll_list,
+            "description": (
+                "Lasso on mu_ln, log_sigma_ln frozen to OLS best predictions"
+            ),
+            "cv_mean_ll_per_alpha": search2_cv_ll,
+            "n_nonzero_per_alpha": search2_nnz,
             "best_alpha": s2_best_alpha,
-            "best_mean_ll": s2_best_mean_ll,
+            "best_cv_mean_ll": s2_best_cv_ll,
         },
-        "ols_joint_mean_ll": ols_joint_mean_ll,
     }
 
     out_path = os.path.join(args.outdir, "lognormal_lasso_alpha_sweep.json")
