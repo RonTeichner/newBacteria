@@ -229,11 +229,12 @@ def plot_ml_summary_from_csv(
             _ll_gm = _finite(sub["ll_gamma"])    if "ll_gamma"    in sub.columns else np.array([], dtype=float)
             _ll_gs = _finite(sub["ll_gaussian"]) if "ll_gaussian" in sub.columns else np.array([], dtype=float)
             _ll_ln = _finite(sub["ll_lognormal"]) if "ll_lognormal" in sub.columns else np.array([], dtype=float)
-            if _ll_s.size > 0 or _ll_a.size > 0 or _ll_l.size > 0 or _ll_f.size > 0 or _ll_gm.size > 0 or _ll_gs.size > 0 or _ll_ln.size > 0:
+            _ll_ln_lc = _finite(sub["ll_lognormal_lasso_C"]) if "ll_lognormal_lasso_C" in sub.columns else np.array([], dtype=float)
+            if _ll_s.size > 0 or _ll_a.size > 0 or _ll_l.size > 0 or _ll_f.size > 0 or _ll_gm.size > 0 or _ll_gs.size > 0 or _ll_ln.size > 0 or _ll_ln_lc.size > 0:
                 fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.2))
 
                 # Compute common xlim from all
-                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a, _ll_l, _ll_f, _ll_gm, _ll_gs, _ll_ln] if x.size > 0])
+                _all_ll = np.concatenate([x for x in [_ll_s, _ll_a, _ll_l, _ll_f, _ll_gm, _ll_gs, _ll_ln, _ll_ln_lc] if x.size > 0])
                 _xlim = (float(np.min(_all_ll)), float(np.max(_all_ll)))
                 _pad = 0.03 * (_xlim[1] - _xlim[0]) if _xlim[1] > _xlim[0] else 0.5
                 _xlim = (_xlim[0] - _pad, _xlim[1] + _pad)
@@ -253,6 +254,8 @@ def plot_ml_summary_from_csv(
                     ax_pdf.hist(_ll_gs, bins=30, alpha=0.7, color="tab:brown", label="gaussian", density=True)
                 if _ll_ln.size > 0:
                     ax_pdf.hist(_ll_ln, bins=30, alpha=0.7, color="tab:pink", label="lognormal", density=True)
+                if _ll_ln_lc.size > 0:
+                    ax_pdf.hist(_ll_ln_lc, bins=30, alpha=0.7, color="tab:cyan", label="lognormal_lasso_C", density=True)
                 ax_pdf.set_title(f"Percentile LL PDF — sizer vs adder vs lfc vs fptd vs gamma vs gaussian vs lognormal [lineage level]{title_suffix}")
                 ax_pdf.set_xlabel("percentile log-likelihood")
                 ax_pdf.set_ylabel("density")
@@ -282,6 +285,9 @@ def plot_ml_summary_from_csv(
                 if _ll_ln.size > 0:
                     xs_ln, ys_ln = _ecdf(_ll_ln)
                     ax_cdf.plot(xs_ln, ys_ln, lw=2.0, alpha=0.9, color="tab:pink", label="lognormal")
+                if _ll_ln_lc.size > 0:
+                    xs_ln_lc, ys_ln_lc = _ecdf(_ll_ln_lc)
+                    ax_cdf.plot(xs_ln_lc, ys_ln_lc, lw=2.0, alpha=0.9, color="tab:cyan", label="lognormal_lasso_C")
                 ax_cdf.set_title(f"Percentile LL CDF (ECDF) [lineage level]{title_suffix}")
                 ax_cdf.set_xlabel("percentile log-likelihood")
                 ax_cdf.set_ylabel("CDF")
@@ -2113,6 +2119,8 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if lognormal_adder_ratios.size:
             ax_pdf.hist(lognormal_adder_ratios, bins=bins, density=True, alpha=0.55, color="tab:cyan", label="lognormal − adder")
         if lognormal_lasso_C_sizer_ratios.size:
+            # tab:teal/darkturquoise used here instead of tab:cyan to avoid collision
+            # with lognormal − adder which also uses tab:cyan in this ratio plot
             ax_pdf.hist(lognormal_lasso_C_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:teal", label="lognormal_lasso_C − sizer")
         if lognormal_lasso_C_adder_ratios.size:
             ax_pdf.hist(lognormal_lasso_C_adder_ratios, bins=bins, density=True, alpha=0.55, color="darkturquoise", label="lognormal_lasso_C − adder")
@@ -3310,9 +3318,10 @@ class SurrogateLassoLogNormal:
                 self.x_mean = np.array(_ols["x_mean"], dtype=float)
                 self.x_scale = np.array(_ols["x_scale"], dtype=float)
             else:
-                print(f"[SurrogateLassoLogNormal] Warning: x_mean/x_scale not found; using identity standardization. Model predictions will be INCORRECT unless inputs are already standardized.")
-                self.x_mean = np.zeros(14, dtype=float)
-                self.x_scale = np.ones(14, dtype=float)
+                print("[SurrogateLassoLogNormal] Warning: x_mean/x_scale not found in JSON or OLS fallback; "
+                      "using identity standardization (zeros/ones). Predictions may be incorrect.")
+                self.x_mean = np.zeros(len(self._ALL_FEATURES), dtype=float)
+                self.x_scale = np.ones(len(self._ALL_FEATURES), dtype=float)
 
     def compute_ll_cell(self, x_feat_raw: np.ndarray, T_val: float) -> float:
         """
