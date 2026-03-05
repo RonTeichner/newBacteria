@@ -2276,13 +2276,31 @@ def fit_ols_surrogate(args):
     T_tensor     = torch.tensor(T_all, dtype=torch.float32)
 
     network_ll_per_cell = lognormal_logpdf(T_tensor, mu_ln_net, sigma_ln_net).numpy()
-    network_mean_ll = float(np.mean(network_ll_per_cell))
+
+    # ------------------------------------------------------------------
+    # 4b. Apply network-based trimming (mirrors trim_keep_frac in train())
+    # ------------------------------------------------------------------
+    trim_keep_frac = getattr(args, "trim_keep_frac", 1.0)
+    k_keep = max(1, int(N * trim_keep_frac))
+    sorted_ll_idx = np.argsort(network_ll_per_cell)[::-1]   # descending order
+    keep_idx      = np.sort(sorted_ll_idx[:k_keep])          # keep original order
+    print(
+        f"fit_ols_surrogate: trim_keep_frac={trim_keep_frac:.3f} → "
+        f"keeping {k_keep}/{N} cells (discarding {N - k_keep} with lowest network LL)"
+    )
+
+    network_ll_keep = network_ll_per_cell[keep_idx]          # (k_keep,)
+    network_mean_ll = float(np.mean(network_ll_keep))
     print(f"fit_ols_surrogate: network mean log-likelihood = {network_mean_ll:.6f}")
 
     # ------------------------------------------------------------------
     # 5.  Standardise inputs (same space as the network)
     # ------------------------------------------------------------------
     X_scaled = (X - x_mean) / x_scale   # (N, 14)
+
+    T_keep          = T_all[keep_idx]          # (k_keep,)
+    X_scaled_keep   = X_scaled[keep_idx]       # (k_keep, 14)
+    log_params_keep = log_params[keep_idx]     # (k_keep, 2)
 
     # ------------------------------------------------------------------
     # 6.  Exhaustive 2^7 feature-subset search
@@ -2314,22 +2332,22 @@ def fit_ols_surrogate(args):
                 col_indices.append(raw_idx)
                 feature_sel.append(feature_names[raw_idx])
 
-        X_sub = X_scaled[:, col_indices]  # (N, 7)
+        X_sub = X_scaled_keep[:, col_indices]  # (k_keep, 7)
 
         # Fit OLS for mu_ln
         reg_mu = LinearRegression()
-        reg_mu.fit(X_sub, log_params[:, 0])
+        reg_mu.fit(X_sub, log_params_keep[:, 0])
         mu_ln_pred = reg_mu.predict(X_sub)
 
         # Fit OLS for log_sigma_ln
         reg_sigma = LinearRegression()
-        reg_sigma.fit(X_sub, log_params[:, 1])
+        reg_sigma.fit(X_sub, log_params_keep[:, 1])
         log_sigma_pred = reg_sigma.predict(X_sub)
 
         # Per-cell log-likelihood (numpy implementation)
         sigma_pred = np.exp(log_sigma_pred)
         eps = 1e-12
-        T_safe = np.maximum(T_all, eps)
+        T_safe = np.maximum(T_keep, eps)
         sigma_safe = np.maximum(sigma_pred, eps)
         log_T = np.log(T_safe)
         ll_per_cell = (
@@ -2404,6 +2422,9 @@ def fit_ols_surrogate(args):
         "y_mean": y_mean.tolist(),
         "y_scale": y_scale.tolist(),
         "network_mean_ll": network_mean_ll,
+        "trim_keep_frac": trim_keep_frac,
+        "n_cells_total": N,
+        "n_cells_kept": k_keep,
         "best_combo": {
             "combo_int": best[0],
             "feature_selection": best[1],
