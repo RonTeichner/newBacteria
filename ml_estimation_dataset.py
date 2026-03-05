@@ -5954,6 +5954,9 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
 # -----------------------------
 # Main driver
 # -----------------------------
+ALL_MECHANISMS = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C"]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--datasets", nargs="+", required=True, help="Paths to synthetic .pt/.pkl datasets (or CSV real data)")
@@ -5977,7 +5980,19 @@ def main():
     ap.add_argument("--model-lognormal", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_model_lognormal.pt", help="Path to the trained LogNormal model checkpoint (.pt). If not provided, LogNormal model is skipped.")
     ap.add_argument("--scaler-lognormal", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers_lognormal.npz", help="Path to the LogNormal scaler file (.npz). If not provided, LogNormal model is skipped.")
     ap.add_argument("--lasso-lognormal-json", default=None, help="Path to lognormal_lasso_best_eval.json (Combination C). If not provided or file missing, model is skipped.")
-    
+    ap.add_argument(
+        "--mechanisms",
+        nargs="+",
+        default=None,
+        choices=ALL_MECHANISMS,
+        metavar="MECHANISM",
+        help=(
+            "Which mechanisms to include in the run. "
+            f"Choices: {ALL_MECHANISMS}. "
+            "Default: all mechanisms."
+        ),
+    )
+
     ap.add_argument("--device", default="cpu", help="cpu/cuda")
     ap.add_argument("--steps", type=int, default=600)
     ap.add_argument("--lr", type=float, default=5e-3)
@@ -6086,6 +6101,8 @@ def main():
     )
     args = ap.parse_args()
 
+    active_mechanisms = set(args.mechanisms) if args.mechanisms is not None else set(ALL_MECHANISMS)
+
     # Derive display names early (needed before the ML loop)
     if args.names is None:
         names = [Path(p).name for p in args.datasets]
@@ -6119,7 +6136,8 @@ def main():
     # Load FPTD surrogate if paths provided and files exist
     sur_fptd_main = None
     _fptd_available = (
-        args.model_fptd is not None
+        "fptd" in active_mechanisms
+        and args.model_fptd is not None
         and args.scaler_fptd is not None
         and os.path.exists(args.model_fptd)
         and os.path.exists(args.scaler_fptd)
@@ -6134,7 +6152,8 @@ def main():
 
     sur_gamma_main = None
     _gamma_available = (
-        args.model_gamma is not None
+        "gamma" in active_mechanisms
+        and args.model_gamma is not None
         and args.scaler_gamma is not None
         and os.path.exists(args.model_gamma)
         and os.path.exists(args.scaler_gamma)
@@ -6149,7 +6168,8 @@ def main():
 
     sur_gaussian_main = None
     _gaussian_available = (
-        args.model_gaussian is not None
+        "gaussian" in active_mechanisms
+        and args.model_gaussian is not None
         and args.scaler_gaussian is not None
         and os.path.exists(args.model_gaussian)
         and os.path.exists(args.scaler_gaussian)
@@ -6164,7 +6184,8 @@ def main():
 
     sur_lognormal_main = None
     _lognormal_available = (
-        args.model_lognormal is not None
+        "lognormal" in active_mechanisms
+        and args.model_lognormal is not None
         and args.scaler_lognormal is not None
         and os.path.exists(args.model_lognormal)
         and os.path.exists(args.scaler_lognormal)
@@ -6179,7 +6200,8 @@ def main():
 
     sur_lasso_ln_main = None
     _lasso_ln_available = (
-        args.lasso_lognormal_json is not None
+        "lognormal_lasso_C" in active_mechanisms
+        and args.lasso_lognormal_json is not None
         and os.path.exists(args.lasso_lognormal_json)
     )
     if _lasso_ln_available:
@@ -6223,8 +6245,8 @@ def main():
             dev = torch.device(args.device)
     
             # Load surrogates
-            sur_sizer = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
-            sur_adder = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
+            sur_sizer = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device) if "sizer" in active_mechanisms else None
+            sur_adder = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device) if "adder" in active_mechanisms else None
     
     
             # Results: one row per dataset
@@ -6312,21 +6334,30 @@ def main():
                     continue
     
                 # Fit dataset-level MLE for each hypothesis
-                ll_s, th_s = fit_theta_mle_dataset(
-                    lineages, "sizer", sur_sizer, bounds_all["sizer"],
-                    steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                    restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                    rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
-                )
+                if "sizer" in active_mechanisms:
+                    ll_s, th_s = fit_theta_mle_dataset(
+                        lineages, "sizer", sur_sizer, bounds_all["sizer"],
+                        steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                        restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                        rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
+                    )
+                else:
+                    ll_s, th_s = np.nan, None
     
-                ll_a, th_a = fit_theta_mle_dataset(
-                    lineages, "adder", sur_adder, bounds_all["adder"],
-                    steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                    restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                    rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
-                )
+                if "adder" in active_mechanisms:
+                    ll_a, th_a = fit_theta_mle_dataset(
+                        lineages, "adder", sur_adder, bounds_all["adder"],
+                        steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                        restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                        rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
+                    )
+                else:
+                    ll_a, th_a = np.nan, None
 
-                ll_lfc, th_lfc = fit_lfc_mle_dataset(lineages, bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
+                if "lfc" in active_mechanisms:
+                    ll_lfc, th_lfc = fit_lfc_mle_dataset(lineages, bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
+                else:
+                    ll_lfc, th_lfc = np.nan, None
 
                 # FPTD model — no optimization needed
                 ll_fptd = np.nan
@@ -6676,8 +6707,8 @@ def main():
 
         # Generate per_cell_ll_overlay.png for each lineage using dataset-level MLE params
         _dpl_ds = 160
-        _sur_sizer_ds = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
-        _sur_adder_ds = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
+        _sur_sizer_ds = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device) if "sizer" in active_mechanisms else None
+        _sur_adder_ds = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device) if "adder" in active_mechanisms else None
         _dev_ds = torch.device(args.device)
         _ds_results_df = pd.read_csv(args.out)
 
@@ -7247,8 +7278,8 @@ def main():
             rng_pl = np.random.default_rng(args.seed)
             dev_pl = torch.device(args.device)
 
-            sur_sizer_pl = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
-            sur_adder_pl = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
+            sur_sizer_pl = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device) if "sizer" in active_mechanisms else None
+            sur_adder_pl = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device) if "adder" in active_mechanisms else None
 
             all_rows: List[dict] = []
 
@@ -7296,23 +7327,32 @@ def main():
                         continue
 
                     # Per-lineage MLE (single-element lineage list)
-                    ll_s, th_s = fit_theta_mle_dataset(
-                        [lin], "sizer", sur_sizer_pl, bounds_all["sizer"],
-                        steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                        restarts=args.restarts, presample=args.presample,
-                        presample_topk=args.presample_topk,
-                        rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
-                        percentile=args.ll_percentile,
-                    )
-                    ll_a, th_a = fit_theta_mle_dataset(
-                        [lin], "adder", sur_adder_pl, bounds_all["adder"],
-                        steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                        restarts=args.restarts, presample=args.presample,
-                        presample_topk=args.presample_topk,
-                        rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
-                        percentile=args.ll_percentile,
-                    )
-                    ll_lfc, th_lfc = fit_lfc_mle_dataset([lin], bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
+                    if "sizer" in active_mechanisms:
+                        ll_s, th_s = fit_theta_mle_dataset(
+                            [lin], "sizer", sur_sizer_pl, bounds_all["sizer"],
+                            steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                            restarts=args.restarts, presample=args.presample,
+                            presample_topk=args.presample_topk,
+                            rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
+                            percentile=args.ll_percentile,
+                        )
+                    else:
+                        ll_s, th_s = np.nan, None
+                    if "adder" in active_mechanisms:
+                        ll_a, th_a = fit_theta_mle_dataset(
+                            [lin], "adder", sur_adder_pl, bounds_all["adder"],
+                            steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                            restarts=args.restarts, presample=args.presample,
+                            presample_topk=args.presample_topk,
+                            rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
+                            percentile=args.ll_percentile,
+                        )
+                    else:
+                        ll_a, th_a = np.nan, None
+                    if "lfc" in active_mechanisms:
+                        ll_lfc, th_lfc = fit_lfc_mle_dataset([lin], bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
+                    else:
+                        ll_lfc, th_lfc = np.nan, None
 
                     ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                     ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
@@ -8173,8 +8213,8 @@ def main():
                 pl_df = pd.read_csv(pl_out)
 
                 # Initialize surrogates for per-cell LL evaluation
-                _sur_s = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device)
-                _sur_a = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device)
+                _sur_s = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device) if "sizer" in active_mechanisms else None
+                _sur_a = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device) if "adder" in active_mechanisms else None
                 _dev_pc = torch.device(args.device)
 
                 # Cache loaded observations per dataset to avoid reloading repeatedly
