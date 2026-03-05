@@ -261,7 +261,7 @@ def plot_ml_summary_from_csv(
                 if _ll_ln_ols_c.size > 0:
                     ax_pdf.hist(_ll_ln_ols_c, bins=30, alpha=0.7, color="tab:olive", label="lognormal_ols_C", density=True)
                 if _ll_ln_red.size > 0:
-                    ax_pdf.hist(_ll_ln_red, bins=30, alpha=0.7, color="tab:pink", label="lognormal_reduced", density=True)
+                    ax_pdf.hist(_ll_ln_red, bins=30, alpha=0.7, color="teal", label="lognormal_reduced", density=True)
                 ax_pdf.set_title(f"Percentile LL PDF — sizer vs adder vs lfc vs fptd vs gamma vs gaussian vs lognormal [lineage level]{title_suffix}")
                 ax_pdf.set_xlabel("percentile log-likelihood")
                 ax_pdf.set_ylabel("density")
@@ -299,7 +299,7 @@ def plot_ml_summary_from_csv(
                     ax_cdf.plot(xs_ln_ols_c, ys_ln_ols_c, lw=2.0, alpha=0.9, color="tab:olive", label="lognormal_ols_C")
                 if _ll_ln_red.size > 0:
                     xs_ln_red, ys_ln_red = _ecdf(_ll_ln_red)
-                    ax_cdf.plot(xs_ln_red, ys_ln_red, lw=2.0, alpha=0.9, color="tab:pink", label="lognormal_reduced")
+                    ax_cdf.plot(xs_ln_red, ys_ln_red, lw=2.0, alpha=0.9, color="teal", label="lognormal_reduced")
                 ax_cdf.set_title(f"Percentile LL CDF (ECDF) [lineage level]{title_suffix}")
                 ax_cdf.set_xlabel("percentile log-likelihood")
                 ax_cdf.set_ylabel("CDF")
@@ -1755,7 +1755,7 @@ def plot_per_cell_ll_overlay_dataset_level(
         if per_lognormal_ols_C_ds.size:
             ax_pdf.hist(per_lognormal_ols_C_ds, bins=bins, density=True, alpha=0.45, color="tab:olive", label=f"lognormal_ols_C (n={per_lognormal_ols_C_ds.size})", range=_hist_range)
         if per_lognormal_red_ds.size:
-            ax_pdf.hist(per_lognormal_red_ds, bins=bins, density=True, alpha=0.45, color="tab:pink", label=f"lognormal_reduced (n={per_lognormal_red_ds.size})", range=_hist_range)
+            ax_pdf.hist(per_lognormal_red_ds, bins=bins, density=True, alpha=0.45, color="teal", label=f"lognormal_reduced (n={per_lognormal_red_ds.size})", range=_hist_range)
         ax_pdf.set_title("Per-cell log-likelihood PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1792,7 +1792,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:olive", label="lognormal_ols_C")
         if per_lognormal_red_ds.size:
             xs, ys = _ecdf(per_lognormal_red_ds)
-            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:pink", label="lognormal_reduced")
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="teal", label="lognormal_reduced")
         ax_cdf.set_title("Per-cell log-likelihood CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1852,7 +1852,7 @@ def plot_per_cell_ll_overlay_dataset_level(
         if pooled_lognormal_ols_C_arr.size:
             ax_pdf.hist(pooled_lognormal_ols_C_arr, bins=bins, density=True, alpha=0.45, color="tab:olive", label=f"lognormal_ols_C (n={pooled_lognormal_ols_C_arr.size})", range=_hist_range)
         if pooled_lognormal_red_arr.size:
-            ax_pdf.hist(pooled_lognormal_red_arr, bins=bins, density=True, alpha=0.45, color="tab:pink", label=f"lognormal_reduced (n={pooled_lognormal_red_arr.size})", range=_hist_range)
+            ax_pdf.hist(pooled_lognormal_red_arr, bins=bins, density=True, alpha=0.45, color="teal", label=f"lognormal_reduced (n={pooled_lognormal_red_arr.size})", range=_hist_range)
         ax_pdf.set_title("POOLED per-cell LL PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1887,7 +1887,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:olive", label="lognormal_ols_C")
         if pooled_lognormal_red_arr.size:
             xs, ys = _ecdf(pooled_lognormal_red_arr)
-            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:pink", label="lognormal_reduced")
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="teal", label="lognormal_reduced")
         ax_cdf.set_title("POOLED per-cell LL CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -2398,9 +2398,9 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if lognormal_ols_C_adder_ratios.size:
             ax_pdf.hist(lognormal_ols_C_adder_ratios, bins=bins, density=True, alpha=0.55, color="darkkhaki", label="lognormal_ols_C − adder")
         if lognormal_reduced_sizer_ratios.size:
-            ax_pdf.hist(lognormal_reduced_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:pink", label="lognormal_reduced − sizer")
+            ax_pdf.hist(lognormal_reduced_sizer_ratios, bins=bins, density=True, alpha=0.55, color="teal", label="lognormal_reduced − sizer")
         if lognormal_reduced_adder_ratios.size:
-            ax_pdf.hist(lognormal_reduced_adder_ratios, bins=bins, density=True, alpha=0.55, color="lightpink", label="lognormal_reduced − adder")
+            ax_pdf.hist(lognormal_reduced_adder_ratios, bins=bins, density=True, alpha=0.55, color="lightseagreen", label="lognormal_reduced − adder")
         ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_pdf.set_title("Per-cell LL ratio PDF: sizer(θ̂_s) − adder(θ̂_a)")
         ax_pdf.set_xlabel("Δ per-cycle log-likelihood contribution")
@@ -2449,10 +2449,10 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="darkkhaki", label="lognormal_ols_C − adder")
         if lognormal_reduced_sizer_ratios.size:
             xs, ys = _ecdf(lognormal_reduced_sizer_ratios)
-            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:pink", label="lognormal_reduced − sizer")
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="teal", label="lognormal_reduced − sizer")
         if lognormal_reduced_adder_ratios.size:
             xs, ys = _ecdf(lognormal_reduced_adder_ratios)
-            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="lightpink", label="lognormal_reduced − adder")
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="lightseagreen", label="lognormal_reduced − adder")
         ax_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
         ax_cdf.set_title("Per-cell LL ratio CDF: sizer(θ̂_s) − adder(θ̂_a)")
         ax_cdf.set_xlabel("Δ per-cycle log-likelihood contribution")
@@ -5133,13 +5133,12 @@ def lognormal_lasso_C_ll_dataset(
     return float(np.mean(all_fin))
 
 
-# Indices of the 6 reduced features within the 14-feature vector.
+# Indices of the 6 reduced features within the 14-feature vector, for reference.
 # 14-feature order: f(0), xb_norm(1), alpha(2), log_f(3), log_xb_norm(4),
 #   log_alpha(5), xb_prev_norm(6), log_xb_prev_norm(7), xd_prev_norm(8),
 #   log_xd_prev_norm(9), alpha_prev(10), log_alpha_prev(11), T_prev(12), log_T_prev(13)
 # Reduced 6 features: xb_norm(1), alpha(2), xb_prev_norm(6), log_xb_norm(4),
 #   log_alpha(5), log_xb_prev_norm(7)
-_LOGNORMAL_REDUCED_FEAT_INDICES = [1, 2, 6, 4, 5, 7]
 
 
 def lognormal_reduced_loglik_per_cell(
@@ -6346,7 +6345,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
 
     _palette = [
         "tab:blue", "tab:orange", "tab:green", "tab:red",
-        "tab:purple", "tab:brown", "tab:pink", "tab:cyan", "tab:olive",
+        "tab:purple", "tab:brown", "tab:pink", "tab:cyan", "tab:olive", "teal",
     ]
     _model_colors = {m: _palette[i % len(_palette)] for i, m in enumerate(_present_models)}
 
@@ -7608,10 +7607,10 @@ def main():
                     _ax_ds.plot(
                         _t_births_ds[:_n_lognormal_reduced_ds][_mask_lognormal_reduced_ds],
                         _lik_lognormal_reduced_ds[_mask_lognormal_reduced_ds],
-                        label=_lbl_lognormal_reduced_ds, marker="h", color="tab:olive",
+                        label=_lbl_lognormal_reduced_ds, marker="h", color="teal",
                     )
                     if _pct_ll_lognormal_reduced_ds is not None:
-                        _ax_ds.axhline(_pct_ll_lognormal_reduced_ds, color="tab:olive", linestyle="--", linewidth=1.2)
+                        _ax_ds.axhline(_pct_ll_lognormal_reduced_ds, color="teal", linestyle="--", linewidth=1.2)
 
                 _ax_ds.set_xlabel("dimensionless time t")
                 _ax_ds.set_ylabel("log-likelihood (per cell)")
@@ -7687,10 +7686,10 @@ def main():
                         _ax_zoom_ds.plot(
                             _t_births_ds[:_n_lognormal_reduced_ds][_mask_lognormal_reduced_ds],
                             _lik_lognormal_reduced_ds[_mask_lognormal_reduced_ds],
-                            label=_lbl_lognormal_reduced_ds, marker="h", color="tab:olive",
+                            label=_lbl_lognormal_reduced_ds, marker="h", color="teal",
                         )
                         if _pct_ll_lognormal_reduced_ds is not None:
-                            _ax_zoom_ds.axhline(_pct_ll_lognormal_reduced_ds, color="tab:olive", linestyle="--", linewidth=1.2)
+                            _ax_zoom_ds.axhline(_pct_ll_lognormal_reduced_ds, color="teal", linestyle="--", linewidth=1.2)
                     _zoom_bottom_ds = min(_all_pcts_ds)
                     _zoom_fin_parts_ds = [
                         arr for arr in (
@@ -8582,10 +8581,10 @@ def main():
                             _ax.plot(
                                 _t_births[:_n_lognormal_reduced][_mask_lognormal_reduced],
                                 _lik_lognormal_reduced[_mask_lognormal_reduced],
-                                label=_lbl_lognormal_reduced, marker="h", color="tab:olive",
+                                label=_lbl_lognormal_reduced, marker="h", color="teal",
                             )
                             if _pct_ll_lognormal_reduced is not None:
-                                _ax.axhline(_pct_ll_lognormal_reduced, color="tab:olive", linestyle="--", linewidth=1.2)
+                                _ax.axhline(_pct_ll_lognormal_reduced, color="teal", linestyle="--", linewidth=1.2)
 
                         _ax.set_xlabel("dimensionless time t")
                         _ax.set_ylabel("log-likelihood (per cell)")
@@ -8661,10 +8660,10 @@ def main():
                                 _ax_zoom.plot(
                                     _t_births[:_n_lognormal_reduced][_mask_lognormal_reduced],
                                     _lik_lognormal_reduced[_mask_lognormal_reduced],
-                                    label=_lbl_lognormal_reduced, marker="h", color="tab:olive",
+                                    label=_lbl_lognormal_reduced, marker="h", color="teal",
                                 )
                                 if _pct_ll_lognormal_reduced is not None:
-                                    _ax_zoom.axhline(_pct_ll_lognormal_reduced, color="tab:olive", linestyle="--", linewidth=1.2)
+                                    _ax_zoom.axhline(_pct_ll_lognormal_reduced, color="teal", linestyle="--", linewidth=1.2)
                             _zoom_bottom = min(_all_pcts)
                             _zoom_fin_parts = [
                                 arr for arr in (
