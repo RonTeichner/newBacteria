@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """train_fptd_real_data.py
 
-Train three neural networks to predict distribution parameters from real
+Train neural networks to predict distribution parameters from real
 observed biological data via pure NLL minimisation:
 
 1. **Generalized-gamma network** (3 outputs: log_a, log_c, log_scale) —
@@ -10,8 +10,13 @@ observed biological data via pure NLL minimisation:
    saved as ``fptd_real_model_gamma.pt`` / ``fptd_real_scalers_gamma.npz``.
 3. **Gaussian network** (2 outputs: mu, log_sigma) —
    saved as ``fptd_real_model_gaussian.pt`` / ``fptd_real_scalers_gaussian.npz``.
-4. **Log-normal network** (2 outputs: mu_ln, log_sigma_ln) —
-   saved as ``fptd_real_model_lognormal.pt`` / ``fptd_real_scalers_lognormal.npz``.
+4. **Log-normal network — full 14-feature** (2 outputs: mu_ln, log_sigma_ln) —
+   saved as ``model_lognormal_full_14features.pt`` /
+   ``scalers_lognormal_full_14features.npz``.
+5. **Log-normal network — reduced 6-feature** (2 outputs: mu_ln, log_sigma_ln) —
+   uses only xb_norm, alpha, xb_prev_norm, log_xb_norm, log_alpha, log_xb_prev_norm —
+   saved as ``model_lognormal_reduced_6features.pt`` /
+   ``scalers_lognormal_reduced_6features.npz``.
 
 The gengamma model is saved in a format compatible with SurrogateGengamma
 in ml_estimation_dataset.py so it can be plugged directly into the
@@ -49,7 +54,7 @@ import math
 import os
 import pickle
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -582,6 +587,18 @@ def compute_per_cell_ll_gaussian(
     return rows
 
 
+# Indices of the 6 reduced features within the 14-feature vector produced by
+# extract_cells / compute_per_cell_ll_lognormal.
+# 14-feature order: f(0), xb_norm(1), alpha(2), log_f(3), log_xb_norm(4),
+#   log_alpha(5), xb_prev_norm(6), log_xb_prev_norm(7), xd_prev_norm(8),
+#   log_xd_prev_norm(9), alpha_prev(10), log_alpha_prev(11), T_prev(12), log_T_prev(13)
+# The 6 features are grouped semantically: current-cell raw (xb_norm, alpha),
+# mother-cell raw (xb_prev_norm), then their log-transforms.  Note that the
+# column indices are therefore not in ascending order.
+REDUCED_FEAT_INDICES = [1, 2, 6, 4, 5, 7]
+REDUCED_FEAT_NAMES = ["xb_norm", "alpha", "xb_prev_norm", "log_xb_norm", "log_alpha", "log_xb_prev_norm"]
+
+
 def compute_per_cell_ll_lognormal(
     obs_n: np.ndarray,
     dataset_name: str,
@@ -592,11 +609,21 @@ def compute_per_cell_ll_lognormal(
     y_scale_t: "torch.Tensor",
     device: "torch.device",
     alpha_cap: float = 50.0,
+    feat_indices: "Optional[List[int]]" = None,
+    ll_col_name: str = "ll_cell_lognormal",
 ) -> List[dict]:
     """
     Compute per-cell log-likelihoods using the Log-normal model.
 
-    Returns a list of dicts with keys: dataset, lineage_idx, cell_idx, ll_cell_lognormal.
+    Parameters
+    ----------
+    feat_indices : list of int, optional
+        Indices into the full 14-feature vector to pass to the model.
+        If None (default), all 14 features are used.
+    ll_col_name : str
+        Key name for the log-likelihood column in the returned dicts.
+
+    Returns a list of dicts with keys: dataset, lineage_idx, cell_idx, <ll_col_name>.
     """
     L, Gmax, _ = obs_n.shape
     rows: List[dict] = []
@@ -626,7 +653,7 @@ def compute_per_cell_ll_lognormal(
                 if not np.isfinite(xb_lin[k]) and not np.isfinite(T_lin[k]):
                     continue
                 if k == 0:
-                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_lognormal": float("nan")})
+                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, ll_col_name: float("nan")})
                     continue
                 valid = (
                     np.isfinite(f_lin[k])        and f_lin[k]        >  0
@@ -638,7 +665,7 @@ def compute_per_cell_ll_lognormal(
                     and np.isfinite(T_prev_lin[k])  and T_prev_lin[k]  > 0
                 )
                 if not valid:
-                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_lognormal": float("nan")})
+                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, ll_col_name: float("nan")})
                     continue
 
                 xb_safe      = max(float(xb_lin[k]),      1e-8)
@@ -651,7 +678,7 @@ def compute_per_cell_ll_lognormal(
                 alpha_prev = float(np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe)
                 alpha_prev = float(np.clip(alpha_prev, 1e-8, alpha_cap))
 
-                feat = np.array([
+                feat_full = np.array([
                     f_lin[k], xb_lin[k], alpha,
                     np.log(max(float(f_lin[k]), 1e-12)),
                     np.log(xb_safe),
@@ -666,6 +693,8 @@ def compute_per_cell_ll_lognormal(
                     np.log(T_prev_safe),
                 ], dtype=np.float32)
 
+                feat = feat_full[feat_indices] if feat_indices is not None else feat_full
+
                 feat_t = torch.tensor(feat, dtype=torch.float32, device=device).unsqueeze(0)
                 Xs = (feat_t - x_mean_t) / x_std_t
                 yhat = model(Xs)
@@ -675,7 +704,7 @@ def compute_per_cell_ll_lognormal(
                 sigma_ln_p = torch.exp(log_params[0, 1])
                 T_t = torch.tensor([float(T_lin[k])], dtype=torch.float32, device=device)
                 ll_val = float(lognormal_logpdf(T_t, mu_ln_p.unsqueeze(0), sigma_ln_p.unsqueeze(0))[0].item())
-                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_lognormal": ll_val})
+                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, ll_col_name: ll_val})
 
     return rows
 
@@ -819,13 +848,16 @@ def train(args):
     scaler_path_gamma    = os.path.join(args.outdir, "fptd_real_scalers_gamma.npz")
     model_path_gaussian  = os.path.join(args.outdir, "fptd_real_model_gaussian.pt")
     scaler_path_gaussian = os.path.join(args.outdir, "fptd_real_scalers_gaussian.npz")
-    model_path_lognormal  = os.path.join(args.outdir, "fptd_real_model_lognormal.pt")
-    scaler_path_lognormal = os.path.join(args.outdir, "fptd_real_scalers_lognormal.npz")
+    model_path_lognormal  = os.path.join(args.outdir, "model_lognormal_full_14features.pt")
+    scaler_path_lognormal = os.path.join(args.outdir, "scalers_lognormal_full_14features.npz")
+    model_path_lognormal_red  = os.path.join(args.outdir, "model_lognormal_reduced_6features.pt")
+    scaler_path_lognormal_red = os.path.join(args.outdir, "scalers_lognormal_reduced_6features.npz")
 
     gengamma_exists = os.path.exists(model_path)     and os.path.exists(scaler_path)
     gamma_exists    = os.path.exists(model_path_gamma)    and os.path.exists(scaler_path_gamma)
     gaussian_exists = os.path.exists(model_path_gaussian) and os.path.exists(scaler_path_gaussian)
     lognormal_exists = os.path.exists(model_path_lognormal) and os.path.exists(scaler_path_lognormal)
+    lognormal_red_exists = os.path.exists(model_path_lognormal_red) and os.path.exists(scaler_path_lognormal_red)
 
     head_hidden = 32
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -845,7 +877,7 @@ def train(args):
     # 1.  Load and normalise all datasets — only if at least one model
     #     needs training.
     # ------------------------------------------------------------------
-    need_training = not (gengamma_exists and gamma_exists and gaussian_exists and lognormal_exists)
+    need_training = not (gengamma_exists and gamma_exists and gaussian_exists and lognormal_exists and lognormal_red_exists)
 
     if need_training:
         X_parts = []
@@ -934,6 +966,37 @@ def train(args):
         warmup_ds = TensorDataset(Xtr_t, Ttr_t, T_hat_tr)
         val_ds = TensorDataset(Xva_t, Tva_t)
 
+        # ------------------------------------------------------------------
+        # Reduced-feature (6-feature) data for the reduced log-normal network.
+        # StandardScaler operates independently on each column, so
+        # x_mean[REDUCED_FEAT_INDICES] and x_std[REDUCED_FEAT_INDICES] are
+        # exactly the correct per-feature means and stds for those 6 columns.
+        # Consequently Xtr[:, REDUCED_FEAT_INDICES] (already column-wise
+        # standardised by the full-scaler) equals what a fresh StandardScaler
+        # fitted on only those 6 columns would produce.
+        # ------------------------------------------------------------------
+        x_mean_red = x_mean[REDUCED_FEAT_INDICES]
+        x_std_red  = x_std[REDUCED_FEAT_INDICES]
+
+        # Column-slicing preserves the per-column standardisation (see comment above).
+        Xtr_red = Xtr[:, REDUCED_FEAT_INDICES]
+        Xva_red = Xva[:, REDUCED_FEAT_INDICES]
+
+        lr_model_red = LinearRegression()
+        lr_model_red.fit(Xtr_red, Ttr)
+
+        Xtr_red_t = torch.tensor(Xtr_red, dtype=torch.float32, device=device)
+        Xva_red_t = torch.tensor(Xva_red, dtype=torch.float32, device=device)
+
+        T_hat_tr_red = torch.tensor(
+            lr_model_red.predict(Xtr_red).astype(np.float32),
+            dtype=torch.float32, device=device,
+        )
+
+        train_ds_red  = TensorDataset(Xtr_red_t, Ttr_t)
+        warmup_ds_red = TensorDataset(Xtr_red_t, Ttr_t, T_hat_tr_red)
+        val_ds_red    = TensorDataset(Xva_red_t, Tva_t)
+
         n_datasets = len(dataset_cell_counts)
         if args.balanced_sampling and n_datasets > 1:
             print(f"Balanced sampling enabled: {n_datasets} datasets, each weighted equally.")
@@ -959,6 +1022,12 @@ def train(args):
             warmup_loader = DataLoader(
                 warmup_ds, batch_size=args.batch_size, sampler=sampler_tr, drop_last=False
             )
+            train_loader_red = DataLoader(
+                train_ds_red, batch_size=args.batch_size, sampler=sampler_tr, drop_last=False
+            )
+            warmup_loader_red = DataLoader(
+                warmup_ds_red, batch_size=args.batch_size, sampler=sampler_tr, drop_last=False
+            )
 
             # Validation sampler
             cell_weights_va = np.zeros(len(idx_val), dtype=np.float64)
@@ -976,6 +1045,9 @@ def train(args):
             val_loader = DataLoader(
                 val_ds, batch_size=args.batch_size, sampler=sampler_va, drop_last=False
             )
+            val_loader_red = DataLoader(
+                val_ds_red, batch_size=args.batch_size, sampler=sampler_va, drop_last=False
+            )
         else:
             print("Balanced sampling disabled (or only one dataset): using pooled uniform sampling.")
             train_loader = DataLoader(
@@ -987,6 +1059,15 @@ def train(args):
             val_loader = DataLoader(
                 val_ds, batch_size=args.batch_size, shuffle=False, drop_last=False
             )
+            train_loader_red = DataLoader(
+                train_ds_red, batch_size=args.batch_size, shuffle=True, drop_last=False
+            )
+            warmup_loader_red = DataLoader(
+                warmup_ds_red, batch_size=args.batch_size, shuffle=True, drop_last=False
+            )
+            val_loader_red = DataLoader(
+                val_ds_red, batch_size=args.batch_size, shuffle=False, drop_last=False
+            )
 
     # ------------------------------------------------------------------
     # Helper: run one training loop and return (best_model, history)
@@ -994,8 +1075,19 @@ def train(args):
     def _train_loop(
         net, y_mean_t, y_scale_t, nll_fn, optimizer=None,
         dist_label=None, param_extractor=None, log_param_names=None,
+        loader_train=None, loader_val=None,
     ):
-        """Generic training loop; nll_fn(tb, log_params) -> per-sample NLL tensor."""
+        """Generic training loop; nll_fn(tb, log_params) -> per-sample NLL tensor.
+
+        Parameters
+        ----------
+        loader_train : DataLoader, optional
+            Training data loader.  Defaults to the outer-scope ``train_loader``.
+        loader_val : DataLoader, optional
+            Validation data loader.  Defaults to the outer-scope ``val_loader``.
+        """
+        _loader_train = loader_train if loader_train is not None else train_loader
+        _loader_val   = loader_val   if loader_val   is not None else val_loader
         if optimizer is None:
             optimizer = torch.optim.Adam(net.parameters(), lr=args.lr)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
@@ -1011,7 +1103,7 @@ def train(args):
             net.train()
             tr_nll_sum = 0.0
             tr_n = 0
-            for batch_idx, (xb, tb) in enumerate(train_loader):
+            for batch_idx, (xb, tb) in enumerate(_loader_train):
                 optimizer.zero_grad()
                 yhat = net(xb)
                 log_params = yhat * y_scale_t + y_mean_t
@@ -1051,7 +1143,7 @@ def train(args):
             va_nll_sum = 0.0
             va_n = 0
             with torch.no_grad():
-                for val_batch_idx, (xb, tb) in enumerate(val_loader):
+                for val_batch_idx, (xb, tb) in enumerate(_loader_val):
                     yhat = net(xb)
                     log_params = yhat * y_scale_t + y_mean_t
                     log_params = torch.clamp(log_params, min=-10.0, max=10.0)
@@ -1785,10 +1877,23 @@ def train(args):
     y_scale_t_gs = torch.tensor(y_scale_gs, dtype=torch.float32, device=device)
 
     # ==================================================================
-    # 4d.  Log-normal model
+    # 4d.  Log-normal model — Full 14-feature network
     # ==================================================================
+    def _lognormal_nll(tb, lp):
+        mu_ln_p    = lp[:, 0]
+        sigma_ln_p = torch.exp(lp[:, 1])
+        return -lognormal_logpdf(tb, mu_ln_p, sigma_ln_p)
+
+    def _lognormal_param_extractor(lp):
+        return {
+            "mu_ln": lp[:, 0],
+            "log_sigma_ln": lp[:, 1],
+            "sigma_ln": torch.exp(lp[:, 1]),
+        }
+    _lognormal_log_param_names = ["mu_ln", "log_sigma_ln"]
+
     if lognormal_exists:
-        print(f"Log-normal model checkpoint found at {model_path_lognormal}; skipping lognormal training.")
+        print(f"Full 14-feature log-normal model checkpoint found at {model_path_lognormal}; skipping training.")
         ckpt_ln = torch.load(model_path_lognormal, map_location=device)
         model_lognormal = MLP(
             in_dim=ckpt_ln.get("in_dim", 8),
@@ -1804,23 +1909,13 @@ def train(args):
         x_std_ln    = scalers_ln["x_scale"].astype(np.float32)
         y_mean_ln   = scalers_ln["y_mean"].astype(np.float32)
         y_scale_ln  = scalers_ln["y_scale"].astype(np.float32)
+        final_train_nll_ln = None
+        final_val_nll_ln   = None
     else:
-        def _lognormal_nll(tb, lp):
-            mu_ln_p    = lp[:, 0]
-            sigma_ln_p = torch.exp(lp[:, 1])
-            return -lognormal_logpdf(tb, mu_ln_p, sigma_ln_p)
-
-        def _lognormal_param_extractor(lp):
-            return {
-                "mu_ln": lp[:, 0],
-                "log_sigma_ln": lp[:, 1],
-                "sigma_ln": torch.exp(lp[:, 1]),
-            }
-        _lognormal_log_param_names = ["mu_ln", "log_sigma_ln"]
-
         y_mean_t2  = torch.tensor(y_mean2, dtype=torch.float32, device=device)
         y_scale_t2 = torch.tensor(y_scale2, dtype=torch.float32, device=device)
 
+        print("[Full 14-feature log-normal network]")
         model_lognormal = MLP(
             in_dim=14,
             hidden_sizes=tuple(args.hidden),
@@ -1844,12 +1939,14 @@ def train(args):
                 ylabel="MSE Loss",
             )
             print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
-        print("[Stage 2 - NLL] Training lognormal model ...")
-        model_lognormal, train_hist_ln, val_hist_ln, _ = _train_loop(
+        print("[Stage 2 - NLL] Training full 14-feature lognormal model ...")
+        model_lognormal, train_hist_ln, val_hist_ln, best_val_ln = _train_loop(
             model_lognormal, y_mean_t2, y_scale_t2, _lognormal_nll, optimizer=optimizer_lognormal,
             dist_label="lognormal", param_extractor=_lognormal_param_extractor,
             log_param_names=_lognormal_log_param_names,
         )
+        final_train_nll_ln = train_hist_ln[-1] if train_hist_ln else None
+        final_val_nll_ln   = val_hist_ln[-1]   if val_hist_ln   else None
 
         torch.save(
             {
@@ -1862,7 +1959,7 @@ def train(args):
             },
             model_path_lognormal,
         )
-        print(f"Log-normal model saved to {model_path_lognormal}")
+        print(f"Full 14-feature log-normal model saved to {model_path_lognormal}")
 
         np.savez(
             scaler_path_lognormal,
@@ -1879,13 +1976,13 @@ def train(args):
             ),
             target_names=np.array(["mu_ln", "log_sigma_ln"], dtype=object),
         )
-        print(f"Log-normal scalers saved to {scaler_path_lognormal}")
+        print(f"Full 14-feature log-normal scalers saved to {scaler_path_lognormal}")
 
         _save_curve(
             train_hist_ln, val_hist_ln,
             os.path.join(args.outdir, "training_curve_lognormal.csv"),
             os.path.join(args.outdir, "training_curve_lognormal.png"),
-            "Training curve — Log-normal NLL on real data",
+            "Training curve — Log-normal NLL on real data (full 14 features)",
         )
 
         x_mean_ln  = x_mean
@@ -1899,13 +1996,120 @@ def train(args):
     y_mean_t_ln  = torch.tensor(y_mean_ln,  dtype=torch.float32, device=device)
     y_scale_t_ln = torch.tensor(y_scale_ln, dtype=torch.float32, device=device)
 
+    # ==================================================================
+    # 4e.  Log-normal model — Reduced 6-feature network
+    #      Features: xb_norm, alpha, xb_prev_norm, log_xb_norm, log_alpha, log_xb_prev_norm
+    # ==================================================================
+    if lognormal_red_exists:
+        print(f"Reduced 6-feature log-normal model checkpoint found at {model_path_lognormal_red}; skipping training.")
+        ckpt_ln_red = torch.load(model_path_lognormal_red, map_location=device)
+        model_lognormal_red = MLP(
+            in_dim=ckpt_ln_red.get("in_dim", 6),
+            hidden_sizes=ckpt_ln_red.get("hidden_sizes", tuple(args.hidden)),
+            head_hidden=ckpt_ln_red.get("head_hidden", 32),
+            dropout=ckpt_ln_red.get("dropout", float(args.dropout)),
+            out_dim=ckpt_ln_red.get("out_dim", 2),
+        ).to(device)
+        model_lognormal_red.load_state_dict(ckpt_ln_red["state_dict"])
+        model_lognormal_red.eval()
+        scalers_ln_red  = np.load(scaler_path_lognormal_red)
+        x_mean_ln_red   = scalers_ln_red["x_mean"].astype(np.float32)
+        x_std_ln_red    = scalers_ln_red["x_scale"].astype(np.float32)
+        y_mean_ln_red   = scalers_ln_red["y_mean"].astype(np.float32)
+        y_scale_ln_red  = scalers_ln_red["y_scale"].astype(np.float32)
+        final_train_nll_ln_red = None
+        final_val_nll_ln_red   = None
+    else:
+        y_mean_t2_red  = torch.tensor(y_mean2, dtype=torch.float32, device=device)
+        y_scale_t2_red = torch.tensor(y_scale2, dtype=torch.float32, device=device)
+
+        print("[Reduced 6-feature log-normal network]")
+        model_lognormal_red = MLP(
+            in_dim=6,
+            hidden_sizes=tuple(args.hidden),
+            head_hidden=head_hidden,
+            dropout=args.dropout,
+            out_dim=2,
+        ).to(device)
+        optimizer_lognormal_red = torch.optim.Adam(model_lognormal_red.parameters(), lr=args.lr)
+        if not args.no_warmup and args.warmup_epochs > 0:
+            print(f"[Stage 1 - Warmup] MSE warm-up for {args.warmup_epochs} epochs (lognormal-reduced) ...")
+            warmup_hist_ln_red = _warmup_loop(
+                model_lognormal_red, optimizer_lognormal_red, warmup_loader_red,
+                n_epochs=args.warmup_epochs, dist_type="lognormal",
+                y_mean=y_mean_t2_red, y_scale=y_scale_t2_red, device=device,
+            )
+            _save_curve(
+                warmup_hist_ln_red, [],
+                os.path.join(args.outdir, "warmup_curve_lognormal_reduced.csv"),
+                os.path.join(args.outdir, "warmup_curve_lognormal_reduced.png"),
+                "Warm-up MSE curve — Log-normal (reduced 6 features)",
+                ylabel="MSE Loss",
+            )
+            print("Stage 1 complete. Proceeding to Stage 2 (NLL training)...")
+        print("[Stage 2 - NLL] Training reduced 6-feature lognormal model ...")
+        model_lognormal_red, train_hist_ln_red, val_hist_ln_red, best_val_ln_red = _train_loop(
+            model_lognormal_red, y_mean_t2_red, y_scale_t2_red, _lognormal_nll,
+            optimizer=optimizer_lognormal_red,
+            dist_label="lognormal_reduced", param_extractor=_lognormal_param_extractor,
+            log_param_names=_lognormal_log_param_names,
+            loader_train=train_loader_red, loader_val=val_loader_red,
+        )
+        final_train_nll_ln_red = train_hist_ln_red[-1] if train_hist_ln_red else None
+        final_val_nll_ln_red   = val_hist_ln_red[-1]   if val_hist_ln_red   else None
+
+        torch.save(
+            {
+                "state_dict": model_lognormal_red.state_dict(),
+                "in_dim": 6,
+                "hidden_sizes": tuple(args.hidden),
+                "dropout": float(args.dropout),
+                "head_hidden": head_hidden,
+                "out_dim": 2,
+                "feat_indices": REDUCED_FEAT_INDICES,
+                "feat_names": REDUCED_FEAT_NAMES,
+            },
+            model_path_lognormal_red,
+        )
+        print(f"Reduced 6-feature log-normal model saved to {model_path_lognormal_red}")
+
+        np.savez(
+            scaler_path_lognormal_red,
+            x_mean=x_mean_red,
+            x_scale=x_std_red,
+            y_mean=y_mean2,
+            y_scale=y_scale2,
+            feature_names=np.array(REDUCED_FEAT_NAMES, dtype=object),
+            target_names=np.array(["mu_ln", "log_sigma_ln"], dtype=object),
+        )
+        print(f"Reduced 6-feature log-normal scalers saved to {scaler_path_lognormal_red}")
+
+        _save_curve(
+            train_hist_ln_red, val_hist_ln_red,
+            os.path.join(args.outdir, "training_curve_lognormal_reduced.csv"),
+            os.path.join(args.outdir, "training_curve_lognormal_reduced.png"),
+            "Training curve — Log-normal NLL on real data (reduced 6 features)",
+        )
+
+        x_mean_ln_red  = x_mean_red
+        x_std_ln_red   = x_std_red
+        y_mean_ln_red  = y_mean2
+        y_scale_ln_red = y_scale2
+        model_lognormal_red.eval()
+
+    x_mean_t_ln_red  = torch.tensor(x_mean_ln_red,  dtype=torch.float32, device=device)
+    x_std_t_ln_red   = torch.tensor(x_std_ln_red,   dtype=torch.float32, device=device)
+    y_mean_t_ln_red  = torch.tensor(y_mean_ln_red,  dtype=torch.float32, device=device)
+    y_scale_t_ln_red = torch.tensor(y_scale_ln_red, dtype=torch.float32, device=device)
+
     # ------------------------------------------------------------------
     # 5.  Per-cell log-likelihood CSVs (all models, full dataset)
     # ------------------------------------------------------------------
-    cell_ll_rows_gg = []
-    cell_ll_rows_g  = []
-    cell_ll_rows_gs = []
-    cell_ll_rows_ln = []
+    cell_ll_rows_gg     = []
+    cell_ll_rows_g      = []
+    cell_ll_rows_gs     = []
+    cell_ll_rows_ln     = []
+    cell_ll_rows_ln_red = []
 
     for i, path in enumerate(args.datasets):
         ds_display = ds_names[i]
@@ -1931,6 +2135,13 @@ def train(args):
             x_mean_t_ln, x_std_t_ln, y_mean_t_ln, y_scale_t_ln,
             device, alpha_cap=args.alpha_cap,
         ))
+        cell_ll_rows_ln_red.extend(compute_per_cell_ll_lognormal(
+            obs_n, ds_display, model_lognormal_red,
+            x_mean_t_ln_red, x_std_t_ln_red, y_mean_t_ln_red, y_scale_t_ln_red,
+            device, alpha_cap=args.alpha_cap,
+            feat_indices=REDUCED_FEAT_INDICES,
+            ll_col_name="ll_cell_lognormal_reduced",
+        ))
 
     # Save individual gengamma CSV (backward compatibility)
     cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
@@ -1938,10 +2149,11 @@ def train(args):
     print(f"Per-cell LL CSV saved to {cell_ll_csv} ({len(cell_ll_rows_gg)} rows)")
 
     # Save combined CSV
-    df_gg = pd.DataFrame(cell_ll_rows_gg)
-    df_g  = pd.DataFrame(cell_ll_rows_g)
-    df_gs = pd.DataFrame(cell_ll_rows_gs)
-    df_ln = pd.DataFrame(cell_ll_rows_ln)
+    df_gg     = pd.DataFrame(cell_ll_rows_gg)
+    df_g      = pd.DataFrame(cell_ll_rows_g)
+    df_gs     = pd.DataFrame(cell_ll_rows_gs)
+    df_ln     = pd.DataFrame(cell_ll_rows_ln)
+    df_ln_red = pd.DataFrame(cell_ll_rows_ln_red)
     df_combined = df_gg.merge(
         df_g[["dataset", "lineage_idx", "cell_idx", "ll_cell_gamma"]],
         on=["dataset", "lineage_idx", "cell_idx"],
@@ -1954,10 +2166,34 @@ def train(args):
         df_ln[["dataset", "lineage_idx", "cell_idx", "ll_cell_lognormal"]],
         on=["dataset", "lineage_idx", "cell_idx"],
         how="left",
+    ).merge(
+        df_ln_red[["dataset", "lineage_idx", "cell_idx", "ll_cell_lognormal_reduced"]],
+        on=["dataset", "lineage_idx", "cell_idx"],
+        how="left",
     )
     combined_csv = os.path.join(args.outdir, "cell_ll_combined.csv")
     df_combined.to_csv(combined_csv, index=False)
     print(f"Combined per-cell LL CSV saved to {combined_csv} ({len(df_combined)} rows)")
+
+    # ------------------------------------------------------------------
+    # 6.  Performance comparison summary
+    # ------------------------------------------------------------------
+    mean_ll_ln     = df_ln["ll_cell_lognormal"].dropna().mean()
+    mean_ll_ln_red = df_ln_red["ll_cell_lognormal_reduced"].dropna().mean()
+
+    print("\n" + "=" * 60)
+    print("Log-normal network comparison summary")
+    print("=" * 60)
+    print(f"{'Network':<35} {'Features':>8}  {'Mean cell LL':>14}")
+    print("-" * 60)
+    print(f"{'Full 14-feature log-normal':<35} {'14':>8}  {mean_ll_ln:>14.6f}")
+    print(f"{'Reduced 6-feature log-normal':<35} {'6':>8}  {mean_ll_ln_red:>14.6f}")
+    if final_train_nll_ln is not None and final_val_nll_ln is not None:
+        print(f"\nFull   — final train NLL: {final_train_nll_ln:.6f}  |  final val NLL: {final_val_nll_ln:.6f}")
+    if final_train_nll_ln_red is not None and final_val_nll_ln_red is not None:
+        print(f"Reduced — final train NLL: {final_train_nll_ln_red:.6f}  |  final val NLL: {final_val_nll_ln_red:.6f}")
+    print("Reduced features:", REDUCED_FEAT_NAMES)
+    print("=" * 60 + "\n")
 
     return best_val_nll_gg
 
@@ -2118,8 +2354,8 @@ def fit_lasso_surrogate(args):
             "generate the OLS results before running fit_lasso_surrogate."
         )
 
-    model_path  = os.path.join(args.outdir, "fptd_real_model_lognormal.pt")
-    scaler_path = os.path.join(args.outdir, "fptd_real_scalers_lognormal.npz")
+    model_path  = os.path.join(args.outdir, "model_lognormal_full_14features.pt")
+    scaler_path = os.path.join(args.outdir, "scalers_lognormal_full_14features.npz")
 
     if not os.path.exists(model_path):
         raise FileNotFoundError(
@@ -2716,8 +2952,8 @@ def fit_ols_surrogate(args):
         ``args.alpha_cap``.  The ``args.batch_size`` attribute is used for
         memory-efficient inference; if absent it defaults to 512.
     """
-    model_path  = os.path.join(args.outdir, "fptd_real_model_lognormal.pt")
-    scaler_path = os.path.join(args.outdir, "fptd_real_scalers_lognormal.npz")
+    model_path  = os.path.join(args.outdir, "model_lognormal_full_14features.pt")
+    scaler_path = os.path.join(args.outdir, "scalers_lognormal_full_14features.npz")
 
     if not os.path.exists(model_path):
         raise FileNotFoundError(
@@ -3265,8 +3501,8 @@ def permutation_sensitivity(args):
         Must supply ``args.outdir``, ``args.datasets``, ``args.alpha_cap``,
         ``args.batch_size``, ``args.sensitivity_trials``, and ``args.seed``.
     """
-    model_path  = os.path.join(args.outdir, "fptd_real_model_lognormal.pt")
-    scaler_path = os.path.join(args.outdir, "fptd_real_scalers_lognormal.npz")
+    model_path  = os.path.join(args.outdir, "model_lognormal_full_14features.pt")
+    scaler_path = os.path.join(args.outdir, "scalers_lognormal_full_14features.npz")
 
     if not os.path.exists(model_path):
         raise FileNotFoundError(
