@@ -3281,7 +3281,16 @@ class SurrogateLogNormal:
 
 
 class SurrogateLassoLogNormal:
-    """Wrap a Lasso linear surrogate for (mu_ln, log_sigma_ln) from lognormal_lasso_best_eval.json."""
+    """Wrap a linear OLS/Lasso surrogate for (mu_ln, log_sigma_ln).
+
+    Supports two JSON formats:
+    - ``lognormal_ols_surrogate.json`` (produced by ``fit_ols_surrogate``): contains a
+      top-level ``"best_combo"`` key with ``coef_mu``, ``intercept_mu``, ``coef_sigma``,
+      ``intercept_sigma``, and ``feature_selection``; standardisation scalers are stored
+      at the top level as ``"x_mean"`` / ``"x_scale"``.
+    - Legacy ``lognormal_lasso_best_eval.json`` format: contains a top-level
+      ``"combination_C"`` key with ``lasso_mu_coef`` / ``lasso_mu_intercept`` etc.
+    """
 
     # Ordered list of all 14 feature names in the input vector
     _ALL_FEATURES = [
@@ -3292,34 +3301,91 @@ class SurrogateLassoLogNormal:
     ]
 
     def __init__(self, json_path: str):
+        if not os.path.exists(json_path):
+            raise FileNotFoundError(f"SurrogateLassoLogNormal: JSON not found: {json_path}")
         with open(json_path, "r") as _f:
             _data = json.load(_f)
 
-        _cC = _data["combination_C"]
-        self.mu_coef = np.array(_cC["lasso_mu_coef"], dtype=float)
-        self.mu_intercept = float(_cC["lasso_mu_intercept"])
-        self.sigma_coef = np.array(_cC["lasso_sigma_coef"], dtype=float)
-        self.sigma_intercept = float(_cC["lasso_sigma_intercept"])
+        if "best_combo" in _data:
+            # lognormal_ols_surrogate.json format (produced by fit_ols_surrogate)
+            _bc = _data["best_combo"]
+            if "coef_mu" not in _bc or "intercept_mu" not in _bc or "coef_sigma" not in _bc or "intercept_sigma" not in _bc:
+                raise ValueError(
+                    f"SurrogateLassoLogNormal: 'best_combo' in {json_path} is missing required fields "
+                    "(coef_mu, intercept_mu, coef_sigma, intercept_sigma)."
+                )
+            self.mu_coef = np.array(_bc["coef_mu"], dtype=float)
+            self.mu_intercept = float(_bc["intercept_mu"])
+            self.sigma_coef = np.array(_bc["coef_sigma"], dtype=float)
+            self.sigma_intercept = float(_bc["intercept_sigma"])
 
-        _feat_sel = _data["feature_selection"]
-        self.col_indices = [self._ALL_FEATURES.index(fn) for fn in _feat_sel]
+            _feat_sel = _bc["feature_selection"]
+            self.feature_names_full = list(_data.get("feature_names_full", self._ALL_FEATURES))
+            self.col_indices = [self.feature_names_full.index(fn) for fn in _feat_sel]
 
-        # x_mean / x_scale: try this JSON first, then lognormal_ols_surrogate.json in same dir
-        if "x_mean" in _data and "x_scale" in _data:
+            if "x_mean" not in _data or "x_scale" not in _data:
+                raise ValueError(
+                    f"SurrogateLassoLogNormal: 'x_mean' / 'x_scale' not found in {json_path}."
+                )
             self.x_mean = np.array(_data["x_mean"], dtype=float)
             self.x_scale = np.array(_data["x_scale"], dtype=float)
-        else:
-            _ols_path = os.path.join(os.path.dirname(os.path.abspath(json_path)), "lognormal_ols_surrogate.json")
-            if os.path.exists(_ols_path):
-                with open(_ols_path, "r") as _f2:
-                    _ols = json.load(_f2)
-                self.x_mean = np.array(_ols["x_mean"], dtype=float)
-                self.x_scale = np.array(_ols["x_scale"], dtype=float)
+
+        elif "combination_C" in _data:
+            # Legacy lognormal_lasso_best_eval.json format
+            _cC = _data["combination_C"]
+            self.mu_coef = np.array(_cC["lasso_mu_coef"], dtype=float)
+            self.mu_intercept = float(_cC["lasso_mu_intercept"])
+            self.sigma_coef = np.array(_cC["lasso_sigma_coef"], dtype=float)
+            self.sigma_intercept = float(_cC["lasso_sigma_intercept"])
+
+            _feat_sel = _data["feature_selection"]
+            self.feature_names_full = list(self._ALL_FEATURES)
+            self.col_indices = [self._ALL_FEATURES.index(fn) for fn in _feat_sel]
+
+            # x_mean / x_scale: try this JSON first, then lognormal_ols_surrogate.json in same dir
+            if "x_mean" in _data and "x_scale" in _data:
+                self.x_mean = np.array(_data["x_mean"], dtype=float)
+                self.x_scale = np.array(_data["x_scale"], dtype=float)
             else:
-                print("[SurrogateLassoLogNormal] Warning: x_mean/x_scale not found in JSON or OLS fallback; "
-                      "using identity standardization (zeros/ones). Predictions may be incorrect.")
-                self.x_mean = np.zeros(len(self._ALL_FEATURES), dtype=float)
-                self.x_scale = np.ones(len(self._ALL_FEATURES), dtype=float)
+                _ols_path = os.path.join(os.path.dirname(os.path.abspath(json_path)), "lognormal_ols_surrogate.json")
+                if os.path.exists(_ols_path):
+                    with open(_ols_path, "r") as _f2:
+                        _ols = json.load(_f2)
+                    self.x_mean = np.array(_ols["x_mean"], dtype=float)
+                    self.x_scale = np.array(_ols["x_scale"], dtype=float)
+                else:
+                    print("[SurrogateLassoLogNormal] Warning: x_mean/x_scale not found in JSON or OLS fallback; "
+                          "using identity standardization (zeros/ones). Predictions may be incorrect.")
+                    self.x_mean = np.zeros(len(self._ALL_FEATURES), dtype=float)
+                    self.x_scale = np.ones(len(self._ALL_FEATURES), dtype=float)
+
+        else:
+            raise ValueError(
+                f"SurrogateLassoLogNormal: unrecognised JSON format in {json_path}. "
+                "Expected a top-level 'best_combo' key (lognormal_ols_surrogate.json) or "
+                "'combination_C' key (lognormal_lasso_best_eval.json)."
+            )
+        # Guard against zero scale values to avoid division by zero in predict()
+        self.x_scale = np.where(np.abs(self.x_scale) < 1e-12, 1.0, self.x_scale)
+
+    def predict(self, X_full: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Vectorised prediction for N cells.
+
+        Parameters
+        ----------
+        X_full : (N, 14) float array — raw unstandardized feature matrix
+
+        Returns
+        -------
+        mu_ln_pred   : (N,) predicted log-normal mean parameter
+        sigma_ln_pred: (N,) predicted log-normal sigma parameter (> 0)
+        """
+        X_std = (X_full - self.x_mean) / self.x_scale
+        X_sub = X_std[:, self.col_indices]
+        mu_ln_pred = X_sub @ self.mu_coef + self.mu_intercept
+        log_sigma_pred = X_sub @ self.sigma_coef + self.sigma_intercept
+        sigma_ln_pred = np.exp(log_sigma_pred)
+        return mu_ln_pred, sigma_ln_pred
 
     def compute_ll_cell(self, x_feat_raw: np.ndarray, T_val: float) -> float:
         """
@@ -4503,12 +4569,15 @@ def lognormal_loglik_per_cell(
 def lognormal_lasso_C_loglik_per_cell(
     sur_lasso: "SurrogateLassoLogNormal",
     lin: Dict[str, torch.Tensor],
+    alpha_cap: float = 50.0,
 ) -> np.ndarray:
     """Per-cell LogNormal-Lasso-C log-likelihood contributions for a single lineage.
 
     Generation-0 cells (no previous cell) receive NaN.
+
+    ``xb`` is used as a proxy for ``f`` (birth fraction) in the feature vector,
+    consistent with how the OLS surrogate was trained in ``train_fptd_real_data.py``.
     """
-    f_t = lin["f"]
     xb_t = lin["xb"]
     T_t = lin["T"]
     alpha_t = lin["alpha"]
@@ -4516,7 +4585,9 @@ def lognormal_lasso_C_loglik_per_cell(
     n = xb_t.shape[0]
     ll = np.full(n, np.nan, dtype=float)
 
-    f_np = f_t.cpu().numpy()
+    if n < 2:
+        return ll
+
     xb_np = xb_t.cpu().numpy()
     T_np = T_t.cpu().numpy()
     alpha_np = alpha_t.cpu().numpy()
@@ -4539,8 +4610,7 @@ def lognormal_lasso_C_loglik_per_cell(
     T_prev_np[1:] = T_np[:-1]
 
     valid = (
-        np.isfinite(f_np) & (f_np > 0)
-        & np.isfinite(xb_np) & (xb_np > 0)
+        np.isfinite(xb_np) & (xb_np > 0)
         & np.isfinite(alpha_np) & (alpha_np > 0)
         & np.isfinite(T_np) & (T_np > 0)
         & np.isfinite(xb_prev_np) & (xb_prev_np > 0)
@@ -4551,7 +4621,6 @@ def lognormal_lasso_C_loglik_per_cell(
         return ll
 
     eps = 1e-12
-    f_v = f_np[valid]
     xb_v = xb_np[valid]
     alpha_v = alpha_np[valid]
     T_v = T_np[valid]
@@ -4559,29 +4628,40 @@ def lognormal_lasso_C_loglik_per_cell(
     xd_prev_v = xd_prev_np[valid]
     T_prev_v = T_prev_np[valid]
 
+    # Use xb as proxy for f (birth fraction) — consistent with OLS surrogate training
+    f_v = xb_v
     log_f = np.log(np.maximum(f_v, eps))
     log_xb = np.log(np.maximum(xb_v, eps))
     log_alpha = np.log(np.maximum(alpha_v, eps))
     log_xb_prev = np.log(np.maximum(xb_prev_v, eps))
 
-    # Previous cell's growth rate: alpha = log(xd/xb) / T
+    # Previous cell's growth rate: alpha_prev = clip(log(xd_prev/xb_prev) / T_prev, eps, alpha_cap)
     alpha_prev_v = np.log(np.maximum(xd_prev_v, eps) / np.maximum(xb_prev_v, eps)) / np.maximum(T_prev_v, eps)
-    alpha_prev_v = np.clip(alpha_prev_v, eps, 50.0)
+    alpha_prev_v = np.clip(alpha_prev_v, eps, alpha_cap)
 
     log_xd_prev = np.log(np.maximum(xd_prev_v, eps))
     log_alpha_prev = np.log(np.maximum(alpha_prev_v, eps))
     log_T_prev = np.log(np.maximum(T_prev_v, eps))
 
-    valid_indices = np.where(valid)[0]
-    for _i, (_idx) in enumerate(valid_indices):
-        _x_raw = np.array([
-            f_v[_i], xb_v[_i], alpha_v[_i], log_f[_i], log_xb[_i], log_alpha[_i],
-            xb_prev_v[_i], log_xb_prev[_i],
-            xd_prev_v[_i], log_xd_prev[_i], alpha_prev_v[_i], log_alpha_prev[_i],
-            T_prev_v[_i], log_T_prev[_i],
-        ], dtype=float)
-        ll[_idx] = sur_lasso.compute_ll_cell(_x_raw, float(T_v[_i]))
+    # Build (M, 14) feature matrix and predict with vectorised surrogate
+    X_full = np.stack(
+        [f_v, xb_v, alpha_v, log_f, log_xb, log_alpha,
+         xb_prev_v, log_xb_prev,
+         xd_prev_v, log_xd_prev, alpha_prev_v, log_alpha_prev,
+         T_prev_v, log_T_prev],
+        axis=1,
+    ).astype(float)
 
+    mu_ln, sigma_ln = sur_lasso.predict(X_full)
+    sigma_ln = np.maximum(sigma_ln, eps)
+
+    log_T_v = np.log(np.maximum(T_v, eps))
+    ll_v = (-log_T_v
+            - 0.5 * np.log(2.0 * np.pi)
+            - np.log(sigma_ln)
+            - 0.5 * ((log_T_v - mu_ln) / sigma_ln) ** 2)
+
+    ll[valid] = ll_v
     return ll
 
 
@@ -5978,6 +6058,8 @@ def main():
     ap.add_argument("--model-lognormal", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_model_lognormal.pt", help="Path to the trained LogNormal model checkpoint (.pt). If not provided, LogNormal model is skipped.")
     ap.add_argument("--scaler-lognormal", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers_lognormal.npz", help="Path to the LogNormal scaler file (.npz). If not provided, LogNormal model is skipped.")
     ap.add_argument("--lasso-lognormal-json", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/lognormal_lasso_best_eval.json", help="Path to lognormal_lasso_best_eval.json (Combination C). If not provided or file missing, model is skipped.")
+    ap.add_argument("--ols-surrogate", default=None,
+                    help="Path to lognormal_ols_surrogate.json produced by fit_ols_surrogate in train_fptd_real_data.py")
     ap.add_argument(
         "--mechanisms",
         nargs="+",
@@ -6209,6 +6291,12 @@ def main():
         except Exception as _e_lasso_ln:
             print(f"Warning: could not load Lasso LogNormal model ({_e_lasso_ln}); Lasso LogNormal will be skipped.")
             sur_lasso_ln_main = None
+    if args.ols_surrogate and os.path.exists(args.ols_surrogate):
+        try:
+            sur_lasso_ln_main = SurrogateLassoLogNormal(args.ols_surrogate)
+            print(f"Loaded OLS LogNormal surrogate from {args.ols_surrogate}")
+        except Exception as _e_ols:
+            print(f"Warning: could not load OLS surrogate ({_e_ols}); falling back to previous Lasso LogNormal (if any).")
 
     # Pooled overview plot (before any ML fitting)
     pooled_save_dir = os.path.join(plot_save_dir, "POOLED")
@@ -6807,7 +6895,7 @@ def main():
                     except Exception:
                         _ll_lognormal_ds = None
                 _ll_lognormal_lasso_C_ds = None
-                if sur_lasso_ln_main is not None and "f" in _lin_ds:
+                if sur_lasso_ln_main is not None:
                     try:
                         _ll_lognormal_lasso_C_ds = lognormal_lasso_C_loglik_per_cell(sur_lasso_ln_main, _lin_ds)
                     except Exception:
@@ -7225,7 +7313,7 @@ def main():
                         if sur_lognormal_main is not None and "f" in _lin_c:
                             _ll_lognormal_c = lognormal_loglik_per_cell(sur_lognormal_main, _lin_c)
                         _ll_lognormal_lasso_C_c = None
-                        if sur_lasso_ln_main is not None and "f" in _lin_c:
+                        if sur_lasso_ln_main is not None:
                             _ll_lognormal_lasso_C_c = lognormal_lasso_C_loglik_per_cell(sur_lasso_ln_main, _lin_c)
 
                         _n_cells_c = len(_lin_c["T"])
@@ -7714,7 +7802,7 @@ def main():
                             except Exception:
                                 _ll_lognormal_cells = None
                         _ll_lognormal_lasso_C_cells = None
-                        if sur_lasso_ln_main is not None and "f" in lin:
+                        if sur_lasso_ln_main is not None:
                             try:
                                 _ll_lognormal_lasso_C_cells = lognormal_lasso_C_loglik_per_cell(sur_lasso_ln_main, lin)
                             except Exception:
