@@ -2119,9 +2119,7 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if lognormal_adder_ratios.size:
             ax_pdf.hist(lognormal_adder_ratios, bins=bins, density=True, alpha=0.55, color="tab:cyan", label="lognormal − adder")
         if lognormal_lasso_C_sizer_ratios.size:
-            # tab:teal/darkturquoise used here instead of tab:cyan to avoid collision
-            # with lognormal − adder which also uses tab:cyan in this ratio plot
-            ax_pdf.hist(lognormal_lasso_C_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:teal", label="lognormal_lasso_C − sizer")
+            ax_pdf.hist(lognormal_lasso_C_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:cyan", label="lognormal_lasso_C − sizer")
         if lognormal_lasso_C_adder_ratios.size:
             ax_pdf.hist(lognormal_lasso_C_adder_ratios, bins=bins, density=True, alpha=0.55, color="darkturquoise", label="lognormal_lasso_C − adder")
         ax_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.65)
@@ -2160,7 +2158,7 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:cyan", label="lognormal − adder")
         if lognormal_lasso_C_sizer_ratios.size:
             xs, ys = _ecdf(lognormal_lasso_C_sizer_ratios)
-            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:teal", label="lognormal_lasso_C − sizer")
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:cyan", label="lognormal_lasso_C − sizer")
         if lognormal_lasso_C_adder_ratios.size:
             xs, ys = _ecdf(lognormal_lasso_C_adder_ratios)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="darkturquoise", label="lognormal_lasso_C − adder")
