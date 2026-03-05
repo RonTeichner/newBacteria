@@ -1967,7 +1967,357 @@ def train(args):
 # ---------------------------------------------------------------------------
 
 def fit_lasso_surrogate(args):
-    None
+    """Fit Lasso surrogates via α-sweep, using OLS best feature selection as a starting point.
+
+    Loads the OLS results from ``<args.outdir>/lognormal_ols_surrogate.json``,
+    reconstructs the 7-column feature matrix selected by OLS, and performs two
+    independent Lasso α-sweep searches:
+
+    * **Search 1** — sweep Lasso on ``log_sigma_ln`` while keeping ``mu_ln``
+      frozen to the OLS prediction.
+    * **Search 2** — sweep Lasso on ``mu_ln`` while keeping ``log_sigma_ln``
+      frozen to the OLS prediction.
+
+    For each search, a plot of mean log-likelihood vs. α is saved to
+    ``args.outdir`` and a combined JSON summary is written to
+    ``<args.outdir>/lognormal_lasso_alpha_sweep.json``.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Must supply ``args.outdir``, ``args.datasets``, and
+        ``args.alpha_cap``.  The ``args.batch_size`` attribute is used for
+        memory-efficient inference; if absent it defaults to 512.
+        ``args.trim_keep_frac`` controls which cells are kept (default 1.0).
+    """
+    from sklearn.linear_model import Lasso
+
+    # ------------------------------------------------------------------
+    # 0.  Check that the OLS JSON exists (must run --ols first)
+    # ------------------------------------------------------------------
+    ols_json_path = os.path.join(args.outdir, "lognormal_ols_surrogate.json")
+    if not os.path.exists(ols_json_path):
+        raise FileNotFoundError(
+            f"OLS surrogate results not found: {ols_json_path}\n"
+            "Please run with --ols first (which calls fit_ols_surrogate) to "
+            "generate the OLS results before running fit_lasso_surrogate."
+        )
+
+    model_path  = os.path.join(args.outdir, "fptd_real_model_lognormal.pt")
+    scaler_path = os.path.join(args.outdir, "fptd_real_scalers_lognormal.npz")
+
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(
+            f"Log-normal model checkpoint not found: {model_path}\n"
+            "Run train(args) first to train and save the log-normal network."
+        )
+    if not os.path.exists(scaler_path):
+        raise FileNotFoundError(
+            f"Log-normal scaler file not found: {scaler_path}\n"
+            "Run train(args) first to train and save the log-normal network."
+        )
+
+    # ------------------------------------------------------------------
+    # 1.  Load the trained network and its scalers
+    # ------------------------------------------------------------------
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    ckpt = torch.load(model_path, map_location=device)
+    model = MLP(
+        in_dim=ckpt.get("in_dim", 14),
+        hidden_sizes=ckpt.get("hidden_sizes", (64, 32, 32)),
+        head_hidden=ckpt.get("head_hidden", 32),
+        dropout=ckpt.get("dropout", 0.0),
+        out_dim=ckpt.get("out_dim", 2),
+    ).to(device)
+    model.load_state_dict(ckpt["state_dict"])
+    model.eval()
+
+    scalers  = np.load(scaler_path)
+    x_mean   = scalers["x_mean"].astype(np.float64)
+    x_scale  = scalers["x_scale"].astype(np.float64)
+    y_mean   = scalers["y_mean"].astype(np.float64)
+    y_scale  = scalers["y_scale"].astype(np.float64)
+
+    feature_names = [
+        "f", "xb_norm", "alpha", "log_f", "log_xb_norm", "log_alpha",
+        "xb_prev_norm", "log_xb_prev_norm",
+        "xd_prev_norm", "log_xd_prev_norm", "alpha_prev", "log_alpha_prev",
+        "T_prev", "log_T_prev",
+    ]
+
+    # ------------------------------------------------------------------
+    # 2.  Load all datasets and build the full feature matrix
+    # ------------------------------------------------------------------
+    alpha_cap = getattr(args, "alpha_cap", 50.0)
+    X_parts: List[np.ndarray] = []
+    T_parts: List[np.ndarray] = []
+    for path in args.datasets:
+        obs, _gt, _ids = load_observations_and_gt(path)
+        obs_n, _U0, _T0 = normalize_dataset(obs)
+        X_i, T_i = extract_cells(obs_n, alpha_cap=alpha_cap)
+        if X_i.shape[0] == 0:
+            print(f"[WARN fit_lasso_surrogate] No valid cells in {path}, skipping.")
+            continue
+        X_parts.append(X_i)
+        T_parts.append(T_i)
+
+    if not X_parts:
+        raise RuntimeError("fit_lasso_surrogate: no valid cells found in any dataset.")
+
+    X = np.concatenate(X_parts, axis=0).astype(np.float64)      # (N, 14)
+    T_all = np.concatenate(T_parts, axis=0).astype(np.float64)  # (N,)
+    N = X.shape[0]
+    print(f"fit_lasso_surrogate: total cells = {N}")
+
+    # ------------------------------------------------------------------
+    # 3.  Run the network batch-wise to collect de-standardised predictions
+    # ------------------------------------------------------------------
+    batch_size = getattr(args, "batch_size", 512)
+
+    x_mean_t  = torch.tensor(x_mean,  dtype=torch.float32, device=device)
+    x_scale_t = torch.tensor(x_scale, dtype=torch.float32, device=device)
+    y_mean_t  = torch.tensor(y_mean,  dtype=torch.float32, device=device)
+    y_scale_t = torch.tensor(y_scale, dtype=torch.float32, device=device)
+
+    all_log_params: List[np.ndarray] = []
+    with torch.no_grad():
+        for start in range(0, N, batch_size):
+            X_batch = torch.tensor(
+                X[start : start + batch_size], dtype=torch.float32, device=device
+            )
+            X_scaled_batch = (X_batch - x_mean_t) / x_scale_t
+            y_hat = model(X_scaled_batch)                        # (B, 2), scaled
+            log_params_batch = y_hat * y_scale_t + y_mean_t     # (B, 2), de-standardised
+            all_log_params.append(log_params_batch.cpu().numpy())
+
+    log_params = np.concatenate(all_log_params, axis=0)  # (N, 2)
+
+    # ------------------------------------------------------------------
+    # 4.  Compute network log-likelihood for trimming
+    # ------------------------------------------------------------------
+    mu_ln_net    = torch.tensor(log_params[:, 0], dtype=torch.float32)
+    sigma_ln_net = torch.tensor(np.exp(log_params[:, 1]), dtype=torch.float32)
+    T_tensor     = torch.tensor(T_all, dtype=torch.float32)
+
+    network_ll_per_cell = lognormal_logpdf(T_tensor, mu_ln_net, sigma_ln_net).numpy()
+
+    # ------------------------------------------------------------------
+    # 4b. Apply network-based trimming
+    # ------------------------------------------------------------------
+    trim_keep_frac = getattr(args, "trim_keep_frac", 1.0)
+    k_keep = max(1, int(N * trim_keep_frac))
+    sorted_ll_idx = np.argsort(network_ll_per_cell)[::-1]   # descending order
+    keep_idx      = np.sort(sorted_ll_idx[:k_keep])          # keep original order
+    print(
+        f"fit_lasso_surrogate: trim_keep_frac={trim_keep_frac:.3f} → "
+        f"keeping {k_keep}/{N} cells (discarding {N - k_keep} with lowest network LL)"
+    )
+
+    # ------------------------------------------------------------------
+    # 5.  Standardise inputs
+    # ------------------------------------------------------------------
+    X_scaled = (X - x_mean) / x_scale   # (N, 14)
+
+    T_keep          = T_all[keep_idx]          # (k_keep,)
+    X_scaled_keep   = X_scaled[keep_idx]       # (k_keep, 14)
+    log_params_keep = log_params[keep_idx]     # (k_keep, 2)
+
+    # ------------------------------------------------------------------
+    # 6.  Load OLS JSON and extract best combo info
+    # ------------------------------------------------------------------
+    with open(ols_json_path, "r") as fh:
+        ols_data = json.load(fh)
+
+    best_combo       = ols_data["best_combo"]
+    ols_best_combo_int = best_combo["combo_int"]
+    ols_feature_sel  = best_combo["feature_selection"]   # list of 7 feature names
+    coef_mu          = np.array(best_combo["coef_mu"],    dtype=np.float64)
+    intercept_mu     = float(best_combo["intercept_mu"])
+    coef_sigma       = np.array(best_combo["coef_sigma"], dtype=np.float64)
+    intercept_sigma  = float(best_combo["intercept_sigma"])
+
+    var_pairs_raw       = ols_data["var_pairs"]          # [[0,3],[1,4],...]
+    feature_names_full  = ols_data["feature_names_full"]
+
+    # Reconstruct the column indices for the 7 selected features
+    col_indices = [feature_names_full.index(fn) for fn in ols_feature_sel]
+
+    # ------------------------------------------------------------------
+    # 7.  Build 7-column feature sub-matrix (kept cells only)
+    # ------------------------------------------------------------------
+    X_sub = X_scaled_keep[:, col_indices]   # (k_keep, 7)
+
+    # ------------------------------------------------------------------
+    # 8.  Frozen OLS predictions on kept cells
+    # ------------------------------------------------------------------
+    mu_ln_ols_pred      = X_sub @ coef_mu    + intercept_mu    # (k_keep,)
+    log_sigma_ols_pred  = X_sub @ coef_sigma + intercept_sigma # (k_keep,)
+
+    # ------------------------------------------------------------------
+    # Helper: compute mean log-likelihood of log-normal on T_keep
+    # ------------------------------------------------------------------
+    log_2pi = math.log(2.0 * math.pi)
+    eps     = 1e-12
+
+    def _mean_ll(mu_pred, log_sigma_pred):
+        sigma_pred = np.exp(log_sigma_pred)
+        T_safe     = np.maximum(T_keep, eps)
+        sigma_safe = np.maximum(sigma_pred, eps)
+        log_T      = np.log(T_safe)
+        ll = (
+            -log_T
+            - 0.5 * log_2pi
+            - np.log(sigma_safe)
+            - 0.5 * ((log_T - mu_pred) / sigma_safe) ** 2
+        )
+        return float(np.mean(ll))
+
+    # OLS joint mean LL (both OLS predictions together, for reference)
+    ols_joint_mean_ll = _mean_ll(mu_ln_ols_pred, log_sigma_ols_pred)
+    print(f"fit_lasso_surrogate: OLS joint mean LL = {ols_joint_mean_ll:.6f}")
+
+    # ------------------------------------------------------------------
+    # α grid
+    # ------------------------------------------------------------------
+    alpha_grid = np.logspace(-5, 1, 60).tolist()
+
+    # ------------------------------------------------------------------
+    # Search 1 — Lasso on log_sigma_ln, mu_ln frozen to OLS
+    # ------------------------------------------------------------------
+    print(f"\n{'='*60}")
+    print("fit_lasso_surrogate: Search 1 — Lasso on log_sigma_ln (mu_ln frozen to OLS)")
+    print(f"{'='*60}")
+
+    s1_mean_ll_list = []
+    for alpha_val in alpha_grid:
+        lasso = Lasso(alpha=alpha_val, max_iter=10000)
+        lasso.fit(X_sub, log_params_keep[:, 1])
+        log_sigma_lasso_pred = lasso.predict(X_sub)
+        mll = _mean_ll(mu_ln_ols_pred, log_sigma_lasso_pred)
+        s1_mean_ll_list.append(mll)
+        print(f"  Search 1 | alpha={alpha_val:.6g} | mean_ll={mll:.6f}")
+
+    s1_best_idx    = int(np.argmax(s1_mean_ll_list))
+    s1_best_alpha  = alpha_grid[s1_best_idx]
+    s1_best_mean_ll = s1_mean_ll_list[s1_best_idx]
+
+    print(f"\n  Search 1 summary:")
+    print(f"    Best alpha   : {s1_best_alpha:.6g}")
+    print(f"    Best mean LL : {s1_best_mean_ll:.6f}")
+    print(f"    OLS joint LL : {ols_joint_mean_ll:.6f}")
+
+    # ------------------------------------------------------------------
+    # Search 2 — Lasso on mu_ln, log_sigma_ln frozen to OLS
+    # ------------------------------------------------------------------
+    print(f"\n{'='*60}")
+    print("fit_lasso_surrogate: Search 2 — Lasso on mu_ln (log_sigma_ln frozen to OLS)")
+    print(f"{'='*60}")
+
+    s2_mean_ll_list = []
+    for alpha_val in alpha_grid:
+        lasso = Lasso(alpha=alpha_val, max_iter=10000)
+        lasso.fit(X_sub, log_params_keep[:, 0])
+        mu_lasso_pred = lasso.predict(X_sub)
+        mll = _mean_ll(mu_lasso_pred, log_sigma_ols_pred)
+        s2_mean_ll_list.append(mll)
+        print(f"  Search 2 | alpha={alpha_val:.6g} | mean_ll={mll:.6f}")
+
+    s2_best_idx     = int(np.argmax(s2_mean_ll_list))
+    s2_best_alpha   = alpha_grid[s2_best_idx]
+    s2_best_mean_ll = s2_mean_ll_list[s2_best_idx]
+
+    print(f"\n  Search 2 summary:")
+    print(f"    Best alpha   : {s2_best_alpha:.6g}")
+    print(f"    Best mean LL : {s2_best_mean_ll:.6f}")
+    print(f"    OLS joint LL : {ols_joint_mean_ll:.6f}")
+
+    # ------------------------------------------------------------------
+    # Plots
+    # ------------------------------------------------------------------
+    # Plot 1 — Search 1
+    fig1, ax1 = plt.subplots(figsize=(8, 5))
+    ax1.semilogx(alpha_grid, s1_mean_ll_list, marker=".", label="Lasso mean LL")
+    ax1.axvline(s1_best_alpha, color="red", linestyle="--",
+                label=f"best α = {s1_best_alpha:.4g}")
+    ax1.axhline(ols_joint_mean_ll, color="gray", linestyle="--",
+                label=f"OLS joint LL = {ols_joint_mean_ll:.4f}")
+    ax1.set_xlabel("α (log scale)")
+    ax1.set_ylabel("Mean log-likelihood")
+    ax1.set_title("Lasso α sweep for log_sigma_ln (mu_ln frozen to OLS)")
+    ax1.legend()
+    ax1.annotate(
+        f"α={s1_best_alpha:.4g}",
+        xy=(s1_best_alpha, s1_best_mean_ll),
+        xytext=(s1_best_alpha * 3, s1_best_mean_ll),
+        arrowprops=dict(arrowstyle="->"),
+        fontsize=9,
+    )
+    fig1.tight_layout()
+    plot1_path = os.path.join(args.outdir, "lasso_alpha_sweep_sigma.png")
+    fig1.savefig(plot1_path, dpi=120)
+    plt.close(fig1)
+    print(f"\nfit_lasso_surrogate: plot saved to {plot1_path}")
+
+    # Plot 2 — Search 2
+    fig2, ax2 = plt.subplots(figsize=(8, 5))
+    ax2.semilogx(alpha_grid, s2_mean_ll_list, marker=".", label="Lasso mean LL")
+    ax2.axvline(s2_best_alpha, color="red", linestyle="--",
+                label=f"best α = {s2_best_alpha:.4g}")
+    ax2.axhline(ols_joint_mean_ll, color="gray", linestyle="--",
+                label=f"OLS joint LL = {ols_joint_mean_ll:.4f}")
+    ax2.set_xlabel("α (log scale)")
+    ax2.set_ylabel("Mean log-likelihood")
+    ax2.set_title("Lasso α sweep for mu_ln (log_sigma_ln frozen to OLS)")
+    ax2.legend()
+    ax2.annotate(
+        f"α={s2_best_alpha:.4g}",
+        xy=(s2_best_alpha, s2_best_mean_ll),
+        xytext=(s2_best_alpha * 3, s2_best_mean_ll),
+        arrowprops=dict(arrowstyle="->"),
+        fontsize=9,
+    )
+    fig2.tight_layout()
+    plot2_path = os.path.join(args.outdir, "lasso_alpha_sweep_mu.png")
+    fig2.savefig(plot2_path, dpi=120)
+    plt.close(fig2)
+    print(f"fit_lasso_surrogate: plot saved to {plot2_path}")
+
+    # ------------------------------------------------------------------
+    # JSON output
+    # ------------------------------------------------------------------
+    output = {
+        "description": (
+            "Lasso α-sweep surrogate for the log-normal MLP network. "
+            "Uses the best OLS feature selection as the 7-column feature subset. "
+            "Two independent searches: (1) Lasso on log_sigma_ln with mu_ln frozen "
+            "to the OLS best prediction; (2) Lasso on mu_ln with log_sigma_ln frozen "
+            "to the OLS best prediction."
+        ),
+        "ols_best_combo_int": ols_best_combo_int,
+        "feature_selection": ols_feature_sel,
+        "alpha_grid": alpha_grid,
+        "search1_freeze_mu_sweep_sigma": {
+            "description": "Lasso on log_sigma_ln, mu_ln frozen to OLS best",
+            "mean_ll_per_alpha": s1_mean_ll_list,
+            "best_alpha": s1_best_alpha,
+            "best_mean_ll": s1_best_mean_ll,
+        },
+        "search2_freeze_sigma_sweep_mu": {
+            "description": "Lasso on mu_ln, log_sigma_ln frozen to OLS best",
+            "mean_ll_per_alpha": s2_mean_ll_list,
+            "best_alpha": s2_best_alpha,
+            "best_mean_ll": s2_best_mean_ll,
+        },
+        "ols_joint_mean_ll": ols_joint_mean_ll,
+    }
+
+    out_path = os.path.join(args.outdir, "lognormal_lasso_alpha_sweep.json")
+    with open(out_path, "w") as fh:
+        json.dump(output, fh, indent=2)
+    print(f"fit_lasso_surrogate: results saved to {out_path}")
+
+    return output
 
 # ---------------------------------------------------------------------------
 # OLS surrogate — exhaustive 2^7 feature-subset search
