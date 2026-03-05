@@ -2929,7 +2929,59 @@ def fit_ols_surrogate(args):
         )
 
     # ------------------------------------------------------------------
-    # 8.  Save JSON
+    # 8.  Scatter plots: network vs OLS for best combination
+    # ------------------------------------------------------------------
+    # Reconstruct column indices for the best combination
+    best_col_indices = []
+    for k, (raw_idx, log_idx) in enumerate(VAR_PAIRS):
+        if (best_combo_int >> k) & 1:
+            best_col_indices.append(log_idx)
+        else:
+            best_col_indices.append(raw_idx)
+
+    X_best = X_scaled_keep[:, best_col_indices]  # (k_keep, 7)
+
+    reg_mu_best = LinearRegression()
+    reg_mu_best.fit(X_best, log_params_keep[:, 0])
+    ols_mu_pred = reg_mu_best.predict(X_best)
+
+    reg_sigma_best = LinearRegression()
+    reg_sigma_best.fit(X_best, log_params_keep[:, 1])
+    ols_sigma_pred = reg_sigma_best.predict(X_best)
+
+    net_mu    = log_params_keep[:, 0]
+    net_sigma = log_params_keep[:, 1]
+
+    r_mu    = float(np.corrcoef(ols_mu_pred,    net_mu)[0, 1])
+    r_sigma = float(np.corrcoef(ols_sigma_pred, net_sigma)[0, 1])
+
+    for param_name, net_vals, ols_vals, r_val, fname in [
+        ("mu_ln",        net_mu,    ols_mu_pred,    r_mu,
+         "ols_surrogate_mu_ln_scatter.png"),
+        ("log_sigma_ln", net_sigma, ols_sigma_pred, r_sigma,
+         "ols_surrogate_log_sigma_ln_scatter.png"),
+    ]:
+        fig, ax = plt.subplots(figsize=(8, 6))
+        ax.scatter(ols_vals, net_vals, alpha=0.3, s=5, rasterized=True)
+        lo = min(ols_vals.min(), net_vals.min())
+        hi = max(ols_vals.max(), net_vals.max())
+        ax.plot([lo, hi], [lo, hi], "r--", linewidth=1.5, label="y = x")
+        ax.set_xlabel(f"OLS {param_name}")
+        ax.set_ylabel(f"Network {param_name}")
+        ax.set_title(
+            f"Best OLS combination — {param_name}\n"
+            f"combo={best_combo_int} (binary {best_combo_int:07b})  "
+            f"Pearson r = {r_val:.4f}"
+        )
+        ax.legend()
+        fig.tight_layout()
+        scatter_path = os.path.join(args.outdir, fname)
+        fig.savefig(scatter_path, dpi=300)
+        plt.close(fig)
+        print(f"fit_ols_surrogate: scatter plot saved to {scatter_path}")
+
+    # ------------------------------------------------------------------
+    # 9.  Save JSON
     # ------------------------------------------------------------------
     top5 = [
         {
