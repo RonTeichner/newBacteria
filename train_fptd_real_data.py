@@ -1963,6 +1963,120 @@ def train(args):
 
 
 # ---------------------------------------------------------------------------
+# Lasso surrogate helpers
+# ---------------------------------------------------------------------------
+
+def _compute_lasso_per_cell_ll(
+    obs_n,           # (L, Gmax, 4) normalised observation array
+    dataset_name,    # str
+    col_indices,     # list of 7 int — indices into the 14-feature vector
+    x_mean,          # (14,) array — network scaler mean
+    x_scale,         # (14,) array — network scaler scale
+    coef_mu,         # (7,) array — coefficients for mu_ln
+    intercept_mu,    # float
+    coef_sigma,      # (7,) array — coefficients for log_sigma_ln
+    intercept_sigma, # float
+    alpha_cap,       # float
+    col_name,        # str — name for the LL column in the output dict
+) -> List[dict]:
+    """Compute per-cell log-likelihoods using a linear (OLS or Lasso) surrogate model.
+
+    Mirrors the loop structure of ``compute_per_cell_ll_lognormal`` but applies
+    a pure linear predictor instead of the MLP network.  Gen-0 cells and invalid
+    cells receive ``float("nan")`` for the LL column.
+
+    Returns a list of dicts with keys: dataset, lineage_idx, cell_idx, <col_name>.
+    """
+    _log_2pi = math.log(2.0 * math.pi)
+    eps = 1e-12
+    L, Gmax, _ = obs_n.shape
+    rows: List[dict] = []
+
+    for i in range(L):
+        lin = obs_n[i]
+
+        f_lin   = lin[:, 0].astype(float)
+        xb_lin  = lin[:, 1].astype(float)
+        xd_lin  = lin[:, 2].astype(float)
+        T_lin   = lin[:, 3].astype(float)
+
+        xb_prev_lin = np.empty_like(xb_lin)
+        xb_prev_lin[0]  = np.nan
+        xb_prev_lin[1:] = xb_lin[:-1]
+
+        xd_prev_lin = np.empty_like(xd_lin)
+        xd_prev_lin[0]  = np.nan
+        xd_prev_lin[1:] = xd_lin[:-1]
+
+        T_prev_lin = np.empty_like(T_lin)
+        T_prev_lin[0]  = np.nan
+        T_prev_lin[1:] = T_lin[:-1]
+
+        for k in range(Gmax):
+            if not np.isfinite(xb_lin[k]) and not np.isfinite(T_lin[k]):
+                continue
+            if k == 0:
+                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, col_name: float("nan")})
+                continue
+            valid = (
+                np.isfinite(f_lin[k])        and f_lin[k]        >  0
+                and np.isfinite(xb_lin[k])   and xb_lin[k]       >= 0
+                and np.isfinite(xd_lin[k])   and xd_lin[k]       >  0
+                and np.isfinite(T_lin[k])    and T_lin[k]         >  0
+                and np.isfinite(xb_prev_lin[k]) and xb_prev_lin[k] > 0
+                and np.isfinite(xd_prev_lin[k]) and xd_prev_lin[k] > 0
+                and np.isfinite(T_prev_lin[k])  and T_prev_lin[k]  > 0
+            )
+            if not valid:
+                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, col_name: float("nan")})
+                continue
+
+            xb_safe      = max(float(xb_lin[k]),      1e-8)
+            xb_prev_safe = max(float(xb_prev_lin[k]), 1e-8)
+            alpha = float(np.log(float(xd_lin[k]) / xb_safe) / float(T_lin[k]))
+            alpha = float(np.clip(alpha, 1e-8, alpha_cap))
+
+            xd_prev_safe = max(float(xd_prev_lin[k]), 1e-8)
+            T_prev_safe  = max(float(T_prev_lin[k]),  1e-8)
+            alpha_prev = float(np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe)
+            alpha_prev = float(np.clip(alpha_prev, 1e-8, alpha_cap))
+
+            x_feat_raw = np.array([
+                f_lin[k], xb_lin[k], alpha,
+                np.log(max(float(f_lin[k]), 1e-12)),
+                np.log(xb_safe),
+                np.log(max(alpha, 1e-12)),
+                xb_prev_lin[k],
+                np.log(xb_prev_safe),
+                xd_prev_lin[k],
+                np.log(xd_prev_safe),
+                alpha_prev,
+                np.log(max(alpha_prev, 1e-12)),
+                T_prev_lin[k],
+                np.log(T_prev_safe),
+            ], dtype=np.float64)
+
+            x_feat_scaled = (x_feat_raw - x_mean) / x_scale
+            X_sub_cell = x_feat_scaled[col_indices]
+
+            mu_pred        = float(X_sub_cell @ coef_mu    + intercept_mu)
+            log_sigma_pred = float(X_sub_cell @ coef_sigma + intercept_sigma)
+
+            T_val  = float(T_lin[k])
+            log_T  = math.log(max(T_val, eps))
+            sigma  = max(math.exp(log_sigma_pred), eps)
+            ll_val = (
+                -log_T
+                - 0.5 * _log_2pi
+                - math.log(sigma)
+                - 0.5 * ((log_T - mu_pred) / sigma) ** 2
+            )
+            rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, col_name: ll_val})
+
+    return rows
+
+
+# ---------------------------------------------------------------------------
 # Lasso surrogate for the log-normal network
 # ---------------------------------------------------------------------------
 
@@ -2406,6 +2520,149 @@ def fit_lasso_surrogate(args):
     with open(out_path, "w") as fh:
         json.dump(output, fh, indent=2)
     print(f"fit_lasso_surrogate: results saved to {out_path}")
+
+    # ------------------------------------------------------------------
+    # Step A — Re-fit best Lasso models on all kept cells
+    # ------------------------------------------------------------------
+    best_alpha_sigma = s1_best_alpha
+    best_alpha_mu    = s2_best_alpha
+
+    print(
+        f"\nfit_lasso_surrogate: re-fitting best Lasso models on all {k_keep} kept cells ..."
+    )
+    lasso_sigma = Lasso(alpha=best_alpha_sigma, fit_intercept=True, max_iter=10000)
+    lasso_sigma.fit(X_sub, log_params_keep[:, 1])
+
+    lasso_mu = Lasso(alpha=best_alpha_mu, fit_intercept=True, max_iter=10000)
+    lasso_mu.fit(X_sub, log_params_keep[:, 0])
+
+    # ------------------------------------------------------------------
+    # Step B — Evaluate two pairings on kept cells
+    # ------------------------------------------------------------------
+    # Combination A: frozen OLS mu + best Lasso sigma
+    log_sigma_pred_A = lasso_sigma.predict(X_sub)
+    mean_ll_A = _mean_ll(mu_ln_ols_pred, log_sigma_pred_A)
+
+    # Combination B: best Lasso mu + frozen OLS sigma
+    mu_pred_B = lasso_mu.predict(X_sub)
+    mean_ll_B = _mean_ll(mu_pred_B, log_sigma_ols_pred)
+
+    # Network mean LL on kept cells
+    network_mean_ll_on_kept = float(np.mean(network_ll_per_cell[keep_idx]))
+
+    # ------------------------------------------------------------------
+    # Step F — Console output summary
+    # ------------------------------------------------------------------
+    print(f"\n{'='*60}")
+    print("fit_lasso_surrogate: Best Lasso evaluation summary (on kept cells)")
+    print(f"{'='*60}")
+    print(f"  {'Model':<40} {'Mean LL':>12}")
+    print(f"  {'-'*58}")
+    print(f"  {'Network (lognormal MLP)':<40} {network_mean_ll_on_kept:>12.6f}")
+    print(f"  {'OLS joint (mu + sigma)':<40} {ols_joint_mean_ll:>12.6f}")
+    print(f"  {'Combination A (OLS mu + Lasso sigma)':<40} {mean_ll_A:>12.6f}")
+    print(f"  {'Combination B (Lasso mu + OLS sigma)':<40} {mean_ll_B:>12.6f}")
+    print(f"{'='*60}")
+
+    # ------------------------------------------------------------------
+    # Step C — Per-cell LL on ALL cells using linear surrogate
+    # ------------------------------------------------------------------
+    # Resolve display names (same logic as in train())
+    if args.names is not None and len(args.names) == len(args.datasets):
+        ds_names = list(args.names)
+    else:
+        ds_names = list(args.datasets)
+
+    # Alias OLS params for clarity
+    coef_mu_ols      = coef_mu
+    intercept_mu_ols = float(intercept_mu)
+    coef_sigma_ols      = coef_sigma
+    intercept_sigma_ols = float(intercept_sigma)
+
+    df_lasso_sigma_rows: List[dict] = []
+    df_lasso_mu_rows:    List[dict] = []
+
+    for i, path in enumerate(args.datasets):
+        ds_display = ds_names[i]
+        obs, _gt, _ids = load_observations_and_gt(path)
+        obs_n, _U0, _T0 = normalize_dataset(obs)
+        df_lasso_sigma_rows.extend(_compute_lasso_per_cell_ll(
+            obs_n, ds_display, col_indices, x_mean, x_scale,
+            coef_mu_ols, intercept_mu_ols,
+            lasso_sigma.coef_, float(lasso_sigma.intercept_),
+            alpha_cap, col_name="ll_cell_lognormal_lasso_sigma",
+        ))
+        df_lasso_mu_rows.extend(_compute_lasso_per_cell_ll(
+            obs_n, ds_display, col_indices, x_mean, x_scale,
+            lasso_mu.coef_, float(lasso_mu.intercept_),
+            coef_sigma_ols, intercept_sigma_ols,
+            alpha_cap, col_name="ll_cell_lognormal_lasso_mu",
+        ))
+
+    # ------------------------------------------------------------------
+    # Step D — Update cell_ll_combined.csv
+    # ------------------------------------------------------------------
+    combined_csv = os.path.join(args.outdir, "cell_ll_combined.csv")
+    if os.path.exists(combined_csv):
+        df_existing = pd.read_csv(combined_csv)
+        df_lasso_sigma = pd.DataFrame(df_lasso_sigma_rows)
+        df_lasso_mu    = pd.DataFrame(df_lasso_mu_rows)
+        df_updated = df_existing.merge(
+            df_lasso_sigma[["dataset", "lineage_idx", "cell_idx", "ll_cell_lognormal_lasso_sigma"]],
+            on=["dataset", "lineage_idx", "cell_idx"], how="left",
+        ).merge(
+            df_lasso_mu[["dataset", "lineage_idx", "cell_idx", "ll_cell_lognormal_lasso_mu"]],
+            on=["dataset", "lineage_idx", "cell_idx"], how="left",
+        )
+        df_updated.to_csv(combined_csv, index=False)
+        print(f"fit_lasso_surrogate: updated {combined_csv} with lasso per-cell LL columns.")
+    else:
+        print(
+            f"[WARN fit_lasso_surrogate] {combined_csv} not found; "
+            "skipping per-cell LL CSV update."
+        )
+
+    # ------------------------------------------------------------------
+    # Step E — Save lognormal_lasso_best_eval.json
+    # ------------------------------------------------------------------
+    best_eval_output = {
+        "description": (
+            "Evaluation of the two best Lasso combinations from the alpha sweep, "
+            "fitted on all kept cells and evaluated on all cells."
+        ),
+        "feature_selection": ols_feature_sel,
+        "n_features": len(ols_feature_sel),
+        "trim_keep_frac": float(trim_keep_frac),
+        "n_cells_kept": int(k_keep),
+        "n_cells_total": len(df_lasso_sigma_rows),
+        "network_mean_ll_on_kept": network_mean_ll_on_kept,
+        "ols_joint_mean_ll_on_kept": ols_joint_mean_ll,
+        "combination_A": {
+            "description": "OLS mu_ln (frozen) + best Lasso log_sigma_ln",
+            "best_alpha_sigma": float(best_alpha_sigma),
+            "lasso_sigma_coef": lasso_sigma.coef_.tolist(),
+            "lasso_sigma_intercept": float(lasso_sigma.intercept_),
+            "lasso_sigma_n_nonzero": int(np.sum(lasso_sigma.coef_ != 0)),
+            "coef_mu_ols": coef_mu_ols.tolist(),
+            "intercept_mu_ols": intercept_mu_ols,
+            "mean_ll_on_kept": float(mean_ll_A),
+        },
+        "combination_B": {
+            "description": "best Lasso mu_ln + OLS log_sigma_ln (frozen)",
+            "best_alpha_mu": float(best_alpha_mu),
+            "lasso_mu_coef": lasso_mu.coef_.tolist(),
+            "lasso_mu_intercept": float(lasso_mu.intercept_),
+            "lasso_mu_n_nonzero": int(np.sum(lasso_mu.coef_ != 0)),
+            "coef_sigma_ols": coef_sigma_ols.tolist(),
+            "intercept_sigma_ols": intercept_sigma_ols,
+            "mean_ll_on_kept": float(mean_ll_B),
+        },
+    }
+
+    best_eval_path = os.path.join(args.outdir, "lognormal_lasso_best_eval.json")
+    with open(best_eval_path, "w") as fh:
+        json.dump(best_eval_output, fh, indent=2)
+    print(f"fit_lasso_surrogate: best eval results saved to {best_eval_path}")
 
     return output
 
