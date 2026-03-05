@@ -6318,7 +6318,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
       B – ll_delta_heatmap.png : ΔLL heatmap (rows=datasets, cols=models, cell=ll_model − max)
       C – ll_rank_lines.png    : rank-lines / bump chart (x=models, y=rank 1=best, inverted)
     """
-    _models = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C", "lognormal_ols_C"]
+    _models = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C", "lognormal_ols_C", "lognormal_reduced"]
     _ll_cols = [f"ll_{m}" for m in _models]
 
     if "dataset" not in df.columns:
