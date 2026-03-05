@@ -2421,11 +2421,7 @@ def parse_args():
              "small datasets are not underrepresented. Use --no-balanced-sampling to "
              "revert to the original pooled behaviour.",
     )
-    parser.add_argument(
-        "--lasso",
-        action="store_true",
-        help="Fit Lasso linear surrogates for the log-normal network after training.",
-    )
+    
     parser.add_argument(
         "--ols",
         action="store_true",
@@ -2441,10 +2437,9 @@ def parse_args():
 
 if __name__ == "__main__":
     args = parse_args()
-    train(args)
-    if args.lasso:
-        fit_lasso_surrogate(args)
+    train(args)    
     if args.ols:
         fit_ols_surrogate(args)
+        fit_lasso_surrogate(args)
     if args.fit_global_lognormal:
         fit_global_lognormal(args)
