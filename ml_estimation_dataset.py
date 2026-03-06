@@ -6367,10 +6367,18 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
     ax_a.set_xlabel("Dataset")
     ax_a.set_ylabel("Average log-likelihood")
     ax_a.set_title("Dataset-level average log-likelihood by model")
-    ax_a.legend(frameon=False)
+    #ax_a.legend(frameon=False)
+    
+    ax_a.legend(
+        bbox_to_anchor=(1.02, 1.0),   # anchor point just outside the right edge
+        loc="upper left",              # legend's upper-left corner at the anchor
+        borderaxespad=0.0,
+        frameon=False,
+    )
+    
     ax_a.grid(alpha=0.25, linestyle="--", axis="y")
     fig_a.tight_layout()
-    fig_a.savefig(os.path.join(plot_dir, "ll_grouped_bar.png"), dpi=dpi)
+    fig_a.savefig(os.path.join(plot_dir, "ll_grouped_bar.png"), dpi=dpi, bbox_inches="tight")
     plt.close(fig_a)
 
     # ------------------------------------------------------------------ #
