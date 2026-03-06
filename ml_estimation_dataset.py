@@ -2469,21 +2469,27 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
                         _lin_rr_gg = lineage_tensors(_obs_n_lin_rr_gg[0], device=dev, alpha_cap=float(alpha_cap))
                     else:
                         _lin_rr_gg = lineage_tensors(_obs_n_rr_gg[_i], device=dev, alpha_cap=float(alpha_cap))
-                    if _lin_rr_gg:
-                        _ll_rr_gg = gengamma_ols_loglik_per_cell(sur_gengamma_ols, _lin_rr_gg)
-                        _ll_rr_s_gg = gengamma_loglik_per_cell(sur_sizer, _lin_rr_gg)
-                        _ll_rr_a_gg = gengamma_loglik_per_cell(sur_adder, _lin_rr_gg)
-                        _fin_gg_mask = np.isfinite(_ll_rr_gg) & np.isfinite(_ll_rr_s_gg) & np.isfinite(_ll_rr_a_gg)
-                        if _fin_gg_mask.any():
-                            _per_gg_rr_parts.append(_ll_rr_gg[_fin_gg_mask])
-                            _per_s_rr_gg_parts.append(_ll_rr_s_gg[_fin_gg_mask])
-                            _per_a_rr_gg_parts.append(_ll_rr_a_gg[_fin_gg_mask])
+                    if not _lin_rr_gg:
+                        continue
+                    _cs_rr_gg = per_cell_contribs_for_lineage(
+                        "sizer", _lin_rr_gg, sur_sizer, mu_s, tau_s, sig_s, include_initial=include_initial
+                    )
+                    _ca_rr_gg = per_cell_contribs_for_lineage(
+                        "adder", _lin_rr_gg, sur_adder, mu_a, tau_a, sig_a, include_initial=include_initial
+                    )
+                    _ll_gg_rr = gengamma_ols_loglik_per_cell(sur_gengamma_ols, _lin_rr_gg)
+                    _m_rr_gg = min(len(_cs_rr_gg), len(_ca_rr_gg), len(_ll_gg_rr))
+                    if _m_rr_gg > 0:
+                        _per_s_rr_gg_parts.append(_cs_rr_gg[:_m_rr_gg])
+                        _per_a_rr_gg_parts.append(_ca_rr_gg[:_m_rr_gg])
+                        _per_gg_rr_parts.append(_ll_gg_rr[:_m_rr_gg])
                 if _per_gg_rr_parts:
                     _ps_rr_gg = np.concatenate(_per_s_rr_gg_parts)
                     _pa_rr_gg = np.concatenate(_per_a_rr_gg_parts)
                     _pgg_rr = np.concatenate(_per_gg_rr_parts)
-                    gengamma_ols_sizer_ratios = _pgg_rr - _ps_rr_gg
-                    gengamma_ols_adder_ratios = _pgg_rr - _pa_rr_gg
+                    _valid_rr_gg = np.isfinite(_pgg_rr) & np.isfinite(_ps_rr_gg) & np.isfinite(_pa_rr_gg)
+                    gengamma_ols_sizer_ratios = _pgg_rr[_valid_rr_gg] - _ps_rr_gg[_valid_rr_gg]
+                    gengamma_ols_adder_ratios = _pgg_rr[_valid_rr_gg] - _pa_rr_gg[_valid_rr_gg]
                     if max_cells_per_dataset is not None and max_cells_per_dataset > 0:
                         if gengamma_ols_sizer_ratios.size > max_cells_per_dataset:
                             _idx_rr_gg = rng.choice(gengamma_ols_sizer_ratios.size, size=max_cells_per_dataset, replace=False)
