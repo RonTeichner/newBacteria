@@ -2440,6 +2440,7 @@ def fit_lasso_surrogate(args):
             X_scaled_batch = (X_batch - x_mean_t) / x_scale_t
             y_hat = model(X_scaled_batch)                        # (B, 2), scaled
             log_params_batch = y_hat * y_scale_t + y_mean_t     # (B, 2), de-standardised
+            log_params_batch = torch.clamp(log_params_batch, min=-10.0, max=10.0)
             all_log_params.append(log_params_batch.cpu().numpy())
 
     log_params = np.concatenate(all_log_params, axis=0)  # (N, 2)
@@ -3038,6 +3039,7 @@ def fit_ols_surrogate(args):
             X_scaled_batch = (X_batch - x_mean_t) / x_scale_t
             y_hat = model(X_scaled_batch)                        # (B, 2), scaled
             log_params_batch = y_hat * y_scale_t + y_mean_t     # (B, 2), de-standardised
+            log_params_batch = torch.clamp(log_params_batch, min=-10.0, max=10.0)
             all_log_params.append(log_params_batch.cpu().numpy())
 
     log_params = np.concatenate(all_log_params, axis=0)  # (N, 2)
@@ -3563,7 +3565,39 @@ def permutation_sensitivity(args):
     X     = np.concatenate(X_parts, axis=0).astype(np.float64)   # (N, 14)
     T_all = np.concatenate(T_parts, axis=0).astype(np.float64)   # (N,)
     N     = X.shape[0]
+    n_cells_total = N
     print(f"permutation_sensitivity: total cells = {N}")
+
+    # ------------------------------------------------------------------
+    # 2b. Apply network-based trimming (mirrors trim_keep_frac in train())
+    # ------------------------------------------------------------------
+    trim_keep_frac = getattr(args, "trim_keep_frac", 1.0)
+    _trim_all_log_params: List[np.ndarray] = []
+    with torch.no_grad():
+        for start in range(0, N, batch_size):
+            X_batch = torch.tensor(
+                X[start : start + batch_size], dtype=torch.float32, device=device
+            )
+            X_scaled = (X_batch - x_mean_t) / x_scale_t
+            yhat = model(X_scaled)
+            lp = yhat * y_scale_t + y_mean_t
+            lp = torch.clamp(lp, min=-10.0, max=10.0)
+            _trim_all_log_params.append(lp.cpu().numpy())
+    _trim_log_params = np.concatenate(_trim_all_log_params, axis=0)  # (N, 2)
+    _mu_ln_net    = torch.tensor(_trim_log_params[:, 0], dtype=torch.float32)
+    _sigma_ln_net = torch.tensor(np.exp(_trim_log_params[:, 1]), dtype=torch.float32)
+    _T_tensor     = torch.tensor(T_all, dtype=torch.float32)
+    _network_ll_per_cell = lognormal_logpdf(_T_tensor, _mu_ln_net, _sigma_ln_net).numpy()
+    k_keep = max(1, int(N * trim_keep_frac))
+    _sorted_ll_idx = np.argsort(_network_ll_per_cell)[::-1]   # descending order
+    keep_idx       = np.sort(_sorted_ll_idx[:k_keep])          # keep original order
+    X     = X[keep_idx]
+    T_all = T_all[keep_idx]
+    N     = X.shape[0]
+    print(
+        f"permutation_sensitivity: trim_keep_frac={trim_keep_frac:.3f} → "
+        f"keeping {N}/{n_cells_total} cells (discarding {n_cells_total - N} with lowest network LL)"
+    )
 
     # ------------------------------------------------------------------
     # 3.  Helper: compute mean log-likelihood for an arbitrary X matrix
@@ -3581,6 +3615,7 @@ def permutation_sensitivity(args):
                 X_scaled = (X_batch - x_mean_t) / x_scale_t
                 yhat      = model(X_scaled)
                 log_params = yhat * y_scale_t + y_mean_t
+                log_params = torch.clamp(log_params, min=-10.0, max=10.0)
                 all_log_params.append(log_params.cpu().numpy())
         log_params = np.concatenate(all_log_params, axis=0)   # (N, 2)
         mu_ln    = torch.tensor(log_params[:, 0], dtype=torch.float32)
@@ -3723,7 +3758,10 @@ def permutation_sensitivity(args):
     # ------------------------------------------------------------------
     results = {
         "baseline_ll":    baseline_ll,
-        "n_cells":        N,
+        "n_cells_total":  n_cells_total,
+        "n_cells_kept":   N,
+        "n_cells":        N,              # backward-compatible alias for n_cells_kept
+        "trim_keep_frac": trim_keep_frac,
         "n_trials":       n_trials,
         "sensitivities":  sensitivities,
     }
