@@ -8300,6 +8300,9 @@ def main():
                         _ll_lognormal_reduced_c = None
                         if sur_lognormal_red_main is not None:
                             _ll_lognormal_reduced_c = lognormal_reduced_loglik_per_cell(sur_lognormal_red_main, _lin_c)
+                        _ll_gengamma_ols_c = None
+                        if sur_gengamma_ols_main is not None and "f" in _lin_c:
+                            _ll_gengamma_ols_c = gengamma_ols_loglik_per_cell(sur_gengamma_ols_main, _lin_c)
 
                         _n_cells_c = len(_lin_c["T"])
                         for _cell_idx_c in range(_n_cells_c):
@@ -8330,6 +8333,8 @@ def main():
                                 _row_c["ll_cell_lognormal_lasso_C"] = float(_ll_lognormal_lasso_C_c[_cell_idx_c])
                             if _ll_lognormal_reduced_c is not None and _cell_idx_c < len(_ll_lognormal_reduced_c):
                                 _row_c["ll_cell_lognormal_reduced"] = float(_ll_lognormal_reduced_c[_cell_idx_c])
+                            if _ll_gengamma_ols_c is not None and _cell_idx_c < len(_ll_gengamma_ols_c):
+                                _row_c["ll_cell_gengamma_ols"] = float(_ll_gengamma_ols_c[_cell_idx_c])
                             _cell_rows.append(_row_c)
 
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_dataset)), exist_ok=True)
