@@ -5390,6 +5390,7 @@ def plot_pooled_dataset_overview(
     bins: int = 40,
     clip_quantiles: tuple = (0.01, 0.99),
     dpi: int = 150,
+    title_suffix: str = "",
 ) -> str:
     """
     Generate a multi-panel overview figure of pooled cell-level data
@@ -5596,7 +5597,7 @@ def plot_pooled_dataset_overview(
 
     fig.suptitle(
         "Pooled Dataset Overview — all values in dimensionless (normalized) units\n"
-        "GT panels: Adder shown as 2·μ_u and 2·σu",
+        f"GT panels: Adder shown as 2·μ_u and 2·σu{title_suffix}",
         fontsize=15, fontweight="bold", y=0.995
     )
     plt.tight_layout()
@@ -5617,6 +5618,7 @@ def plot_pooled_dataset_overview_physical(
     bins: int = 40,
     clip_quantiles: tuple = (0.01, 0.99),
     dpi: int = 150,
+    title_suffix: str = "",
 ) -> str:
     """
     Generate a multi-panel overview figure of pooled cell-level data
@@ -5825,7 +5827,7 @@ def plot_pooled_dataset_overview_physical(
 
     fig.suptitle(
         "Pooled Dataset Overview — all values in physical units\n"
-        "GT panels: Adder shown as 2·μ_u and 2·σ_u",
+        f"GT panels: Adder shown as 2·μ_u and 2·σ_u{title_suffix}",
         fontsize=15, fontweight="bold", y=0.995
     )
     plt.tight_layout()
@@ -6750,6 +6752,29 @@ def main():
         out_path=os.path.join(pooled_save_dir, "pooled_dataset_overview_physical.png"),
         alpha_cap=float(args.alpha_cap),
     )
+
+    # Per-dataset overview plots (same figures as pooled, but for each dataset individually)
+    for ds_path, ds_name in zip(args.datasets, names):
+        ds_safe = _safe_name(ds_name)
+        ds_dir = os.path.join(plot_save_dir, ds_safe)
+        os.makedirs(ds_dir, exist_ok=True)
+        try:
+            plot_pooled_dataset_overview(
+                dataset_paths=[ds_path],
+                names=[ds_name],
+                out_path=os.path.join(ds_dir, "dataset_overview.png"),
+                alpha_cap=float(args.alpha_cap),
+                title_suffix=f" — {ds_name}",
+            )
+            plot_pooled_dataset_overview_physical(
+                dataset_paths=[ds_path],
+                names=[ds_name],
+                out_path=os.path.join(ds_dir, "dataset_overview_physical.png"),
+                alpha_cap=float(args.alpha_cap),
+                title_suffix=f" — {ds_name}",
+            )
+        except Exception as exc:
+            print(f"[WARN] Could not create per-dataset overview figures for '{ds_name}': {exc}")
 
     # Hard-coded dimensionless bounds for theta_u optimization
     # sizer: mu_u in [0.9, 1.1], tau_u in [0.5, 8.0], sigma_u in [0.075, 0.3]
