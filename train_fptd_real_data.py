@@ -2313,6 +2313,125 @@ def _compute_lasso_per_cell_ll(
     return rows
 
 
+def _compute_gengamma_ols_per_cell_ll(
+    obs_n,               # (L, Gmax, 4) normalised observation array
+    dataset_name,        # str
+    col_indices,         # list of 7 int — indices into the 14-feature vector
+    x_mean,              # (14,) array — network scaler mean
+    x_scale,             # (14,) array — network scaler scale
+    coef_log_a,          # (7,) array — OLS coefficients for log_a
+    intercept_log_a,     # float
+    coef_log_c,          # (7,) array — OLS coefficients for log_c
+    intercept_log_c,     # float
+    coef_log_scale,      # (7,) array — OLS coefficients for log_scale
+    intercept_log_scale, # float
+    alpha_cap,           # float
+) -> List[dict]:
+    """Compute per-cell log-likelihoods using a gengamma OLS surrogate model.
+
+    Mirrors ``_compute_lasso_per_cell_ll`` but predicts the three generalised-gamma
+    parameters (``log_a``, ``log_c``, ``log_scale``) via OLS.  Gen-0 cells and
+    invalid cells receive ``float("nan")`` for the LL column.
+
+    Returns a list of dicts with keys: dataset, lineage_idx, cell_idx,
+    ll_cell_gengamma_ols.
+    """
+    eps = 1e-12
+    col_name = "ll_cell_gengamma_ols"
+    L, Gmax, _ = obs_n.shape
+    rows: List[dict] = []
+
+    for i in range(L):
+        lin = obs_n[i]
+
+        f_lin   = lin[:, 0].astype(float)
+        xb_lin  = lin[:, 1].astype(float)
+        xd_lin  = lin[:, 2].astype(float)
+        T_lin   = lin[:, 3].astype(float)
+
+        xb_prev_lin = np.empty_like(xb_lin)
+        xb_prev_lin[0]  = np.nan
+        xb_prev_lin[1:] = xb_lin[:-1]
+
+        xd_prev_lin = np.empty_like(xd_lin)
+        xd_prev_lin[0]  = np.nan
+        xd_prev_lin[1:] = xd_lin[:-1]
+
+        T_prev_lin = np.empty_like(T_lin)
+        T_prev_lin[0]  = np.nan
+        T_prev_lin[1:] = T_lin[:-1]
+
+        for k in range(Gmax):
+            if not np.isfinite(xb_lin[k]) and not np.isfinite(T_lin[k]):
+                continue
+            if k == 0:
+                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, col_name: float("nan")})
+                continue
+            valid = (
+                np.isfinite(f_lin[k])        and f_lin[k]        >  0
+                and np.isfinite(xb_lin[k])   and xb_lin[k]       >= 0
+                and np.isfinite(xd_lin[k])   and xd_lin[k]       >  0
+                and np.isfinite(T_lin[k])    and T_lin[k]         >  0
+                and np.isfinite(xb_prev_lin[k]) and xb_prev_lin[k] > 0
+                and np.isfinite(xd_prev_lin[k]) and xd_prev_lin[k] > 0
+                and np.isfinite(T_prev_lin[k])  and T_prev_lin[k]  > 0
+            )
+            if not valid:
+                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, col_name: float("nan")})
+                continue
+
+            xb_safe      = max(float(xb_lin[k]),      1e-8)
+            xb_prev_safe = max(float(xb_prev_lin[k]), 1e-8)
+            alpha = float(np.log(float(xd_lin[k]) / xb_safe) / float(T_lin[k]))
+            alpha = float(np.clip(alpha, 1e-8, alpha_cap))
+
+            xd_prev_safe = max(float(xd_prev_lin[k]), 1e-8)
+            T_prev_safe  = max(float(T_prev_lin[k]),  1e-8)
+            alpha_prev = float(np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe)
+            alpha_prev = float(np.clip(alpha_prev, 1e-8, alpha_cap))
+
+            x_feat_raw = np.array([
+                f_lin[k], xb_lin[k], alpha,
+                np.log(max(float(f_lin[k]), 1e-12)),
+                np.log(xb_safe),
+                np.log(max(alpha, 1e-12)),
+                xb_prev_lin[k],
+                np.log(xb_prev_safe),
+                xd_prev_lin[k],
+                np.log(xd_prev_safe),
+                alpha_prev,
+                np.log(max(alpha_prev, 1e-12)),
+                T_prev_lin[k],
+                np.log(T_prev_safe),
+            ], dtype=np.float64)
+
+            x_feat_scaled = (x_feat_raw - x_mean) / x_scale
+            X_sub_cell = x_feat_scaled[col_indices]
+
+            log_a_pred     = float(X_sub_cell @ coef_log_a     + intercept_log_a)
+            log_c_pred     = float(X_sub_cell @ coef_log_c     + intercept_log_c)
+            log_scale_pred = float(X_sub_cell @ coef_log_scale + intercept_log_scale)
+
+            a_val     = max(math.exp(log_a_pred),     eps)
+            c_val     = max(math.exp(log_c_pred),     eps)
+            scale_val = max(math.exp(log_scale_pred), eps)
+            T_val     = max(float(T_lin[k]),          eps)
+
+            x_over_s     = min(max(T_val / scale_val, eps), 1e12)
+            log_x_over_s = math.log(x_over_s)
+            pow_term     = min(max(x_over_s ** c_val, 0.0), 1e12)
+            ll_val = (
+                math.log(c_val)
+                - math.log(scale_val)
+                - float(_gammaln(a_val))
+                + (a_val * c_val - 1.0) * log_x_over_s
+                - pow_term
+            )
+            rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, col_name: ll_val})
+
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # Lasso surrogate for the log-normal network
 # ---------------------------------------------------------------------------
@@ -3585,6 +3704,57 @@ def fit_ols_surrogate(args):
     with open(gg_out_path, "w") as fh:
         json.dump(gg_output, fh, indent=2)
     print(f"\nfit_ols_surrogate (gengamma): results saved to {gg_out_path}")
+
+    # ------------------------------------------------------------------
+    # Per-cell LL on ALL cells for both OLS surrogates
+    # ------------------------------------------------------------------
+    # Resolve display names (same logic as in train())
+    if args.names is not None and len(args.names) == len(args.datasets):
+        ds_names = list(args.names)
+    else:
+        ds_names = list(args.datasets)
+
+    ln_ols_rows: List[dict] = []
+    gg_ols_rows: List[dict] = []
+
+    for i, path in enumerate(args.datasets):
+        ds_display = ds_names[i]
+        obs, _gt, _ids = load_observations_and_gt(path)
+        obs_n, _U0, _T0 = normalize_dataset(obs)
+        ln_ols_rows.extend(_compute_lasso_per_cell_ll(
+            obs_n, ds_display, best_col_indices, x_mean, x_scale,
+            np.array(best[3]), best[4],
+            np.array(best[5]), best[6],
+            alpha_cap, col_name="ll_cell_lognormal_ols",
+        ))
+        gg_ols_rows.extend(_compute_gengamma_ols_per_cell_ll(
+            obs_n, ds_display,
+            gg_best_col_indices, gg_x_mean, gg_x_scale,
+            np.array(gg_best[3]), gg_best[4],
+            np.array(gg_best[5]), gg_best[6],
+            np.array(gg_best[7]), gg_best[8],
+            alpha_cap,
+        ))
+
+    combined_csv = os.path.join(args.outdir, "cell_ll_combined.csv")
+    if os.path.exists(combined_csv):
+        df_existing = pd.read_csv(combined_csv)
+        df_ln_ols = pd.DataFrame(ln_ols_rows)
+        df_gg_ols = pd.DataFrame(gg_ols_rows)
+        df_updated = df_existing.merge(
+            df_ln_ols[["dataset", "lineage_idx", "cell_idx", "ll_cell_lognormal_ols"]],
+            on=["dataset", "lineage_idx", "cell_idx"], how="left",
+        ).merge(
+            df_gg_ols[["dataset", "lineage_idx", "cell_idx", "ll_cell_gengamma_ols"]],
+            on=["dataset", "lineage_idx", "cell_idx"], how="left",
+        )
+        df_updated.to_csv(combined_csv, index=False)
+        print(f"fit_ols_surrogate: updated {combined_csv} with OLS per-cell LL columns.")
+    else:
+        print(
+            f"[WARN fit_ols_surrogate] {combined_csv} not found; "
+            "skipping per-cell LL CSV update."
+        )
 
     return output
 
