@@ -6867,7 +6867,7 @@ def main():
     
     ap.add_argument("--lasso-lognormal-json", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/lognormal_lasso_best_eval.json", help="Path to lognormal_lasso_best_eval.json (Combination C). If not provided or file missing, model is skipped.")
     ap.add_argument("--ols-surrogate", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/lognormal_ols_surrogate.json", help="Path to lognormal_ols_surrogate.json produced by fit_ols_surrogate in train_fptd_real_data.py")
-    ap.add_argument("--gengamma-ols-json", default=None, help="Path to gengamma_ols_surrogate.json produced by fit_ols_surrogate in train_fptd_real_data.py. If not provided or file missing, gengamma_ols will be skipped.")
+    ap.add_argument("--gengamma-ols-json", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/gengamma_ols_surrogate.json", help="Path to gengamma_ols_surrogate.json produced by fit_ols_surrogate in train_fptd_real_data.py. If not provided or file missing, gengamma_ols will be skipped.")
     ap.add_argument(
         "--mechanisms",
         nargs="+",
