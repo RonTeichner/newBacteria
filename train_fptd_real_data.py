@@ -54,7 +54,7 @@ import math
 import os
 import pickle
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -64,6 +64,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from sklearn.linear_model import LassoCV, LinearRegression
 from sklearn.preprocessing import StandardScaler
+from scipy.special import gammaln as _gammaln
 from torch.utils.data import DataLoader, TensorDataset
 
 
@@ -3270,6 +3271,321 @@ def fit_ols_surrogate(args):
         json.dump(output, fh, indent=2)
     print(f"\nfit_ols_surrogate: results saved to {out_path}")
 
+    # ==================================================================
+    # PART 2:  Gengamma network OLS surrogate
+    # ==================================================================
+    gg_model_path  = os.path.join(args.outdir, "fptd_real_model.pt")
+    gg_scaler_path = os.path.join(args.outdir, "fptd_real_scalers.npz")
+
+    if not os.path.exists(gg_model_path) or not os.path.exists(gg_scaler_path):
+        print(
+            "[WARN fit_ols_surrogate] gengamma model/scaler not found; "
+            "skipping gengamma OLS surrogate analysis."
+        )
+        return output
+
+    # ------------------------------------------------------------------
+    # G1.  Load the gengamma network and its scalers
+    # ------------------------------------------------------------------
+    gg_ckpt = torch.load(gg_model_path, map_location=device)
+    gg_model = MLP(
+        in_dim=gg_ckpt.get("in_dim", 14),
+        hidden_sizes=gg_ckpt.get("hidden_sizes", (64, 32, 32)),
+        head_hidden=gg_ckpt.get("head_hidden", 32),
+        dropout=gg_ckpt.get("dropout", 0.0),
+        out_dim=gg_ckpt.get("out_dim", 3),
+    ).to(device)
+    gg_model.load_state_dict(gg_ckpt["state_dict"])
+    gg_model.eval()
+
+    gg_scalers   = np.load(gg_scaler_path)
+    gg_x_mean    = gg_scalers["x_mean"].astype(np.float64)
+    gg_x_scale   = gg_scalers["x_scale"].astype(np.float64)
+    gg_y_mean    = gg_scalers["y_mean"].astype(np.float64)
+    gg_y_scale   = gg_scalers["y_scale"].astype(np.float64)
+
+    gg_x_mean_t  = torch.tensor(gg_x_mean,  dtype=torch.float32, device=device)
+    gg_x_scale_t = torch.tensor(gg_x_scale, dtype=torch.float32, device=device)
+    gg_y_mean_t  = torch.tensor(gg_y_mean,  dtype=torch.float32, device=device)
+    gg_y_scale_t = torch.tensor(gg_y_scale, dtype=torch.float32, device=device)
+
+    # ------------------------------------------------------------------
+    # G2.  Run gengamma network batch-wise to collect de-standardised predictions
+    # ------------------------------------------------------------------
+    gg_all_log_params: List[np.ndarray] = []
+    with torch.no_grad():
+        for start in range(0, N, batch_size):
+            X_batch = torch.tensor(
+                X[start : start + batch_size], dtype=torch.float32, device=device
+            )
+            X_scaled_batch = (X_batch - gg_x_mean_t) / gg_x_scale_t
+            y_hat = gg_model(X_scaled_batch)                          # (B, 3)
+            log_params_batch = y_hat * gg_y_scale_t + gg_y_mean_t    # (B, 3)
+            log_params_batch = torch.clamp(log_params_batch, min=-10.0, max=10.0)
+            gg_all_log_params.append(log_params_batch.cpu().numpy())
+
+    gg_log_params = np.concatenate(gg_all_log_params, axis=0)  # (N, 3)
+
+    # ------------------------------------------------------------------
+    # G3.  Compute gengamma network mean log-likelihood
+    # ------------------------------------------------------------------
+    gg_network_ll_per_cell = gengamma_logpdf(
+        T_tensor,
+        torch.tensor(np.exp(gg_log_params[:, 0]), dtype=torch.float32),
+        torch.tensor(np.exp(gg_log_params[:, 1]), dtype=torch.float32),
+        torch.tensor(np.exp(gg_log_params[:, 2]), dtype=torch.float32),
+    ).numpy()
+
+    # ------------------------------------------------------------------
+    # G3b. Apply gengamma-based trimming
+    # ------------------------------------------------------------------
+    gg_k_keep = max(1, int(N * trim_keep_frac))
+    gg_sorted_ll_idx = np.argsort(gg_network_ll_per_cell)[::-1]
+    gg_keep_idx      = np.sort(gg_sorted_ll_idx[:gg_k_keep])
+    print(
+        f"fit_ols_surrogate (gengamma): trim_keep_frac={trim_keep_frac:.3f} → "
+        f"keeping {gg_k_keep}/{N} cells (discarding {N - gg_k_keep} with lowest network LL)"
+    )
+
+    gg_network_ll_keep = gg_network_ll_per_cell[gg_keep_idx]
+    gg_network_mean_ll = float(np.mean(gg_network_ll_keep))
+    print(f"fit_ols_surrogate (gengamma): network mean log-likelihood = {gg_network_mean_ll:.6f}")
+
+    # ------------------------------------------------------------------
+    # G4.  Standardise inputs (gengamma scaler space)
+    # ------------------------------------------------------------------
+    gg_X_scaled = (X - gg_x_mean) / gg_x_scale          # (N, 14)
+
+    gg_T_keep          = T_all[gg_keep_idx]              # (gg_k_keep,)
+    gg_X_scaled_keep   = gg_X_scaled[gg_keep_idx]        # (gg_k_keep, 14)
+    gg_log_params_keep = gg_log_params[gg_keep_idx]      # (gg_k_keep, 3)
+
+    # ------------------------------------------------------------------
+    # G5.  Exhaustive 2^7 feature-subset search
+    # ------------------------------------------------------------------
+    def _gengamma_logpdf_np(
+        T_arr: np.ndarray,
+        a_arr: np.ndarray,
+        c_arr: np.ndarray,
+        s_arr: np.ndarray,
+    ) -> np.ndarray:
+        """Numpy implementation of the generalised-gamma log-PDF."""
+        eps = 1e-12
+        T_s = np.maximum(T_arr, eps)
+        a_s = np.maximum(a_arr, eps)
+        c_s = np.maximum(c_arr, eps)
+        s_s = np.maximum(s_arr, eps)
+        x_over_s     = np.clip(T_s / s_s, eps, 1e12)
+        log_x_over_s = np.log(x_over_s)
+        pow_term     = np.clip(np.power(x_over_s, c_s), 0.0, 1e12)
+        return (
+            np.log(c_s)
+            - np.log(s_s)
+            - _gammaln(a_s)
+            + (a_s * c_s - 1.0) * log_x_over_s
+            - pow_term
+        )
+
+    gg_combo_results = []
+    for combo_int in range(2 ** n_pairs):
+        col_indices = []
+        feature_sel = []
+        for k, (raw_idx, log_idx) in enumerate(VAR_PAIRS):
+            if (combo_int >> k) & 1:
+                col_indices.append(log_idx)
+                feature_sel.append(feature_names[log_idx])
+            else:
+                col_indices.append(raw_idx)
+                feature_sel.append(feature_names[raw_idx])
+
+        X_sub = gg_X_scaled_keep[:, col_indices]  # (gg_k_keep, 7)
+
+        reg_a = LinearRegression()
+        reg_a.fit(X_sub, gg_log_params_keep[:, 0])
+        log_a_pred = reg_a.predict(X_sub)
+
+        reg_c = LinearRegression()
+        reg_c.fit(X_sub, gg_log_params_keep[:, 1])
+        log_c_pred = reg_c.predict(X_sub)
+
+        reg_scale = LinearRegression()
+        reg_scale.fit(X_sub, gg_log_params_keep[:, 2])
+        log_scale_pred = reg_scale.predict(X_sub)
+
+        ll_per_cell = _gengamma_logpdf_np(
+            gg_T_keep,
+            np.exp(log_a_pred),
+            np.exp(log_c_pred),
+            np.exp(log_scale_pred),
+        )
+        mean_ll = float(np.mean(ll_per_cell))
+
+        gg_combo_results.append((
+            combo_int,
+            feature_sel,
+            mean_ll,
+            reg_a.coef_.tolist(),
+            float(reg_a.intercept_),
+            reg_c.coef_.tolist(),
+            float(reg_c.intercept_),
+            reg_scale.coef_.tolist(),
+            float(reg_scale.intercept_),
+        ))
+
+    # ------------------------------------------------------------------
+    # G6.  Select best combination
+    # ------------------------------------------------------------------
+    gg_combo_results.sort(key=lambda r: r[2], reverse=True)
+    gg_best = gg_combo_results[0]
+    gg_best_combo_int  = gg_best[0]
+    gg_best_feat_sel   = gg_best[1]
+    gg_best_mean_ll    = gg_best[2]
+
+    print(f"\n{'='*60}")
+    print("fit_ols_surrogate (gengamma): RESULTS")
+    print(f"{'='*60}")
+    print(f"  Best combo index      : {gg_best_combo_int} (binary {gg_best_combo_int:07b})")
+    print(f"  Best feature selection: {gg_best_feat_sel}")
+    print(f"  Best OLS mean LL      : {gg_best_mean_ll:.6f}")
+    print(f"  Network mean LL       : {gg_network_mean_ll:.6f}")
+    print(f"  Difference (net - OLS): {gg_network_mean_ll - gg_best_mean_ll:.6f}")
+    print(f"\n  Top-5 combinations:")
+    for rank, (ci_r, fs_r, ml_r, *_rest) in enumerate(gg_combo_results[:5], 1):
+        print(
+            f"    #{rank}  combo={ci_r:3d} (binary {ci_r:07b})"
+            f"  mean_ll={ml_r:.6f}  features={fs_r}"
+        )
+
+    # ------------------------------------------------------------------
+    # G7.  Scatter plots: network vs OLS for best combination
+    # ------------------------------------------------------------------
+    gg_best_col_indices = []
+    for k, (raw_idx, log_idx) in enumerate(VAR_PAIRS):
+        if (gg_best_combo_int >> k) & 1:
+            gg_best_col_indices.append(log_idx)
+        else:
+            gg_best_col_indices.append(raw_idx)
+
+    X_gg_best = gg_X_scaled_keep[:, gg_best_col_indices]  # (gg_k_keep, 7)
+
+    for param_idx, (param_name, scatter_fname) in enumerate([
+        ("log_a",     "ols_surrogate_gengamma_log_a_scatter.png"),
+        ("log_c",     "ols_surrogate_gengamma_log_c_scatter.png"),
+        ("log_scale", "ols_surrogate_gengamma_log_scale_scatter.png"),
+    ]):
+        reg_best_gg = LinearRegression()
+        reg_best_gg.fit(X_gg_best, gg_log_params_keep[:, param_idx])
+        ols_pred = reg_best_gg.predict(X_gg_best)
+        net_vals = gg_log_params_keep[:, param_idx]
+        r_val = float(np.corrcoef(ols_pred, net_vals)[0, 1])
+
+        fig, ax = plt.subplots(figsize=(8, 6))
+        ax.scatter(ols_pred, net_vals, alpha=0.3, s=5, rasterized=True)
+        lo = min(ols_pred.min(), net_vals.min())
+        hi = max(ols_pred.max(), net_vals.max())
+        ax.plot([lo, hi], [lo, hi], "r--", linewidth=1.5, label="y = x")
+        ax.set_xlabel(f"OLS {param_name}")
+        ax.set_ylabel(f"Network {param_name}")
+        ax.set_title(
+            f"Best OLS combination (gengamma) — {param_name}\n"
+            f"combo={gg_best_combo_int} (binary {gg_best_combo_int:07b})  "
+            f"Pearson r = {r_val:.4f}"
+        )
+        ax.legend()
+        fig.tight_layout()
+        scatter_path = os.path.join(args.outdir, scatter_fname)
+        fig.savefig(scatter_path, dpi=300)
+        plt.close(fig)
+        print(f"fit_ols_surrogate (gengamma): scatter plot saved to {scatter_path}")
+
+    # ------------------------------------------------------------------
+    # G8.  Build human-readable linear combination descriptions
+    # ------------------------------------------------------------------
+    def _build_linear_combo(feature_sel: list, coefs: list, intercept: float) -> str:
+        terms = [f"{c:+.6f} * {fn}" for c, fn in zip(coefs, feature_sel)]
+        return " ".join(terms) + f" {intercept:+.6f}"
+
+    final_regs_gg = []
+    for param_idx in range(3):
+        reg_f = LinearRegression()
+        reg_f.fit(X_gg_best, gg_log_params_keep[:, param_idx])
+        final_regs_gg.append(reg_f)
+
+    linear_combinations = {
+        "log_a": _build_linear_combo(
+            gg_best_feat_sel,
+            final_regs_gg[0].coef_.tolist(),
+            float(final_regs_gg[0].intercept_),
+        ),
+        "log_c": _build_linear_combo(
+            gg_best_feat_sel,
+            final_regs_gg[1].coef_.tolist(),
+            float(final_regs_gg[1].intercept_),
+        ),
+        "log_scale": _build_linear_combo(
+            gg_best_feat_sel,
+            final_regs_gg[2].coef_.tolist(),
+            float(final_regs_gg[2].intercept_),
+        ),
+    }
+
+    # ------------------------------------------------------------------
+    # G9.  Save JSON
+    # ------------------------------------------------------------------
+    gg_top5 = [
+        {
+            "combo_int":        r[0],
+            "feature_selection": r[1],
+            "mean_ll":           r[2],
+            "coef_log_a":        r[3],
+            "intercept_log_a":   r[4],
+            "coef_log_c":        r[5],
+            "intercept_log_c":   r[6],
+            "coef_log_scale":    r[7],
+            "intercept_log_scale": r[8],
+        }
+        for r in gg_combo_results[:5]
+    ]
+
+    gg_output = {
+        "description": (
+            "OLS linear surrogate for the gengamma MLP network obtained via "
+            "exhaustive 2^7 feature-subset search. For each of the 7 physical "
+            "variables one of {raw, log} was chosen to maximise the mean "
+            "log-likelihood of a generalised-gamma distribution whose parameters "
+            "are predicted by three independent OLS regressions on the 7 selected "
+            "standardised features."
+        ),
+        "feature_names_full": feature_names,
+        "var_pairs":    [list(p) for p in VAR_PAIRS],
+        "x_mean":       gg_x_mean.tolist(),
+        "x_scale":      gg_x_scale.tolist(),
+        "y_mean":       gg_y_mean.tolist(),
+        "y_scale":      gg_y_scale.tolist(),
+        "network_mean_ll": gg_network_mean_ll,
+        "trim_keep_frac":  trim_keep_frac,
+        "n_cells_total":   N,
+        "n_cells_kept":    gg_k_keep,
+        "best_combo": {
+            "combo_int":           gg_best[0],
+            "feature_selection":   gg_best[1],
+            "mean_ll":             gg_best[2],
+            "coef_log_a":          gg_best[3],
+            "intercept_log_a":     gg_best[4],
+            "coef_log_c":          gg_best[5],
+            "intercept_log_c":     gg_best[6],
+            "coef_log_scale":      gg_best[7],
+            "intercept_log_scale": gg_best[8],
+        },
+        "top5": gg_top5,
+        "linear_combinations": linear_combinations,
+    }
+
+    gg_out_path = os.path.join(args.outdir, "gengamma_ols_surrogate.json")
+    with open(gg_out_path, "w") as fh:
+        json.dump(gg_output, fh, indent=2)
+    print(f"\nfit_ols_surrogate (gengamma): results saved to {gg_out_path}")
+
     return output
 
 
@@ -3568,6 +3884,10 @@ def permutation_sensitivity(args):
     n_cells_total = N
     print(f"permutation_sensitivity: total cells = {N}")
 
+    # Save full data before lognormal-based trimming for use in gengamma section
+    X_full_pretrim    = X.copy()
+    T_all_full_pretrim = T_all.copy()
+
     # ------------------------------------------------------------------
     # 2b. Apply network-based trimming (mirrors trim_keep_frac in train())
     # ------------------------------------------------------------------
@@ -3799,6 +4119,262 @@ def permutation_sensitivity(args):
     fig.savefig(plot_path, dpi=120)
     plt.close(fig)
     print(f"Sensitivity plot saved to {plot_path}")
+
+    # ==================================================================
+    # PART 2:  Gengamma network permutation sensitivity
+    # ==================================================================
+    gg_model_path  = os.path.join(args.outdir, "fptd_real_model.pt")
+    gg_scaler_path = os.path.join(args.outdir, "fptd_real_scalers.npz")
+
+    if not os.path.exists(gg_model_path) or not os.path.exists(gg_scaler_path):
+        print(
+            "[WARN permutation_sensitivity] gengamma model/scaler not found; "
+            "skipping gengamma permutation sensitivity analysis."
+        )
+        return sensitivities
+
+    # ------------------------------------------------------------------
+    # GS1.  Load the gengamma network and its scalers
+    # ------------------------------------------------------------------
+    gg_ckpt = torch.load(gg_model_path, map_location=device)
+    gg_model = MLP(
+        in_dim=gg_ckpt.get("in_dim", 14),
+        hidden_sizes=gg_ckpt.get("hidden_sizes", (64, 32, 32)),
+        head_hidden=gg_ckpt.get("head_hidden", 32),
+        dropout=gg_ckpt.get("dropout", 0.0),
+        out_dim=gg_ckpt.get("out_dim", 3),
+    ).to(device)
+    gg_model.load_state_dict(gg_ckpt["state_dict"])
+    gg_model.eval()
+
+    gg_scalers    = np.load(gg_scaler_path)
+    gg_x_mean_t   = torch.tensor(gg_scalers["x_mean"].astype(np.float32),  device=device)
+    gg_x_scale_t  = torch.tensor(gg_scalers["x_scale"].astype(np.float32), device=device)
+    gg_y_mean_t   = torch.tensor(gg_scalers["y_mean"].astype(np.float32),  device=device)
+    gg_y_scale_t  = torch.tensor(gg_scalers["y_scale"].astype(np.float32), device=device)
+
+    # ------------------------------------------------------------------
+    # GS2.  Apply gengamma-based trimming to the full pre-trim data
+    # ------------------------------------------------------------------
+    gg_N_total = X_full_pretrim.shape[0]
+    _gg_trim_log_params: List[np.ndarray] = []
+    with torch.no_grad():
+        for start in range(0, gg_N_total, batch_size):
+            X_batch = torch.tensor(
+                X_full_pretrim[start : start + batch_size],
+                dtype=torch.float32, device=device,
+            )
+            X_scaled = (X_batch - gg_x_mean_t) / gg_x_scale_t
+            yhat = gg_model(X_scaled)
+            lp   = yhat * gg_y_scale_t + gg_y_mean_t
+            lp   = torch.clamp(lp, min=-10.0, max=10.0)
+            _gg_trim_log_params.append(lp.cpu().numpy())
+
+    _gg_log_params_full = np.concatenate(_gg_trim_log_params, axis=0)  # (gg_N_total, 3)
+    _gg_ll_full = gengamma_logpdf(
+        torch.tensor(T_all_full_pretrim, dtype=torch.float32),
+        torch.tensor(np.exp(_gg_log_params_full[:, 0]), dtype=torch.float32),
+        torch.tensor(np.exp(_gg_log_params_full[:, 1]), dtype=torch.float32),
+        torch.tensor(np.exp(_gg_log_params_full[:, 2]), dtype=torch.float32),
+    ).numpy()
+
+    gg_k_keep = max(1, int(gg_N_total * trim_keep_frac))
+    _gg_sorted_idx = np.argsort(_gg_ll_full)[::-1]
+    gg_keep_idx    = np.sort(_gg_sorted_idx[:gg_k_keep])
+
+    gg_X     = X_full_pretrim[gg_keep_idx]
+    gg_T_all = T_all_full_pretrim[gg_keep_idx]
+    gg_N     = gg_X.shape[0]
+    print(
+        f"permutation_sensitivity (gengamma): trim_keep_frac={trim_keep_frac:.3f} → "
+        f"keeping {gg_N}/{gg_N_total} cells "
+        f"(discarding {gg_N_total - gg_N} with lowest network LL)"
+    )
+
+    # ------------------------------------------------------------------
+    # GS3.  Helper: compute mean LL for an arbitrary X matrix (gengamma)
+    # ------------------------------------------------------------------
+    gg_T_t = torch.tensor(gg_T_all, dtype=torch.float32)
+
+    def _gg_mean_ll(X_feat: np.ndarray) -> float:
+        """Return mean per-cell log-likelihood under the gengamma network."""
+        all_lp: List[np.ndarray] = []
+        with torch.no_grad():
+            for start in range(0, gg_N, batch_size):
+                X_b = torch.tensor(
+                    X_feat[start : start + batch_size],
+                    dtype=torch.float32, device=device,
+                )
+                X_sc = (X_b - gg_x_mean_t) / gg_x_scale_t
+                yhat = gg_model(X_sc)
+                lp   = yhat * gg_y_scale_t + gg_y_mean_t
+                lp   = torch.clamp(lp, min=-10.0, max=10.0)
+                all_lp.append(lp.cpu().numpy())
+        lp_full = np.concatenate(all_lp, axis=0)   # (gg_N, 3)
+        return float(gengamma_logpdf(
+            gg_T_t,
+            torch.tensor(np.exp(lp_full[:, 0]), dtype=torch.float32),
+            torch.tensor(np.exp(lp_full[:, 1]), dtype=torch.float32),
+            torch.tensor(np.exp(lp_full[:, 2]), dtype=torch.float32),
+        ).mean().item())
+
+    # ------------------------------------------------------------------
+    # GS4.  Baseline log-likelihood (gengamma)
+    # ------------------------------------------------------------------
+    gg_baseline_ll = _gg_mean_ll(gg_X)
+    print(
+        f"permutation_sensitivity (gengamma): "
+        f"baseline mean log-likelihood = {gg_baseline_ll:.6f}"
+    )
+
+    # ------------------------------------------------------------------
+    # GS5.  Permutation loop (gengamma)
+    # ------------------------------------------------------------------
+    gg_sensitivities: Dict[str, float] = {}
+    gg_rng = np.random.default_rng(getattr(args, "seed", 42))
+
+    for feat_name, feat_col in BASIC_FEATURES:
+        trial_lls: List[float] = []
+        for _trial in range(n_trials):
+            X_perm = gg_X.copy()
+
+            perm_idx = gg_rng.permutation(gg_N)
+            X_perm[:, feat_col] = gg_X[perm_idx, feat_col]
+
+            f_col       = X_perm[:, 0]
+            xb_col      = X_perm[:, 1]
+            xb_prev_col = X_perm[:, 6]
+            xd_prev_col = X_perm[:, 8]
+            T_prev_col  = X_perm[:, 12]
+
+            if feat_name == "f":
+                f_safe = np.maximum(f_col, 1e-8)
+                X_perm[:, 3] = np.log(f_safe)
+                xd_prev_new = np.maximum(xb_col / f_safe, 1e-8)
+                X_perm[:, 8] = xd_prev_new
+                X_perm[:, 9] = np.log(xd_prev_new)
+                xb_prev_safe = np.maximum(xb_prev_col, 1e-8)
+                T_prev_safe  = np.maximum(T_prev_col,  1e-8)
+                alpha_prev_new = np.clip(
+                    np.log(xd_prev_new / xb_prev_safe) / T_prev_safe,
+                    1e-8, alpha_cap,
+                )
+                X_perm[:, 10] = alpha_prev_new
+                X_perm[:, 11] = np.log(alpha_prev_new)
+
+            elif feat_name == "xb_norm":
+                xb_safe = np.maximum(xb_col, 1e-8)
+                X_perm[:, 4] = np.log(xb_safe)
+                f_safe = np.maximum(f_col, 1e-8)
+                xd_prev_new = np.maximum(xb_safe / f_safe, 1e-8)
+                X_perm[:, 8] = xd_prev_new
+                X_perm[:, 9] = np.log(xd_prev_new)
+                xb_prev_safe = np.maximum(xb_prev_col, 1e-8)
+                T_prev_safe  = np.maximum(T_prev_col,  1e-8)
+                alpha_prev_new = np.clip(
+                    np.log(xd_prev_new / xb_prev_safe) / T_prev_safe,
+                    1e-8, alpha_cap,
+                )
+                X_perm[:, 10] = alpha_prev_new
+                X_perm[:, 11] = np.log(alpha_prev_new)
+
+            elif feat_name == "alpha":
+                alpha_safe = np.maximum(X_perm[:, 2], 1e-8)
+                X_perm[:, 5] = np.log(alpha_safe)
+
+            elif feat_name == "xb_prev_norm":
+                xb_prev_safe = np.maximum(xb_prev_col, 1e-8)
+                X_perm[:, 7] = np.log(xb_prev_safe)
+                xd_prev_safe = np.maximum(xd_prev_col, 1e-8)
+                T_prev_safe  = np.maximum(T_prev_col,  1e-8)
+                alpha_prev_new = np.clip(
+                    np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe,
+                    1e-8, alpha_cap,
+                )
+                X_perm[:, 10] = alpha_prev_new
+                X_perm[:, 11] = np.log(alpha_prev_new)
+
+            elif feat_name == "T_prev":
+                T_prev_safe = np.maximum(T_prev_col, 1e-8)
+                X_perm[:, 13] = np.log(T_prev_safe)
+                xb_prev_safe = np.maximum(xb_prev_col, 1e-8)
+                xd_prev_safe = np.maximum(xd_prev_col, 1e-8)
+                alpha_prev_new = np.clip(
+                    np.log(xd_prev_safe / xb_prev_safe) / T_prev_safe,
+                    1e-8, alpha_cap,
+                )
+                X_perm[:, 10] = alpha_prev_new
+                X_perm[:, 11] = np.log(alpha_prev_new)
+
+            trial_lls.append(_gg_mean_ll(X_perm))
+
+        gg_mean_perm_ll = float(np.mean(trial_lls))
+        gg_sensitivity  = gg_baseline_ll - gg_mean_perm_ll
+        gg_sensitivities[feat_name] = gg_sensitivity
+        print(
+            f"  (gengamma) {feat_name:20s}: perm_ll={gg_mean_perm_ll:.6f}  "
+            f"sensitivity={gg_sensitivity:+.6f}"
+        )
+
+    # ------------------------------------------------------------------
+    # GS6.  Print summary (gengamma)
+    # ------------------------------------------------------------------
+    print(f"\nPermutation Sensitivity Analysis (Gengamma Network)")
+    print(f"Baseline mean log-likelihood : {gg_baseline_ll:.6f}")
+    print(f"Trials per feature           : {n_trials}")
+    print(f"\nFeature sensitivities (sorted, higher → network relies more on feature):")
+    for feat_name, sens in sorted(gg_sensitivities.items(), key=lambda kv: -kv[1]):
+        print(f"  {feat_name:20s}: {sens:+.6f}")
+
+    # ------------------------------------------------------------------
+    # GS7.  Save JSON results (gengamma)
+    # ------------------------------------------------------------------
+    gg_results = {
+        "baseline_ll":    gg_baseline_ll,
+        "n_cells_total":  gg_N_total,
+        "n_cells_kept":   gg_N,
+        "n_cells":        gg_N,
+        "trim_keep_frac": trim_keep_frac,
+        "n_trials":       n_trials,
+        "sensitivities":  gg_sensitivities,
+    }
+    gg_json_path = os.path.join(args.outdir, "sensitivity_results_gengamma.json")
+    with open(gg_json_path, "w") as fp:
+        json.dump(gg_results, fp, indent=2)
+    print(f"\nSensitivity results (gengamma) saved to {gg_json_path}")
+
+    # ------------------------------------------------------------------
+    # GS8.  Bar-chart visualization (gengamma)
+    # ------------------------------------------------------------------
+    gg_feat_order  = [name for name, _ in BASIC_FEATURES]
+    gg_sens_values = [gg_sensitivities[n] for n in gg_feat_order]
+
+    fig_gg, ax_gg = plt.subplots(figsize=(8, 5))
+    gg_colors = ["#4C72B0" if v >= 0 else "#DD8452" for v in gg_sens_values]
+    gg_bars = ax_gg.bar(
+        gg_feat_order, gg_sens_values,
+        color=gg_colors, edgecolor="black", linewidth=0.7,
+    )
+    ax_gg.axhline(0, color="black", linewidth=0.8, linestyle="--")
+    ax_gg.set_xlabel("Basic input feature", fontsize=12)
+    ax_gg.set_ylabel("Sensitivity  (baseline LL − permuted LL)", fontsize=12)
+    ax_gg.set_title(
+        f"Gengamma network: permutation sensitivity\n"
+        f"(baseline LL = {gg_baseline_ll:.4f}, {n_trials} trial(s) per feature)",
+        fontsize=11,
+    )
+    for bar, val in zip(gg_bars, gg_sens_values):
+        ax_gg.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            bar.get_height() + 0.002 * max(max(map(abs, gg_sens_values), default=0), 1),
+            f"{val:+.4f}",
+            ha="center", va="bottom", fontsize=9,
+        )
+    plt.tight_layout()
+    gg_plot_path = os.path.join(args.outdir, "sensitivity_plot_gengamma.png")
+    fig_gg.savefig(gg_plot_path, dpi=120)
+    plt.close(fig_gg)
+    print(f"Sensitivity plot (gengamma) saved to {gg_plot_path}")
 
     return sensitivities
 
