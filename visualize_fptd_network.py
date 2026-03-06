@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""visualize_fptd_network.py
+
+Visualize how the generalized-gamma network (fptd_real_model.pt) behaves as a
+function of its 5 effective basic inputs: f, xb_norm, alpha, xb_prev_norm, and T_prev.
+
+For each of the 3 network outputs (log_a, log_c, log_scale):
+  - Produces 3 figures, one per quantile level of xb_prev_norm (10%, 50%, 90%).
+  - Each figure contains a 3x3 grid of subplots:
+      rows    = quantile level of f (10%, 50%, 90%)
+      columns = quantile level of T_prev (10%, 50%, 90%)
+  - Each subplot is a 2D color map with xb_norm on x-axis and alpha on y-axis.
+
+9 figures total (3 outputs × 3 xb_prev_norm quantiles) are saved as PNGs.
+
+Usage
+-----
+python visualize_fptd_network.py \\
+    --data path/to/dataset1.csv path/to/dataset2.pt \\
+    --outdir results/fptd_net \\
+    --alpha_cap 50.0 \\
+    --trim_keep_frac 0.85 \\
+    --grid_resolution 100 \\
+    --seed 42
+"""
+
+import argparse
+import os
+import sys
+
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
+
+# ---------------------------------------------------------------------------
+# Import shared utilities from train_fptd_real_data.py
+# ---------------------------------------------------------------------------
+from train_fptd_real_data import (
+    MLP,
+    load_observations_and_gt,
+    lognormal_logpdf,
+    normalize_dataset,
+    extract_cells,
+)
+
+OUTPUT_NAMES = ["log_a", "log_c", "log_scale"]
+
+# 14-feature column indices for the basic inputs
+COL_F           = 0
+COL_XB_NORM     = 1
+COL_XB_PREV     = 6
+COL_T_PREV      = 12
+
+QUANTILE_LEVELS = [0.10, 0.50, 0.90]
+QUANTILE_LABELS = ["10%", "50%", "90%"]
+
+
+def build_14_features(
+    f_val: float,
+    xb_norm_grid: np.ndarray,  # shape (M,)
+    alpha_grid: np.ndarray,    # shape (M,)
+    xb_prev_val: float,
+    T_prev_val: float,
+    alpha_cap: float,
+) -> np.ndarray:
+    """Construct the full 14-feature vectors for a batch of (xb_norm, alpha) grid points.
+
+    Parameters
+    ----------
+    f_val : float
+        Fixed value of f.
+    xb_norm_grid : (M,) ndarray
+        xb_norm values at each grid point.
+    alpha_grid : (M,) ndarray
+        alpha values at each grid point.
+    xb_prev_val : float
+        Fixed value of xb_prev_norm.
+    T_prev_val : float
+        Fixed value of T_prev.
+    alpha_cap : float
+        Upper clip bound for alpha_prev.
+
+    Returns
+    -------
+    X_feat : (M, 14) float32 ndarray
+        14-feature matrix for the given grid points.
+    """
+    M = xb_norm_grid.shape[0]
+
+    f_arr         = np.full(M, f_val,       dtype=np.float64)
+    xb_norm       = xb_norm_grid.astype(np.float64)
+    alpha         = alpha_grid.astype(np.float64)
+    xb_prev       = np.full(M, xb_prev_val, dtype=np.float64)
+    T_prev        = np.full(M, T_prev_val,  dtype=np.float64)
+
+    # Derived features
+    log_f           = np.log(np.maximum(f_arr,    1e-8))
+    log_xb_norm     = np.log(np.maximum(xb_norm,  1e-8))
+    log_alpha       = np.log(np.maximum(alpha,     1e-8))
+    log_xb_prev     = np.log(np.maximum(xb_prev,  1e-8))
+
+    # xd_prev_norm = xb_norm / f
+    xd_prev_norm    = xb_norm / np.maximum(f_arr, 1e-8)
+    log_xd_prev_norm = np.log(np.maximum(xd_prev_norm, 1e-8))
+
+    # alpha_prev = ln(xb_norm / (f * xb_prev)) / T_prev
+    alpha_prev_raw  = np.log(np.maximum(xb_norm / (np.maximum(f_arr, 1e-8) * np.maximum(xb_prev, 1e-8)), 1e-8)) / np.maximum(T_prev, 1e-8)
+    alpha_prev      = np.clip(alpha_prev_raw, 1e-8, alpha_cap)
+    log_alpha_prev  = np.log(np.maximum(alpha_prev, 1e-8))
+
+    log_T_prev      = np.log(np.maximum(T_prev, 1e-8))
+
+    X_feat = np.stack([
+        f_arr, xb_norm, alpha,
+        log_f, log_xb_norm, log_alpha,
+        xb_prev, log_xb_prev,
+        xd_prev_norm, log_xd_prev_norm,
+        alpha_prev, log_alpha_prev,
+        T_prev, log_T_prev,
+    ], axis=1).astype(np.float32)
+
+    return X_feat
+
+
+def run_network(
+    model: "MLP",
+    X_feat: np.ndarray,
+    x_mean: np.ndarray,
+    x_scale: np.ndarray,
+    y_mean: np.ndarray,
+    y_scale: np.ndarray,
+    device: "torch.device",
+) -> np.ndarray:
+    """Run the generalized-gamma network on a batch of 14-feature vectors.
+
+    Parameters
+    ----------
+    model : MLP
+        Trained generalized-gamma network.
+    X_feat : (N, 14) float32 ndarray
+        Input feature matrix.
+    x_mean, x_scale : (14,) float32 ndarray
+        Input standardization parameters.
+    y_mean, y_scale : (3,) float32 ndarray
+        Output de-standardization parameters.
+    device : torch.device
+
+    Returns
+    -------
+    log_params : (N, 3) float32 ndarray
+        Predicted [log_a, log_c, log_scale] for each input.
+    """
+    x_mean_t  = torch.tensor(x_mean,  dtype=torch.float32, device=device)
+    x_scale_t = torch.tensor(x_scale, dtype=torch.float32, device=device)
+    y_mean_t  = torch.tensor(y_mean,  dtype=torch.float32, device=device)
+    y_scale_t = torch.tensor(y_scale, dtype=torch.float32, device=device)
+
+    X_t = torch.tensor(X_feat, dtype=torch.float32, device=device)
+
+    with torch.no_grad():
+        X_scaled = (X_t - x_mean_t) / x_scale_t
+        yhat     = model(X_scaled)
+        log_params = yhat * y_scale_t + y_mean_t
+        log_params = torch.clamp(log_params, min=-10.0, max=10.0)
+
+    return log_params.cpu().numpy()
+
+
+def compute_trim_mask(
+    X: np.ndarray,
+    T_obs: np.ndarray,
+    model_ln: "MLP",
+    x_mean_ln: np.ndarray,
+    x_scale_ln: np.ndarray,
+    y_mean_ln: np.ndarray,
+    y_scale_ln: np.ndarray,
+    trim_keep_frac: float,
+    device: "torch.device",
+) -> np.ndarray:
+    """Compute a boolean mask keeping the top trim_keep_frac cells by log-normal LL.
+
+    Mirrors the trimming logic used in the train / permutation_sensitivity functions
+    in train_fptd_real_data.py.
+
+    Parameters
+    ----------
+    X : (N, 14) float32 ndarray
+        Feature matrix for all cells.
+    T_obs : (N,) float32 ndarray
+        Observed inter-division times.
+    model_ln : MLP
+        Trained log-normal network.
+    x_mean_ln, x_scale_ln : (14,) float32 ndarray
+    y_mean_ln, y_scale_ln : (2,) float32 ndarray
+    trim_keep_frac : float
+        Fraction of cells to retain (0 < trim_keep_frac <= 1.0).
+    device : torch.device
+
+    Returns
+    -------
+    mask : (N,) bool ndarray
+        True for cells that are kept.
+    """
+    x_mean_t  = torch.tensor(x_mean_ln,  dtype=torch.float32, device=device)
+    x_scale_t = torch.tensor(x_scale_ln, dtype=torch.float32, device=device)
+    y_mean_t  = torch.tensor(y_mean_ln,  dtype=torch.float32, device=device)
+    y_scale_t = torch.tensor(y_scale_ln, dtype=torch.float32, device=device)
+
+    X_t  = torch.tensor(X,     dtype=torch.float32, device=device)
+    T_t  = torch.tensor(T_obs, dtype=torch.float32, device=device)
+
+    with torch.no_grad():
+        X_scaled    = (X_t - x_mean_t) / x_scale_t
+        yhat        = model_ln(X_scaled)
+        log_params  = yhat * y_scale_t + y_mean_t
+        log_params  = torch.clamp(log_params, min=-10.0, max=10.0)
+        mu_ln       = log_params[:, 0]
+        sigma_ln    = torch.exp(log_params[:, 1])
+        ll_per_cell = lognormal_logpdf(T_t, mu_ln, sigma_ln)
+
+    ll_np = ll_per_cell.cpu().numpy()
+    N = len(ll_np)
+    k_keep = max(1, int(N * trim_keep_frac))
+
+    # Rank by descending LL; keep top k_keep
+    sorted_idx = np.argsort(ll_np)[::-1]  # descending
+    keep_idx   = sorted_idx[:k_keep]
+    mask       = np.zeros(N, dtype=bool)
+    mask[keep_idx] = True
+    return mask
+
+
+def visualize(args):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+
+    os.makedirs(args.outdir, exist_ok=True)
+
+    # ------------------------------------------------------------------
+    # 1. Load data, normalize, extract cells
+    # ------------------------------------------------------------------
+    X_parts = []
+    T_parts = []
+    for path in args.data:
+        obs, _gt, _ids = load_observations_and_gt(path)
+        obs_n, _U0, _T0 = normalize_dataset(obs)
+        X_i, T_i = extract_cells(obs_n, alpha_cap=args.alpha_cap)
+        if X_i.shape[0] == 0:
+            print(f"[WARN] No valid cells found in {path}, skipping.")
+            continue
+        X_parts.append(X_i)
+        T_parts.append(T_i)
+        print(f"  {path}: {X_i.shape[0]} valid cells")
+
+    if not X_parts:
+        raise RuntimeError("No valid cells found in any dataset.")
+
+    X     = np.concatenate(X_parts, axis=0)    # (N, 14)
+    T_obs = np.concatenate(T_parts, axis=0)    # (N,)
+    print(f"Total cells: {X.shape[0]}")
+
+    # ------------------------------------------------------------------
+    # 2. Load log-normal network (for trimming)
+    # ------------------------------------------------------------------
+    ln_model_path  = os.path.join(args.outdir, "model_lognormal_full_14features.pt")
+    ln_scaler_path = os.path.join(args.outdir, "scalers_lognormal_full_14features.npz")
+    if not os.path.exists(ln_model_path) or not os.path.exists(ln_scaler_path):
+        raise FileNotFoundError(
+            f"Log-normal model not found at {ln_model_path} / {ln_scaler_path}. "
+            "Run train_fptd_real_data.py first."
+        )
+
+    ckpt_ln = torch.load(ln_model_path, map_location=device, weights_only=False)
+    model_ln = MLP(
+        in_dim=ckpt_ln.get("in_dim", 14),
+        hidden_sizes=ckpt_ln.get("hidden_sizes", (64, 64)),
+        head_hidden=ckpt_ln.get("head_hidden", 32),
+        dropout=ckpt_ln.get("dropout", 0.0),
+        out_dim=ckpt_ln.get("out_dim", 2),
+    ).to(device)
+    model_ln.load_state_dict(ckpt_ln["state_dict"])
+    model_ln.eval()
+
+    scalers_ln = np.load(ln_scaler_path)
+    x_mean_ln  = scalers_ln["x_mean"].astype(np.float32)
+    x_scale_ln = scalers_ln["x_scale"].astype(np.float32)
+    y_mean_ln  = scalers_ln["y_mean"].astype(np.float32)
+    y_scale_ln = scalers_ln["y_scale"].astype(np.float32)
+
+    # ------------------------------------------------------------------
+    # 3. Apply trim mechanism
+    # ------------------------------------------------------------------
+    mask = compute_trim_mask(
+        X, T_obs,
+        model_ln, x_mean_ln, x_scale_ln, y_mean_ln, y_scale_ln,
+        args.trim_keep_frac, device,
+    )
+    X_trim = X[mask]
+    print(f"After trimming ({args.trim_keep_frac:.0%} keep): {X_trim.shape[0]} cells")
+
+    # ------------------------------------------------------------------
+    # 4. Compute quantiles of fixed inputs from trimmed data
+    # ------------------------------------------------------------------
+    f_quantiles       = np.percentile(X_trim[:, COL_F],       [10, 50, 90])
+    xb_prev_quantiles = np.percentile(X_trim[:, COL_XB_PREV], [10, 50, 90])
+    T_prev_quantiles  = np.percentile(X_trim[:, COL_T_PREV],  [10, 50, 90])
+
+    # Grid range: 1st to 99th percentile of xb_norm and alpha in trimmed data
+    xb_norm_min, xb_norm_max = np.percentile(X_trim[:, COL_XB_NORM], [1, 99])
+    alpha_min,   alpha_max   = np.percentile(X_trim[:, 2],            [1, 99])
+
+    xb_norm_vals = np.linspace(xb_norm_min, xb_norm_max, args.grid_resolution)
+    alpha_vals   = np.linspace(alpha_min,   alpha_max,   args.grid_resolution)
+
+    # 2D meshgrid
+    xb_norm_2d, alpha_2d = np.meshgrid(xb_norm_vals, alpha_vals)  # each (R, R)
+    R = args.grid_resolution
+    xb_flat   = xb_norm_2d.ravel()   # (R*R,)
+    alpha_flat = alpha_2d.ravel()     # (R*R,)
+
+    # ------------------------------------------------------------------
+    # 5. Load generalized-gamma network
+    # ------------------------------------------------------------------
+    gg_model_path  = os.path.join(args.outdir, "fptd_real_model.pt")
+    gg_scaler_path = os.path.join(args.outdir, "fptd_real_scalers.npz")
+    if not os.path.exists(gg_model_path) or not os.path.exists(gg_scaler_path):
+        raise FileNotFoundError(
+            f"Generalized-gamma model not found at {gg_model_path} / {gg_scaler_path}. "
+            "Run train_fptd_real_data.py first."
+        )
+
+    ckpt_gg = torch.load(gg_model_path, map_location=device, weights_only=False)
+    model_gg = MLP(
+        in_dim=ckpt_gg.get("in_dim", 14),
+        hidden_sizes=ckpt_gg.get("hidden_sizes", (64, 64)),
+        head_hidden=ckpt_gg.get("head_hidden", 32),
+        dropout=ckpt_gg.get("dropout", 0.0),
+        out_dim=ckpt_gg.get("out_dim", 3),
+    ).to(device)
+    model_gg.load_state_dict(ckpt_gg["state_dict"])
+    model_gg.eval()
+
+    scalers_gg = np.load(gg_scaler_path)
+    x_mean_gg  = scalers_gg["x_mean"].astype(np.float32)
+    x_scale_gg = scalers_gg["x_scale"].astype(np.float32)
+    y_mean_gg  = scalers_gg["y_mean"].astype(np.float32)
+    y_scale_gg = scalers_gg["y_scale"].astype(np.float32)
+
+    # ------------------------------------------------------------------
+    # 6. Evaluate network on the grid for all combinations of fixed inputs
+    # ------------------------------------------------------------------
+    # output_maps[out_idx][i_xbprev][i_f][i_Tprev] = (R, R) array
+    n_q = len(QUANTILE_LEVELS)  # 3
+    output_maps = [
+        [[[None] * n_q for _ in range(n_q)] for _ in range(n_q)]
+        for _ in range(len(OUTPUT_NAMES))
+    ]
+
+    for i_xbprev, xb_prev_val in enumerate(xb_prev_quantiles):
+        for i_f, f_val in enumerate(f_quantiles):
+            for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                X_feat = build_14_features(
+                    f_val, xb_flat, alpha_flat, xb_prev_val, T_prev_val,
+                    args.alpha_cap,
+                )
+                log_params = run_network(
+                    model_gg, X_feat,
+                    x_mean_gg, x_scale_gg, y_mean_gg, y_scale_gg,
+                    device,
+                )  # (R*R, 3)
+                for out_idx in range(len(OUTPUT_NAMES)):
+                    output_maps[out_idx][i_xbprev][i_f][i_Tp] = (
+                        log_params[:, out_idx].reshape(R, R)
+                    )
+
+    # ------------------------------------------------------------------
+    # 7. Compute shared color range per output (across all 27 subplots)
+    # ------------------------------------------------------------------
+    vmin_per_out = []
+    vmax_per_out = []
+    for out_idx in range(len(OUTPUT_NAMES)):
+        all_vals = []
+        for i_xbprev in range(n_q):
+            for i_f in range(n_q):
+                for i_Tp in range(n_q):
+                    all_vals.append(output_maps[out_idx][i_xbprev][i_f][i_Tp])
+        combined = np.concatenate([v.ravel() for v in all_vals])
+        vmin_per_out.append(float(np.nanmin(combined)))
+        vmax_per_out.append(float(np.nanmax(combined)))
+
+    # ------------------------------------------------------------------
+    # 8. Plot and save figures
+    # ------------------------------------------------------------------
+    for out_idx, out_name in enumerate(OUTPUT_NAMES):
+        vmin = vmin_per_out[out_idx]
+        vmax = vmax_per_out[out_idx]
+
+        for i_xbprev, xb_prev_val in enumerate(xb_prev_quantiles):
+            fig, axes = plt.subplots(n_q, n_q, figsize=(14, 12))
+
+            for i_f, f_val in enumerate(f_quantiles):
+                for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                    ax = axes[i_f, i_Tp]
+                    Z = output_maps[out_idx][i_xbprev][i_f][i_Tp]
+                    pcm = ax.pcolormesh(
+                        xb_norm_vals, alpha_vals, Z,
+                        vmin=vmin, vmax=vmax,
+                        cmap="viridis", shading="auto",
+                    )
+                    ax.set_xlabel("xb_norm")
+                    ax.set_ylabel("alpha")
+                    ax.set_title(
+                        f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                        f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                    )
+
+            fig.suptitle(
+                f"Network output: {out_name}  |  "
+                f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)",
+                fontsize=13,
+            )
+
+            # Single shared colorbar
+            fig.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+            cbar_ax = fig.add_axes([0.91, 0.1, 0.02, 0.8])
+            fig.colorbar(pcm, cax=cbar_ax, label=out_name)
+
+            fname = (
+                f"fptd_network_{out_name}_xbprev_q{i_xbprev+1}"
+                f"_{QUANTILE_LABELS[i_xbprev].replace('%','pct')}.png"
+            )
+            fpath = os.path.join(args.outdir, fname)
+            fig.savefig(fpath, dpi=120, bbox_inches="tight")
+            plt.close(fig)
+            print(f"Saved: {fpath}")
+
+    print("All figures saved.")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Visualize the generalized-gamma FPTD network as a function "
+                    "of its basic inputs."
+    )
+    parser.add_argument(
+        "--data", nargs="+", required=True,
+        help="Paths to dataset files (same format as train_fptd_real_data.py).",
+    )
+    parser.add_argument(
+        "--outdir", required=True,
+        help="Directory containing trained model checkpoints and where figures are saved.",
+    )
+    parser.add_argument(
+        "--alpha_cap", type=float, default=50.0,
+        help="Upper bound for clipping alpha_prev (default: 50.0).",
+    )
+    parser.add_argument(
+        "--trim_keep_frac", type=float, default=0.85,
+        help="Fraction of cells to retain after trimming by log-normal LL (default: 0.85).",
+    )
+    parser.add_argument(
+        "--grid_resolution", type=int, default=100,
+        help="Number of grid points along each axis of the 2D (xb_norm × alpha) grid (default: 100).",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=42,
+        help="Random seed (default: 42).",
+    )
+    args = parser.parse_args()
+    visualize(args)
+
+
+if __name__ == "__main__":
+    main()
