@@ -44,6 +44,16 @@ Default (per-dataset):
 
   The existing per-dataset output (args.out / args.summary) is still produced.
 
+--perRun:
+  A single MLE optimization is performed per model (sizer, adder, lfc) across
+  ALL datasets combined.  Each dataset is normalized independently (per-dataset
+  U0/T0), so the lineage tensors preserve their respective normalizations.
+  The per-dataset log-likelihoods are summed to form the run-level objective,
+  and the same percentile-based LL trimming (--ll-percentile) is applied
+  independently within each dataset before summing.  Results are written to
+  ml_per_run_results.csv under a per_run/ subfolder.  The existing per-dataset
+  output is still produced.
+
 Assumptions:
 - A dataset contains L lineages that are conditionally independent given theta_u.
 - Within each lineage, the log-likelihood is ll = ll0 + sum_k log f_FPT(T_k | features_k, theta_u),
@@ -67,6 +77,7 @@ import json
 import math
 import os
 import pickle
+from collections import Counter
 from pathlib import Path
 from typing import Dict, Tuple, List, Optional
 
@@ -4266,6 +4277,52 @@ def loglik_dataset(
     return torch.tensor(float(np.mean(above)), device=device, dtype=dtype)
 
 
+def loglik_run(
+    theta_u: Tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+    hyp: str,
+    all_datasets_lineages: List[List[Dict[str, torch.Tensor]]],
+    surrogate: "SurrogateGengamma",
+    batch_size: int = 200000,
+    percentile: float = 85.0,
+) -> torch.Tensor:
+    """
+    Run-level log-likelihood: sum of per-dataset log-likelihoods.
+
+    Each dataset is evaluated independently using its own normalized lineage tensors,
+    preserving per-dataset normalization (U0, T0).  The per-dataset percentile-based
+    trimming is applied identically to each dataset before summing.
+
+    Parameters
+    ----------
+    theta_u : (mu_u, tau_u, sig_u) tensors (shared across all datasets)
+    hyp : 'sizer' or 'adder'
+    all_datasets_lineages : list of per-dataset lineage lists; each inner list
+        contains the lineage dicts for one dataset (already normalized)
+    surrogate : SurrogateGengamma
+    batch_size : chunk size for surrogate forward pass
+    percentile : trimmed-mean percentile threshold applied per dataset
+
+    Returns
+    -------
+    total_ll : scalar tensor, sum of per-dataset LLs
+    """
+    device = theta_u[0].device
+    dtype = torch.get_default_dtype()
+    total_ll = torch.tensor(0.0, device=device, dtype=dtype)
+    any_valid = False
+    for lineages in all_datasets_lineages:
+        if len(lineages) == 0:
+            continue
+        ll_ds = loglik_dataset(theta_u, hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
+        ll_val = float(ll_ds.detach().cpu())
+        if np.isfinite(ll_val) and ll_val > -1e20:
+            total_ll = total_ll + ll_ds
+            any_valid = True
+    if not any_valid:
+        return torch.tensor(-1e30, device=device, dtype=dtype)
+    return total_ll
+
+
 # -----------------------------
 # Bounded parameterization + optimization
 # -----------------------------
@@ -4485,6 +4542,173 @@ def fit_theta_mle_dataset(
 
     with torch.no_grad():
         ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
+        llv = float(ll.detach().cpu())
+
+    if np.isfinite(llv) and llv > -1e20:
+        return llv, (mu0, tau0, sig0)
+    return -1e30, None
+
+
+def presample_seeds_run(
+    all_datasets_lineages: List[List[Dict[str, torch.Tensor]]],
+    hyp: str,
+    surrogate: "SurrogateGengamma",
+    bounds: Dict[str, Tuple[float, float]],
+    rng: np.random.Generator,
+    n_samples: int = 300,
+    topk: int = 10,
+    batch_size: int = 200000,
+    percentile: float = 85.0,
+) -> List[Tuple[float, float, float]]:
+    """
+    Two-stage coarse-to-fine 25³ grid search for per-run (multi-dataset) MLE.
+
+    Identical in structure to presample_seeds_dataset but uses loglik_run as objective,
+    so the objective sums per-dataset LLs (each dataset normalized independently).
+    """
+    mu_lo, mu_hi = bounds["mu"]
+    tau_lo, tau_hi = bounds["tau"]
+    sig_lo, sig_hi = bounds["sigma"]
+
+    mu_lo = max(mu_lo, 1e-6)
+    mu_hi = max(mu_hi, mu_lo * 1.01)
+    sig_lo = max(sig_lo, 1e-6)
+    sig_hi = max(sig_hi, sig_lo * 1.01)
+
+    # Determine device from first available lineage
+    device = None
+    for ds_lins in all_datasets_lineages:
+        if ds_lins:
+            device = ds_lins[0]["xb"].device
+            break
+    if device is None:
+        return [(0.5 * (mu_lo + mu_hi), float(np.sqrt(tau_lo * tau_hi)), float(np.sqrt(sig_lo * sig_hi)))]
+
+    dtype = torch.get_default_dtype()
+    cands = []
+
+    # ---- Stage 1: coarse 25³ grid ------------------------------------------------
+    print(f"  [{hyp}] [run] Stage 1: coarse grid 25³ = 15,625 points...")
+    mu_grid = np.linspace(mu_lo, mu_hi, 25)
+    tau_grid = np.logspace(np.log10(tau_lo), np.log10(tau_hi), 25)
+    sig_grid = np.logspace(np.log10(sig_lo), np.log10(sig_hi), 25)
+
+    for mu, tau, sig in itertools.product(mu_grid, tau_grid, sig_grid):
+        mu_t = torch.tensor(float(mu), device=device, dtype=dtype)
+        tau_t = torch.tensor(float(tau), device=device, dtype=dtype)
+        sig_t = torch.tensor(float(sig), device=device, dtype=dtype)
+
+        with torch.no_grad():
+            ll = loglik_run((mu_t, tau_t, sig_t), hyp, all_datasets_lineages, surrogate, batch_size=batch_size, percentile=percentile)
+            llv = float(ll.detach().cpu())
+        if np.isfinite(llv) and llv > -1e20:
+            cands.append((llv, mu, tau, sig))
+
+    if cands:
+        best_ll, mu_star, tau_star, sig_star = max(cands, key=lambda t: t[0])
+    else:
+        mu_star = 0.5 * (mu_lo + mu_hi)
+        tau_star = float(np.sqrt(tau_lo * tau_hi))
+        sig_star = float(np.sqrt(sig_lo * sig_hi))
+        best_ll = float("-inf")
+    print(f"  [{hyp}] [run] Stage 1 best: mu={mu_star:.4g}, tau={tau_star:.4g}, sig={sig_star:.4g}, ll={best_ll:.4f}")
+
+    # ---- Stage 2: fine 25³ grid around the coarse peak ---------------------------
+    print(f"  [{hyp}] [run] Stage 2: fine grid 25³ = 15,625 points around coarse peak...")
+    d_mu = (mu_hi - mu_lo) / (25 - 1)
+    d_log_tau = (np.log10(tau_hi) - np.log10(tau_lo)) / (25 - 1)
+    d_log_sig = (np.log10(sig_hi) - np.log10(sig_lo)) / (25 - 1)
+
+    mu_fine_lo = max(mu_star - d_mu, mu_lo)
+    mu_fine_hi = min(mu_star + d_mu, mu_hi)
+    mu_fine = np.linspace(mu_fine_lo, mu_fine_hi, 25)
+
+    tau_fine_lo = max(tau_star * 10 ** (-d_log_tau), tau_lo)
+    tau_fine_hi = min(tau_star * 10 ** d_log_tau, tau_hi)
+    tau_fine_hi = max(tau_fine_hi, tau_fine_lo * (1 + 1e-10))
+    tau_fine = np.logspace(np.log10(tau_fine_lo), np.log10(tau_fine_hi), 25)
+
+    sig_fine_lo = max(sig_star * 10 ** (-d_log_sig), sig_lo)
+    sig_fine_hi = min(sig_star * 10 ** d_log_sig, sig_hi)
+    sig_fine_hi = max(sig_fine_hi, sig_fine_lo * (1 + 1e-10))
+    sig_fine = np.logspace(np.log10(sig_fine_lo), np.log10(sig_fine_hi), 25)
+
+    for mu, tau, sig in itertools.product(mu_fine, tau_fine, sig_fine):
+        mu_t = torch.tensor(float(mu), device=device, dtype=dtype)
+        tau_t = torch.tensor(float(tau), device=device, dtype=dtype)
+        sig_t = torch.tensor(float(sig), device=device, dtype=dtype)
+
+        with torch.no_grad():
+            ll = loglik_run((mu_t, tau_t, sig_t), hyp, all_datasets_lineages, surrogate, batch_size=batch_size, percentile=percentile)
+            llv = float(ll.detach().cpu())
+        if np.isfinite(llv) and llv > -1e20:
+            cands.append((llv, mu, tau, sig))
+
+    if not cands:
+        mu0 = 0.5 * (mu_lo + mu_hi)
+        tau0 = float(np.sqrt(tau_lo * tau_hi))
+        sig0 = float(np.sqrt(sig_lo * sig_hi))
+        return [(mu0, tau0, sig0)]
+
+    cands.sort(key=lambda t: t[0], reverse=True)
+    final_ll, final_mu, final_tau, final_sig = cands[0]
+    print(f"  [{hyp}] [run] Stage 2 best: mu={final_mu:.4g}, tau={final_tau:.4g}, sig={final_sig:.4g}, ll={final_ll:.4f}")
+    seeds = [(mu, tau, sig) for _, mu, tau, sig in cands[:max(1, int(topk))]]
+    return seeds
+
+
+def fit_theta_mle_run(
+    all_datasets_lineages: List[List[Dict[str, torch.Tensor]]],
+    hyp: str,
+    surrogate: "SurrogateGengamma",
+    bounds: Dict[str, Tuple[float, float]],
+    steps: int = 600,
+    lr: float = 5e-3,
+    lbfgs_steps: int = 150,
+    restarts: int = 10,
+    presample: int = 300,
+    presample_topk: int = 10,
+    rng: Optional[np.random.Generator] = None,
+    verbose: bool = False,
+    batch_size: int = 200000,
+    percentile: float = 85.0,
+) -> Tuple[float, Optional[Tuple[float, float, float]]]:
+    """
+    Maximize run-level log-likelihood (sum of per-dataset LLs) for one hypothesis.
+
+    A single shared θ_u = (μ, τ, σ) is optimized to maximize the sum of per-dataset
+    LLs, where each dataset is normalized independently before constructing lineage
+    tensors.  Uses the same two-stage 25³ grid search as fit_theta_mle_dataset.
+    """
+    rng = rng if rng is not None else np.random.default_rng()
+
+    # Determine device from first available lineage
+    device = None
+    for ds_lins in all_datasets_lineages:
+        if ds_lins:
+            device = ds_lins[0]["xb"].device
+            break
+    if device is None:
+        return -1e30, None
+
+    dtype = torch.get_default_dtype()
+
+    bounds = dict(bounds)
+    mu_lo, mu_hi = bounds["mu"]
+    bounds["mu"] = (max(mu_lo, 1e-6), max(mu_hi, max(mu_lo, 1e-6) * 1.01))
+
+    seeds = presample_seeds_run(
+        all_datasets_lineages, hyp, surrogate, bounds, rng=rng,
+        n_samples=presample, topk=presample_topk, batch_size=batch_size, percentile=percentile
+    )
+
+    mu0, tau0, sig0 = seeds[0]
+    mu_t = torch.tensor(float(mu0), device=device, dtype=dtype)
+    tau_t = torch.tensor(float(tau0), device=device, dtype=dtype)
+    sig_t = torch.tensor(float(sig0), device=device, dtype=dtype)
+
+    with torch.no_grad():
+        ll = loglik_run((mu_t, tau_t, sig_t), hyp, all_datasets_lineages, surrogate, batch_size=batch_size, percentile=percentile)
         llv = float(ll.detach().cpu())
 
     if np.isfinite(llv) and llv > -1e20:
@@ -5710,6 +5934,24 @@ def fit_lfc_mle_dataset(
     return -1e30, None
 
 
+def fit_lfc_mle_run(
+    all_datasets_lineages: List[List[Dict[str, torch.Tensor]]],
+    bounds_lfc: Dict[str, Tuple[float, float]],
+    percentile: float = 85.0,
+) -> Tuple[float, Optional[Tuple[float, float]]]:
+    """
+    Run-level MLE for the LFC hypothesis by pooling all lineages from all datasets.
+
+    Each dataset's lineages were normalized independently, so the dimensionless
+    LFC contributions (phi = alpha*T) are pooled across datasets for a single
+    joint grid search.
+    """
+    all_lineages = [lin for ds_lins in all_datasets_lineages for lin in ds_lins]
+    if not all_lineages:
+        return -1e30, None
+    return fit_lfc_mle_dataset(all_lineages, bounds_lfc, percentile=percentile)
+
+
 # -----------------------------
 # Misc
 # -----------------------------
@@ -6920,6 +7162,17 @@ def main():
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--ll-percentile", type=float, default=5.0,
                     help="Percentile of per-cell log-likelihood distribution used as optimization objective (default: 85.0).")
+    ap.add_argument(
+        "--perRun",
+        action="store_true",
+        help=(
+            "Perform a single MLE optimization per model (sizer, adder, lfc) across ALL "
+            "datasets combined in the run.  Each dataset is normalized independently "
+            "(per-dataset U0/T0), but the per-dataset log-likelihoods are summed into a "
+            "single run-level objective.  Results are written to ml_per_run_results.csv "
+            "under a per_run/ subfolder.  The existing per-dataset output is still produced."
+        ),
+    )
     ap.add_argument(
         "--perLineage",
         action="store_true",
@@ -9497,6 +9750,262 @@ def main():
                     lfc_cell_csv=args.out_cell_ll_lfc,
                     fptd_cell_csv=args.out_cell_ll_fptd if sur_fptd_main is not None else None,
                 )
+
+    # Per-run mode (--perRun)
+    # A single MLE is performed per model across ALL datasets combined.
+    # Per-dataset normalization is preserved; per-dataset LLs are summed.
+    if args.perRun:
+        pr_dir = os.path.join(plot_save_dir, "per_run")
+        os.makedirs(pr_dir, exist_ok=True)
+        pr_out = os.path.join(pr_dir, "ml_per_run_results.csv")
+        pr_summary_path = os.path.join(pr_dir, "per_run_summary.json")
+
+        if not os.path.exists(pr_summary_path):
+            rng_pr = np.random.default_rng(args.seed)
+            dev_pr = torch.device(args.device)
+
+            sur_sizer_pr = SurrogateGengamma(args.model_sizer, args.scaler_sizer, device=args.device) if "sizer" in active_mechanisms else None
+            sur_adder_pr = SurrogateGengamma(args.model_adder, args.scaler_adder, device=args.device) if "adder" in active_mechanisms else None
+
+            # Load and normalize all datasets; build per-dataset lineage tensor lists
+            all_datasets_lineages_pr: List[List[Dict]] = []
+            total_lineages_pr = 0
+            total_skipped_pr = 0
+            n_lineages_per_ds: List[int] = []
+            dataset_names_pr: List[str] = []
+
+            for ds_path, ds_display in zip(args.datasets, names):
+                print(f"\n=== [perRun] Loading dataset: {ds_path} ===")
+                try:
+                    obs_pr, _gt_pr, _ids_pr = load_observations_and_gt(ds_path)
+                except Exception as exc:
+                    print(f"[perRun] Could not load {ds_path}: {exc}. Skipping.")
+                    all_datasets_lineages_pr.append([])
+                    n_lineages_per_ds.append(0)
+                    dataset_names_pr.append(ds_display)
+                    continue
+
+                L_pr = obs_pr.shape[0]
+                n_use_pr = min(L_pr, int(args.max_lineages))
+
+                try:
+                    obs_n_pr, U0_pr, T0_pr = normalize_dataset(obs_pr)
+                except ValueError as exc:
+                    print(f"[perRun] Could not normalize {ds_path}: {exc}. Skipping.")
+                    all_datasets_lineages_pr.append([])
+                    n_lineages_per_ds.append(0)
+                    dataset_names_pr.append(ds_display)
+                    continue
+
+                print(f"[perRun] {ds_display}: lineages={L_pr}, U0={U0_pr:.4g}, T0={T0_pr:.4g}")
+
+                ds_lineages_pr = []
+                n_skipped_pr_ds = 0
+                for lid in range(n_use_pr):
+                    lin_np_pr = obs_n_pr[lid]
+                    lin_pr = lineage_tensors(lin_np_pr, device=dev_pr, alpha_cap=float(args.alpha_cap))
+                    if not lin_pr:
+                        n_skipped_pr_ds += 1
+                        continue
+                    ds_lineages_pr.append(lin_pr)
+
+                print(f"[perRun] {ds_display}: valid lineages={len(ds_lineages_pr)} (skipped={n_skipped_pr_ds})")
+                all_datasets_lineages_pr.append(ds_lineages_pr)
+                n_lineages_per_ds.append(len(ds_lineages_pr))
+                total_lineages_pr += len(ds_lineages_pr)
+                total_skipped_pr += n_skipped_pr_ds
+                dataset_names_pr.append(ds_display)
+
+            print(f"\n[perRun] Total valid lineages across all datasets: {total_lineages_pr}")
+
+            # Single MLE per model across all datasets
+            print("\n[perRun] Fitting sizer model across all datasets...")
+            if "sizer" in active_mechanisms and sur_sizer_pr is not None:
+                ll_s_pr, th_s_pr = fit_theta_mle_run(
+                    all_datasets_lineages_pr, "sizer", sur_sizer_pr, bounds_all["sizer"],
+                    steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                    restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                    rng=rng_pr, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
+                )
+            else:
+                ll_s_pr, th_s_pr = np.nan, None
+
+            print("\n[perRun] Fitting adder model across all datasets...")
+            if "adder" in active_mechanisms and sur_adder_pr is not None:
+                ll_a_pr, th_a_pr = fit_theta_mle_run(
+                    all_datasets_lineages_pr, "adder", sur_adder_pr, bounds_all["adder"],
+                    steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                    restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                    rng=rng_pr, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
+                )
+            else:
+                ll_a_pr, th_a_pr = np.nan, None
+
+            print("\n[perRun] Fitting LFC model across all datasets...")
+            if "lfc" in active_mechanisms:
+                ll_lfc_pr, th_lfc_pr = fit_lfc_mle_run(
+                    all_datasets_lineages_pr, bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile
+                )
+            else:
+                ll_lfc_pr, th_lfc_pr = np.nan, None
+
+            ok_s_pr = (th_s_pr is not None) and np.isfinite(ll_s_pr) and (ll_s_pr > -1e20)
+            ok_a_pr = (th_a_pr is not None) and np.isfinite(ll_a_pr) and (ll_a_pr > -1e20)
+            ok_lfc_pr = (th_lfc_pr is not None) and np.isfinite(ll_lfc_pr) and (ll_lfc_pr > -1e20)
+
+            # Compute per-cell LL medians / scores using the run-level MLE params
+            # (pooling all lineages from all datasets)
+            all_lineages_flat_pr = [lin for ds_lins in all_datasets_lineages_pr for lin in ds_lins]
+
+            if ok_s_pr:
+                _contribs_s_pr = np.concatenate([
+                    per_cell_contribs_for_lineage("sizer", _lin, sur_sizer_pr, th_s_pr[0], th_s_pr[1], th_s_pr[2])
+                    for _lin in all_lineages_flat_pr
+                ]) if all_lineages_flat_pr else np.array([], dtype=float)
+                ll_sizer_median_pr = float(np.median(_contribs_s_pr)) if _contribs_s_pr.size > 0 else np.nan
+                _fin_cs_pr = _contribs_s_pr[np.isfinite(_contribs_s_pr)]
+                if _fin_cs_pr.size > 0:
+                    _min_ll_cs_pr = float(np.percentile(_fin_cs_pr, args.ll_percentile))
+                    _above_cs_pr = _fin_cs_pr[_fin_cs_pr > _min_ll_cs_pr]
+                    score_sizer_pr = float(np.mean(_above_cs_pr)) if len(_above_cs_pr) > 0 else -1e30
+                else:
+                    score_sizer_pr = np.nan
+            else:
+                ll_sizer_median_pr = np.nan
+                score_sizer_pr = np.nan
+
+            if ok_a_pr:
+                _contribs_a_pr = np.concatenate([
+                    per_cell_contribs_for_lineage("adder", _lin, sur_adder_pr, th_a_pr[0], th_a_pr[1], th_a_pr[2])
+                    for _lin in all_lineages_flat_pr
+                ]) if all_lineages_flat_pr else np.array([], dtype=float)
+                ll_adder_median_pr = float(np.median(_contribs_a_pr)) if _contribs_a_pr.size > 0 else np.nan
+                _fin_ca_pr = _contribs_a_pr[np.isfinite(_contribs_a_pr)]
+                if _fin_ca_pr.size > 0:
+                    _min_ll_ca_pr = float(np.percentile(_fin_ca_pr, args.ll_percentile))
+                    _above_ca_pr = _fin_ca_pr[_fin_ca_pr > _min_ll_ca_pr]
+                    score_adder_pr = float(np.mean(_above_ca_pr)) if len(_above_ca_pr) > 0 else -1e30
+                else:
+                    score_adder_pr = np.nan
+            else:
+                ll_adder_median_pr = np.nan
+                score_adder_pr = np.nan
+
+            log_r_pr = (ll_s_pr - ll_a_pr) if (ok_s_pr and ok_a_pr) else (np.inf if ok_s_pr else (-np.inf if ok_a_pr else np.nan))
+            log_r_sizer_lfc_pr = (ll_s_pr - ll_lfc_pr) if (ok_s_pr and ok_lfc_pr) else (np.inf if ok_s_pr else (-np.inf if ok_lfc_pr else np.nan))
+            log_r_adder_lfc_pr = (ll_a_pr - ll_lfc_pr) if (ok_a_pr and ok_lfc_pr) else (np.inf if ok_a_pr else (-np.inf if ok_lfc_pr else np.nan))
+
+            valid_lls_pr = {}
+            if ok_s_pr:
+                valid_lls_pr["sizer"] = ll_s_pr
+            if ok_a_pr:
+                valid_lls_pr["adder"] = ll_a_pr
+            if ok_lfc_pr:
+                valid_lls_pr["lfc"] = ll_lfc_pr
+            pred_pr = max(valid_lls_pr, key=valid_lls_pr.get) if valid_lls_pr else "undetermined"
+
+            # Infer run-level truth (majority vote across datasets, or "unknown")
+            truths_pr = [infer_truth_from_name(p) for p in args.datasets]
+            _tc = Counter(t for t in truths_pr if t != "unknown")
+            truth_pr = _tc.most_common(1)[0][0] if _tc else "unknown"
+
+            # Dataset label: concatenation of all dataset names
+            dataset_label_pr = "ALL_DATASETS"
+
+            pr_row = {
+                "dataset": dataset_label_pr,
+                "truth": truth_pr,
+                "pred": pred_pr,
+                "log_r": log_r_pr,
+                "ll_sizer": ll_s_pr,
+                "ll_adder": ll_a_pr,
+                "ll_lfc": ll_lfc_pr,
+                "ll_fptd": np.nan,
+                "ll_gamma": np.nan,
+                "ll_gaussian": np.nan,
+                "ll_lognormal": np.nan,
+                "ll_lognormal_lasso_C": np.nan,
+                "ll_lognormal_ols_C": np.nan,
+                "ll_lognormal_reduced": np.nan,
+                "ll_gengamma_ols": np.nan,
+                "ll_sizer_median": ll_sizer_median_pr,
+                "ll_adder_median": ll_adder_median_pr,
+                "score_sizer": score_sizer_pr,
+                "score_adder": score_adder_pr,
+                "mu_hat_sizer": (np.nan if th_s_pr is None else th_s_pr[0]),
+                "tau_hat_sizer": (np.nan if th_s_pr is None else th_s_pr[1]),
+                "sigma_hat_sizer": (np.nan if th_s_pr is None else th_s_pr[2]),
+                "mu_hat_adder": (np.nan if th_a_pr is None else th_a_pr[0]),
+                "tau_hat_adder": (np.nan if th_a_pr is None else th_a_pr[1]),
+                "sigma_hat_adder": (np.nan if th_a_pr is None else th_a_pr[2]),
+                "beta_hat_lfc": (np.nan if th_lfc_pr is None else th_lfc_pr[0]),
+                "sigma2_zeta_hat_lfc": (np.nan if th_lfc_pr is None else th_lfc_pr[1]),
+                "log_r_sizer_lfc": log_r_sizer_lfc_pr,
+                "log_r_adder_lfc": log_r_adder_lfc_pr,
+                "U0": np.nan,
+                "T0": np.nan,
+                "n_lineages_total": int(total_lineages_pr + total_skipped_pr),
+                "n_lineages_used": int(total_lineages_pr),
+                "n_skipped": int(total_skipped_pr),
+            }
+
+            print(f"\n[perRun] pred={pred_pr}, log_r={log_r_pr}, ll_s={ll_s_pr}, ll_a={ll_a_pr}, ll_lfc={ll_lfc_pr}")
+
+            # Save CSV and summary JSON
+            pr_df = pd.DataFrame([pr_row])
+            pr_df.to_csv(pr_out, index=False)
+            print(f"[perRun] Saved run-level results to: {pr_out}")
+
+            pr_summary = {
+                "n_datasets": int(len(args.datasets)),
+                "n_lineages_used": int(total_lineages_pr),
+                "n_lineages_skipped": int(total_skipped_pr),
+                "pred": pred_pr,
+                "truth": truth_pr,
+                "ll_sizer": float(ll_s_pr) if np.isfinite(ll_s_pr) else None,
+                "ll_adder": float(ll_a_pr) if np.isfinite(ll_a_pr) else None,
+                "ll_lfc": float(ll_lfc_pr) if np.isfinite(ll_lfc_pr) else None,
+                "mu_hat_sizer": float(th_s_pr[0]) if th_s_pr is not None else None,
+                "tau_hat_sizer": float(th_s_pr[1]) if th_s_pr is not None else None,
+                "sigma_hat_sizer": float(th_s_pr[2]) if th_s_pr is not None else None,
+                "mu_hat_adder": float(th_a_pr[0]) if th_a_pr is not None else None,
+                "tau_hat_adder": float(th_a_pr[1]) if th_a_pr is not None else None,
+                "sigma_hat_adder": float(th_a_pr[2]) if th_a_pr is not None else None,
+                "beta_hat_lfc": float(th_lfc_pr[0]) if th_lfc_pr is not None else None,
+                "sigma2_zeta_hat_lfc": float(th_lfc_pr[1]) if th_lfc_pr is not None else None,
+                "datasets": list(args.datasets),
+                "names": list(names),
+                "notes": f"Per-run mode: single MLE across {len(args.datasets)} dataset(s), {total_lineages_pr} lineages total.",
+            }
+            with open(pr_summary_path, "w") as _f_pr:
+                json.dump(pr_summary, _f_pr, indent=2)
+            print(f"[perRun] Saved run-level summary to: {pr_summary_path}")
+
+        else:
+            print(f"[perRun] Skipping MLE (guard file exists): {pr_summary_path}")
+
+        # Analysis and summary plots (same as per-dataset mode, under per_run/)
+        if os.path.exists(pr_out):
+            try:
+                plot_ml_summary_from_csv(pr_out, save_dir=pr_dir, show=False, dpi=160)
+            except Exception as exc:
+                print(f"[perRun] Warning: plot_ml_summary_from_csv failed: {exc}")
+
+            try:
+                plot_model_comparison(pd.read_csv(pr_out), pr_dir)
+            except Exception as exc:
+                print(f"[perRun] Warning: plot_model_comparison failed: {exc}")
+
+            try:
+                plot_theta_u_scatter_pairs_dataset_level(
+                    results_csv_path=pr_out,
+                    save_dir=pr_dir,
+                    log_tau=False,
+                    dpi=160,
+                    show=False,
+                )
+            except Exception as exc:
+                print(f"[perRun] Warning: plot_theta_u_scatter_pairs failed: {exc}")
 
 
 if __name__ == "__main__":
