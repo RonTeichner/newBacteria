@@ -453,9 +453,9 @@ def visualize(args):
                     all_vals.append(interp_maps[out_idx][i_xbprev][i_f][i_Tp])
         combined = np.concatenate([v.ravel() for v in all_vals])
         finite_vals = combined[np.isfinite(combined)]
-        if out_idx == CV2_IDX:
-            vmin_interp.append(float(np.nanpercentile(finite_vals, 5)))
-            vmax_interp.append(float(np.nanpercentile(finite_vals, 95)))
+        if out_idx == CV2_IDX and finite_vals.size > 0:
+            vmin_interp.append(float(np.percentile(finite_vals, 5)))
+            vmax_interp.append(float(np.percentile(finite_vals, 95)))
         else:
             vmin_interp.append(float(np.nanmin(combined)))
             vmax_interp.append(float(np.nanmax(combined)))
