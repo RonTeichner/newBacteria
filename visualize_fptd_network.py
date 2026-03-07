@@ -11,9 +11,14 @@ For each of the 3 network outputs (log_a, log_c, log_scale):
       columns = quantile level of T_prev (10%, 50%, 90%)
   - Each subplot is a 2D color map with xb_norm on x-axis and alpha on y-axis.
 
-18 figures total are saved as PNGs:
+36 figures total are saved as PNGs:
   - 9 heatmap figures (pcolormesh with contour overlay), one per output × xb_prev_norm quantile.
   - 9 contour-only figures (contourf + contour overlay), saved with a ``_contour`` filename suffix.
+
+In addition to the raw (log_a, log_c, log_scale) outputs, the script also computes and plots
+the interpretable (mu, sigma2, p) parameterization of the generalized-gamma distribution:
+  - 9 heatmap figures for (mu, sigma2, p), one per output × xb_prev_norm quantile.
+  - 9 contour-only figures for (mu, sigma2, p), saved with a ``_contour`` filename suffix.
 
 Usage
 -----
@@ -33,6 +38,7 @@ import sys
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from scipy.special import digamma, polygamma
 
 # ---------------------------------------------------------------------------
 # Import shared utilities from train_fptd_real_data.py
@@ -234,6 +240,22 @@ def compute_trim_mask(
     return mask
 
 
+def acs_to_interpretable(log_a, log_c, log_scale):
+    """Convert network log-outputs to the interpretable (mu, sigma2, p) parameterization.
+
+    mu     = log(s) + digamma(a) / c
+    sigma2 = trigamma(a) / c^2
+    p      = 1 / sqrt(c)
+    """
+    a = np.exp(np.clip(log_a, -10.0, 10.0))
+    c = np.maximum(np.exp(np.clip(log_c, -10.0, 10.0)), 1e-6)
+    s = np.exp(np.clip(log_scale, -10.0, 10.0))
+    mu     = np.log(np.maximum(s, 1e-30)) + digamma(a) / c
+    sigma2 = polygamma(1, a) / (c ** 2)
+    p      = 1.0 / np.sqrt(c)
+    return mu, sigma2, p
+
+
 def visualize(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     np.random.seed(args.seed)
@@ -379,6 +401,25 @@ def visualize(args):
                     )
 
     # ------------------------------------------------------------------
+    # 6b. Transform to interpretable (mu, sigma2, p) parameterization
+    # ------------------------------------------------------------------
+    INTERP_NAMES = ["mu", "sigma2", "p"]
+    interp_maps = [
+        [[[None] * n_q for _ in range(n_q)] for _ in range(n_q)]
+        for _ in range(3)
+    ]
+    for i_xbprev in range(n_q):
+        for i_f in range(n_q):
+            for i_Tp in range(n_q):
+                log_a_grid = output_maps[0][i_xbprev][i_f][i_Tp]
+                log_c_grid = output_maps[1][i_xbprev][i_f][i_Tp]
+                log_s_grid = output_maps[2][i_xbprev][i_f][i_Tp]
+                mu, sigma2, p = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
+                interp_maps[0][i_xbprev][i_f][i_Tp] = mu
+                interp_maps[1][i_xbprev][i_f][i_Tp] = sigma2
+                interp_maps[2][i_xbprev][i_f][i_Tp] = p
+
+    # ------------------------------------------------------------------
     # 7. Compute shared color range per output (across all 27 subplots)
     # ------------------------------------------------------------------
     vmin_per_out = []
@@ -392,6 +433,21 @@ def visualize(args):
         combined = np.concatenate([v.ravel() for v in all_vals])
         vmin_per_out.append(float(np.nanmin(combined)))
         vmax_per_out.append(float(np.nanmax(combined)))
+
+    # ------------------------------------------------------------------
+    # 7b. Compute shared color range for interpretable outputs
+    # ------------------------------------------------------------------
+    vmin_interp = []
+    vmax_interp = []
+    for out_idx in range(3):
+        all_vals = []
+        for i_xbprev in range(n_q):
+            for i_f in range(n_q):
+                for i_Tp in range(n_q):
+                    all_vals.append(interp_maps[out_idx][i_xbprev][i_f][i_Tp])
+        combined = np.concatenate([v.ravel() for v in all_vals])
+        vmin_interp.append(float(np.nanmin(combined)))
+        vmax_interp.append(float(np.nanmax(combined)))
 
     # ------------------------------------------------------------------
     # 8. Plot and save figures
@@ -458,6 +514,112 @@ def visualize(args):
                 for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
                     ax = axes_c[i_f, i_Tp]
                     Z = output_maps[out_idx][i_xbprev][i_f][i_Tp]
+                    cf = ax.contourf(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=N_CONTOUR_LEVELS,
+                        vmin=vmin, vmax=vmax,
+                        cmap="viridis",
+                    )
+                    cs = ax.contour(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=N_CONTOUR_LEVELS,
+                        colors="white", linewidths=0.8,
+                    )
+                    ax.clabel(cs, inline=True, fontsize=6, fmt="%.2g")
+                    ax.set_xlabel("xb_norm")
+                    ax.set_ylabel("alpha")
+                    ax.set_title(
+                        f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                        f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                    )
+                    cf_last = cf
+
+            fig_c.suptitle(
+                f"Network output: {out_name}  |  "
+                f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)",
+                fontsize=13,
+            )
+
+            # Single shared colorbar
+            fig_c.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+            cbar_ax_c = fig_c.add_axes([0.91, 0.1, 0.02, 0.8])
+            fig_c.colorbar(cf_last, cax=cbar_ax_c, label=out_name)
+
+            label = QUANTILE_LABELS[i_xbprev].replace('%', 'pct')
+            fname_c = (
+                f"fptd_network_{out_name}_xbprev_q{i_xbprev+1}"
+                f"_{label}_contour.png"
+            )
+            fpath_c = os.path.join(args.outdir, fname_c)
+            fig_c.savefig(fpath_c, dpi=120, bbox_inches="tight")
+            plt.close(fig_c)
+            print(f"Saved: {fpath_c}")
+
+    # ------------------------------------------------------------------
+    # 8b. Plot and save figures for interpretable (mu, sigma2, p) outputs
+    # ------------------------------------------------------------------
+    for out_idx, out_name in enumerate(INTERP_NAMES):
+        vmin = vmin_interp[out_idx]
+        vmax = vmax_interp[out_idx]
+
+        for i_xbprev, xb_prev_val in enumerate(xb_prev_quantiles):
+            # ----------------------------------------------------------
+            # 8b-i. Heatmap figure with contour overlay
+            # ----------------------------------------------------------
+            fig, axes = plt.subplots(n_q, n_q, figsize=(14, 12))
+
+            for i_f, f_val in enumerate(f_quantiles):
+                for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                    ax = axes[i_f, i_Tp]
+                    Z = interp_maps[out_idx][i_xbprev][i_f][i_Tp]
+                    pcm = ax.pcolormesh(
+                        xb_norm_vals, alpha_vals, Z,
+                        vmin=vmin, vmax=vmax,
+                        cmap="viridis", shading="auto",
+                    )
+                    cs = ax.contour(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=N_CONTOUR_LEVELS,
+                        colors="white", linewidths=0.8,
+                    )
+                    ax.clabel(cs, inline=True, fontsize=6, fmt="%.2g")
+                    ax.set_xlabel("xb_norm")
+                    ax.set_ylabel("alpha")
+                    ax.set_title(
+                        f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                        f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                    )
+
+            fig.suptitle(
+                f"Network output: {out_name}  |  "
+                f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)",
+                fontsize=13,
+            )
+
+            # Single shared colorbar
+            fig.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+            cbar_ax = fig.add_axes([0.91, 0.1, 0.02, 0.8])
+            fig.colorbar(pcm, cax=cbar_ax, label=out_name)
+
+            fname = (
+                f"fptd_network_{out_name}_xbprev_q{i_xbprev+1}"
+                f"_{QUANTILE_LABELS[i_xbprev].replace('%','pct')}.png"
+            )
+            fpath = os.path.join(args.outdir, fname)
+            fig.savefig(fpath, dpi=120, bbox_inches="tight")
+            plt.close(fig)
+            print(f"Saved: {fpath}")
+
+            # ----------------------------------------------------------
+            # 8b-ii. Contour-only figure (contourf + contour overlay)
+            # ----------------------------------------------------------
+            fig_c, axes_c = plt.subplots(n_q, n_q, figsize=(14, 12))
+
+            cf_last = None
+            for i_f, f_val in enumerate(f_quantiles):
+                for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                    ax = axes_c[i_f, i_Tp]
+                    Z = interp_maps[out_idx][i_xbprev][i_f][i_Tp]
                     cf = ax.contourf(
                         xb_norm_vals, alpha_vals, Z,
                         levels=N_CONTOUR_LEVELS,
