@@ -16,11 +16,11 @@ For each of the 3 network outputs (log_a, log_c, log_scale):
   - 9 contour-only figures (contourf + contour overlay), saved with a ``_contour`` filename suffix.
 
 In addition to the raw (log_a, log_c, log_scale) outputs, the script also computes and plots
-the interpretable (mu, sigma2, p, cv2) parameterization of the generalized-gamma distribution:
-  - 12 heatmap figures for (mu, sigma2, p, cv2), one per output × xb_prev_norm quantile.
-  - 12 contour-only figures for (mu, sigma2, p, cv2), saved with a ``_contour`` filename suffix.
+the interpretable (mu, sigma2, p, cv2, cv) parameterization of the generalized-gamma distribution:
+  - 15 heatmap figures for (mu, sigma2, p, cv2, cv), one per output × xb_prev_norm quantile.
+  - 15 contour-only figures for (mu, sigma2, p, cv2, cv), saved with a ``_contour`` filename suffix.
 
-42 figures total are saved as PNGs (18 raw + 24 interpretable).
+48 figures total are saved as PNGs (18 raw + 30 interpretable).
 
 Usage
 -----
@@ -243,12 +243,13 @@ def compute_trim_mask(
 
 
 def acs_to_interpretable(log_a, log_c, log_scale):
-    """Convert network log-outputs to the interpretable (mu, sigma2, p, cv2) parameterization.
+    """Convert network log-outputs to the interpretable (mu, sigma2, p, cv2, cv) parameterization.
 
     mu     = log(s) + digamma(a) / c
     sigma2 = trigamma(a) / c^2
     p      = 1 / sqrt(c)
     cv2    = sigma2 / mu**2
+    cv     = sqrt(sigma2) / |mu|
     """
     a = np.exp(np.clip(log_a, -10.0, 10.0))
     c = np.maximum(np.exp(np.clip(log_c, -10.0, 10.0)), 1e-6)
@@ -257,7 +258,8 @@ def acs_to_interpretable(log_a, log_c, log_scale):
     sigma2 = polygamma(1, a) / (c ** 2)
     p      = 1.0 / np.sqrt(c)
     cv2    = sigma2 / np.maximum(mu ** 2, 1e-30)
-    return mu, sigma2, p, cv2
+    cv     = np.sqrt(np.maximum(sigma2, 0.0)) / np.maximum(np.abs(mu), 1e-30)
+    return mu, sigma2, p, cv2, cv
 
 
 def visualize(args):
@@ -431,10 +433,10 @@ def visualize(args):
     # ------------------------------------------------------------------
     # 6b. Transform to interpretable (mu, sigma2, p) parameterization
     # ------------------------------------------------------------------
-    INTERP_NAMES = ["mu", "sigma2", "p", "cv2"]
+    INTERP_NAMES = ["mu", "sigma2", "p", "cv2", "cv"]
     interp_maps = [
         [[[None] * n_q for _ in range(n_q)] for _ in range(n_q)]
-        for _ in range(4)
+        for _ in range(5)
     ]
     for i_xbprev in range(n_q):
         for i_f in range(n_q):
@@ -442,11 +444,12 @@ def visualize(args):
                 log_a_grid = output_maps[0][i_xbprev][i_f][i_Tp]
                 log_c_grid = output_maps[1][i_xbprev][i_f][i_Tp]
                 log_s_grid = output_maps[2][i_xbprev][i_f][i_Tp]
-                mu, sigma2, p, cv2 = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
+                mu, sigma2, p, cv2, cv = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
                 interp_maps[0][i_xbprev][i_f][i_Tp] = mu
                 interp_maps[1][i_xbprev][i_f][i_Tp] = sigma2
                 interp_maps[2][i_xbprev][i_f][i_Tp] = p
                 interp_maps[3][i_xbprev][i_f][i_Tp] = cv2
+                interp_maps[4][i_xbprev][i_f][i_Tp] = cv
 
     # ------------------------------------------------------------------
     # 7. Compute shared color range per output (across all 27 subplots)
@@ -469,7 +472,8 @@ def visualize(args):
     vmin_interp = []
     vmax_interp = []
     CV2_IDX = INTERP_NAMES.index("cv2")
-    for out_idx in range(4):
+    CV_IDX  = INTERP_NAMES.index("cv")
+    for out_idx in range(5):
         all_vals = []
         for i_xbprev in range(n_q):
             for i_f in range(n_q):
@@ -477,7 +481,7 @@ def visualize(args):
                     all_vals.append(interp_maps[out_idx][i_xbprev][i_f][i_Tp])
         combined = np.concatenate([v.ravel() for v in all_vals])
         finite_vals = combined[np.isfinite(combined)]
-        if out_idx == CV2_IDX and finite_vals.size > 0:
+        if out_idx in (CV2_IDX, CV_IDX) and finite_vals.size > 0:
             vmin_interp.append(float(np.percentile(finite_vals, args.cv2_vmin_pct)))
             vmax_interp.append(float(np.percentile(finite_vals, args.cv2_vmax_pct)))
         else:
