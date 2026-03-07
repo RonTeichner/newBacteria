@@ -11,7 +11,9 @@ For each of the 3 network outputs (log_a, log_c, log_scale):
       columns = quantile level of T_prev (10%, 50%, 90%)
   - Each subplot is a 2D color map with xb_norm on x-axis and alpha on y-axis.
 
-9 figures total (3 outputs × 3 xb_prev_norm quantiles) are saved as PNGs.
+18 figures total are saved as PNGs:
+  - 9 heatmap figures (pcolormesh with contour overlay), one per output × xb_prev_norm quantile.
+  - 9 contour-only figures (contourf + contour overlay), saved with a ``_contour`` filename suffix.
 
 Usage
 -----
@@ -53,6 +55,8 @@ COL_T_PREV      = 12
 
 QUANTILE_LEVELS = [0.10, 0.50, 0.90]
 QUANTILE_LABELS = ["10%", "50%", "90%"]
+
+N_CONTOUR_LEVELS = 8
 
 
 def build_14_features(
@@ -397,6 +401,9 @@ def visualize(args):
         vmax = vmax_per_out[out_idx]
 
         for i_xbprev, xb_prev_val in enumerate(xb_prev_quantiles):
+            # ----------------------------------------------------------
+            # 8a. Heatmap figure with contour overlay
+            # ----------------------------------------------------------
             fig, axes = plt.subplots(n_q, n_q, figsize=(14, 12))
 
             for i_f, f_val in enumerate(f_quantiles):
@@ -408,6 +415,12 @@ def visualize(args):
                         vmin=vmin, vmax=vmax,
                         cmap="viridis", shading="auto",
                     )
+                    cs = ax.contour(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=N_CONTOUR_LEVELS,
+                        colors="white", linewidths=0.8,
+                    )
+                    ax.clabel(cs, inline=True, fontsize=6, fmt="%.2g")
                     ax.set_xlabel("xb_norm")
                     ax.set_ylabel("alpha")
                     ax.set_title(
@@ -434,6 +447,57 @@ def visualize(args):
             fig.savefig(fpath, dpi=120, bbox_inches="tight")
             plt.close(fig)
             print(f"Saved: {fpath}")
+
+            # ----------------------------------------------------------
+            # 8b. Contour-only figure (contourf + contour overlay)
+            # ----------------------------------------------------------
+            fig_c, axes_c = plt.subplots(n_q, n_q, figsize=(14, 12))
+
+            cf_last = None
+            for i_f, f_val in enumerate(f_quantiles):
+                for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                    ax = axes_c[i_f, i_Tp]
+                    Z = output_maps[out_idx][i_xbprev][i_f][i_Tp]
+                    cf = ax.contourf(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=N_CONTOUR_LEVELS,
+                        vmin=vmin, vmax=vmax,
+                        cmap="viridis",
+                    )
+                    cs = ax.contour(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=N_CONTOUR_LEVELS,
+                        colors="white", linewidths=0.8,
+                    )
+                    ax.clabel(cs, inline=True, fontsize=6, fmt="%.2g")
+                    ax.set_xlabel("xb_norm")
+                    ax.set_ylabel("alpha")
+                    ax.set_title(
+                        f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                        f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                    )
+                    cf_last = cf
+
+            fig_c.suptitle(
+                f"Network output: {out_name}  |  "
+                f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)",
+                fontsize=13,
+            )
+
+            # Single shared colorbar
+            fig_c.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+            cbar_ax_c = fig_c.add_axes([0.91, 0.1, 0.02, 0.8])
+            fig_c.colorbar(cf_last, cax=cbar_ax_c, label=out_name)
+
+            label = QUANTILE_LABELS[i_xbprev].replace('%', 'pct')
+            fname_c = (
+                f"fptd_network_{out_name}_xbprev_q{i_xbprev+1}"
+                f"_{label}_contour.png"
+            )
+            fpath_c = os.path.join(args.outdir, fname_c)
+            fig_c.savefig(fpath_c, dpi=120, bbox_inches="tight")
+            plt.close(fig_c)
+            print(f"Saved: {fpath_c}")
 
     print("All figures saved.")
 
