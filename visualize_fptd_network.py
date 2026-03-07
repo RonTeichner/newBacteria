@@ -242,7 +242,7 @@ def visualize(args):
     # ------------------------------------------------------------------
     X_parts = []
     T_parts = []
-    for path in args.data:
+    for path in args.datasets:
         obs, _gt, _ids = load_observations_and_gt(path)
         obs_n, _U0, _T0 = normalize_dataset(obs)
         X_i, T_i = extract_cells(obs_n, alpha_cap=args.alpha_cap)
@@ -439,34 +439,13 @@ def visualize(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Visualize the generalized-gamma FPTD network as a function "
-                    "of its basic inputs."
-    )
-    parser.add_argument(
-        "--data", nargs="+", required=True,
-        help="Paths to dataset files (same format as train_fptd_real_data.py).",
-    )
-    parser.add_argument(
-        "--outdir", required=True,
-        help="Directory containing trained model checkpoints and where figures are saved.",
-    )
-    parser.add_argument(
-        "--alpha_cap", type=float, default=50.0,
-        help="Upper bound for clipping alpha_prev (default: 50.0).",
-    )
-    parser.add_argument(
-        "--trim_keep_frac", type=float, default=0.85,
-        help="Fraction of cells to retain after trimming by log-normal LL (default: 0.85).",
-    )
-    parser.add_argument(
-        "--grid_resolution", type=int, default=100,
-        help="Number of grid points along each axis of the 2D (xb_norm × alpha) grid (default: 100).",
-    )
-    parser.add_argument(
-        "--seed", type=int, default=42,
-        help="Random seed (default: 42).",
-    )
+    parser = argparse.ArgumentParser(description="Visualize the generalized-gamma FPTD network as a function of its basic inputs.")
+    parser.add_argument("--datasets", nargs="+", required=True, help="Paths to dataset files (same format as train_fptd_real_data.py).")
+    parser.add_argument("--outdir", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net", required=False, help="Directory containing trained model checkpoints and where figures are saved.")
+    parser.add_argument("--alpha_cap", type=float, default=50.0, help="Upper bound for clipping alpha_prev (default: 50.0).")
+    parser.add_argument("--trim_keep_frac", type=float, default=0.85, help="Fraction of cells to retain after trimming by log-normal LL (default: 0.85).")
+    parser.add_argument("--grid_resolution", type=int, default=100, help="Number of grid points along each axis of the 2D (xb_norm × alpha) grid (default: 100).")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
     args = parser.parse_args()
     visualize(args)
 
