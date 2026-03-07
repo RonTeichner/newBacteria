@@ -6689,16 +6689,44 @@ def plot_loglik_contours_around_mle_per_dataset(
     return save_dir
 
 
-def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> None:
+def plot_model_comparison(df: pd.DataFrame, plot_dir: str, ll_percentile: float = 50.0, dpi: int = 150) -> None:
     """Generate three model-comparison figures from the per-dataset log-likelihood CSV.
 
     Figures saved to plot_dir:
       A – ll_grouped_bar.png   : grouped bar chart (one bar group per dataset, one bar per model)
       B – ll_delta_heatmap.png : ΔLL heatmap (rows=datasets, cols=models, cell=ll_model − max)
       C – ll_rank_lines.png    : rank-lines / bump chart (x=models, y=rank 1=best, inverted)
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Per-dataset log-likelihood CSV loaded as a DataFrame.
+    plot_dir : str
+        Directory to save figures.
+    ll_percentile : float
+        Percentile to use when per-cell LL columns are available (default 50.0).
+        Falls back to nanmean over pre-aggregated ``ll_{model}`` columns when
+        per-cell columns are absent.
+    dpi : int
+        Figure resolution.
     """
     _models = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C", "lognormal_ols_C", "lognormal_reduced", "gengamma_ols"]
     _ll_cols = [f"ll_{m}" for m in _models]
+
+    # Mapping from model name to candidate per-cell column names (first match wins)
+    _cell_col_candidates = {
+        "sizer": ["ll_cell_sizer"],
+        "adder": ["ll_cell_adder"],
+        "lfc": ["ll_cell_lfc"],
+        "fptd": ["ll_cell_fptd"],
+        "gamma": ["ll_cell_gamma"],
+        "gaussian": ["ll_cell_gaussian"],
+        "lognormal": ["ll_cell_lognormal"],
+        "lognormal_lasso_C": ["ll_cell_lognormal_lasso_C", "ll_cell_lognormal_lasso"],
+        "lognormal_ols_C": ["ll_cell_lognormal_ols_C", "ll_cell_lognormal_ols"],
+        "lognormal_reduced": ["ll_cell_lognormal_reduced"],
+        "gengamma_ols": ["ll_cell_gengamma_ols"],
+    }
 
     if "dataset" not in df.columns:
         return
@@ -6718,9 +6746,37 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
 
     os.makedirs(plot_dir, exist_ok=True)
 
-    _datasets = list(_df["dataset"].astype(str))
+    # ---------------------------------------------------------------------- #
+    # Build _ll_matrix: shape (n_datasets, n_models)                         #
+    # Use per-cell percentile when available; fall back to pre-aggregated mean #
+    # ---------------------------------------------------------------------- #
+    _datasets = list(_df["dataset"].astype(str).unique())
     _n_ds = len(_datasets)
     _n_m = len(_present_models)
+
+    _ll_matrix = np.full((_n_ds, _n_m), np.nan)
+    for _mi, (_m, _agg_col) in enumerate(zip(_present_models, _present_cols)):
+        # Find first matching per-cell column present in df
+        _cell_col = next(
+            (c for c in _cell_col_candidates.get(_m, []) if c in df.columns),
+            None,
+        )
+        if _cell_col is not None:
+            # Per-cell path: compute percentile per dataset
+            _df_cell = df[df["dataset"].notna()].copy()
+            _df_cell[_cell_col] = pd.to_numeric(_df_cell[_cell_col], errors="coerce")
+            for _di, _ds_name in enumerate(_datasets):
+                _vals = _df_cell.loc[_df_cell["dataset"].astype(str) == _ds_name, _cell_col]
+                _fin = _vals.dropna().values
+                if len(_fin) > 0:
+                    _ll_matrix[_di, _mi] = float(np.nanpercentile(_fin, ll_percentile))
+        else:
+            # Pre-aggregated fallback: one row per dataset, use nanmean
+            for _di, _ds_name in enumerate(_datasets):
+                _rows = _df.loc[_df["dataset"].astype(str) == _ds_name, _agg_col]
+                _fin = _rows.dropna().values
+                if len(_fin) > 0:
+                    _ll_matrix[_di, _mi] = float(np.nanmean(_fin))
 
     _palette = [
         "tab:blue", "tab:orange", "tab:green", "tab:red",
@@ -6735,16 +6791,18 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
     _bar_width = 0.8 / _n_m
     _x = np.arange(_n_ds)
 
+    _ll_label = f"P{ll_percentile:.0f} log-likelihood"
+
     fig_a, ax_a = plt.subplots(figsize=(max(10, _n_ds * 1.2), 5))
-    for i, (m, col) in enumerate(zip(_present_models, _present_cols)):
-        _vals = _df[col].values.astype(float)
+    for i, m in enumerate(_present_models):
+        _vals = _ll_matrix[:, i]
         _offsets = _x - 0.4 + _bar_width * (i + 0.5)
         ax_a.bar(_offsets, _vals, width=_bar_width * 0.9, label=m, color=_model_colors[m])
     ax_a.set_xticks(_x)
     ax_a.set_xticklabels(_datasets, rotation=45, ha="right", fontsize=8)
     ax_a.set_xlabel("Dataset")
-    ax_a.set_ylabel("Average log-likelihood")
-    ax_a.set_title("Dataset-level average log-likelihood by model")
+    ax_a.set_ylabel(_ll_label)
+    ax_a.set_title(f"Dataset-level {_ll_label} by model")
     #ax_a.legend(frameon=False)
     
     ax_a.legend(
@@ -6762,7 +6820,6 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
     # ------------------------------------------------------------------ #
     # Figure B – ΔLL heatmap                                             #
     # ------------------------------------------------------------------ #
-    _ll_matrix = _df[_present_cols].values.astype(float)  # (n_ds, n_m)
     _row_max = np.nanmax(_ll_matrix, axis=1, keepdims=True)
     _delta = _ll_matrix - _row_max  # best model = 0, others ≤ 0
 
@@ -6774,7 +6831,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
     ax_b.set_xticklabels(_present_models, rotation=45, ha="right", fontsize=9)
     ax_b.set_yticks(np.arange(_n_ds))
     ax_b.set_yticklabels(_datasets, fontsize=8)
-    ax_b.set_title("ΔLL heatmap (0 = best model per row)")
+    ax_b.set_title(f"ΔLL heatmap — P{ll_percentile:.0f} (0 = best model per row)")
     for _r in range(_n_ds):
         for _c in range(_n_m):
             _val = _delta[_r, _c]
@@ -6822,7 +6879,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, dpi: int = 150) -> No
     ax_c.set_xlabel("Model")
     ax_c.set_ylabel("Rank (1 = best)")
     ax_c.invert_yaxis()
-    ax_c.set_title("Model rank per dataset (rank-lines / bump chart)")
+    ax_c.set_title(f"Model rank per dataset — P{ll_percentile:.0f} (rank-lines / bump chart)")
     ax_c.grid(alpha=0.25, linestyle="--")
     fig_c.tight_layout()
     fig_c.savefig(os.path.join(plot_dir, "ll_rank_lines.png"), dpi=dpi)
@@ -7693,7 +7750,7 @@ def main():
         print(f"Saved dataset-level summary plots to: {plot_dir}")
 
         # Model-comparison summary figures (grouped bar, ΔLL heatmap, rank-lines)
-        plot_model_comparison(pd.read_csv(args.out), plot_save_dir)
+        plot_model_comparison(pd.read_csv(args.out), plot_save_dir, ll_percentile=args.ll_percentile)
 
         # Generate per_cell_ll_overlay.png for each lineage using dataset-level MLE params
         _dpl_ds = 160
