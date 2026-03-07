@@ -444,6 +444,7 @@ def visualize(args):
     # ------------------------------------------------------------------
     vmin_interp = []
     vmax_interp = []
+    CV2_IDX = INTERP_NAMES.index("cv2")
     for out_idx in range(4):
         all_vals = []
         for i_xbprev in range(n_q):
@@ -451,8 +452,13 @@ def visualize(args):
                 for i_Tp in range(n_q):
                     all_vals.append(interp_maps[out_idx][i_xbprev][i_f][i_Tp])
         combined = np.concatenate([v.ravel() for v in all_vals])
-        vmin_interp.append(float(np.nanmin(combined)))
-        vmax_interp.append(float(np.nanmax(combined)))
+        finite_vals = combined[np.isfinite(combined)]
+        if out_idx == CV2_IDX and finite_vals.size > 0:
+            vmin_interp.append(float(np.percentile(finite_vals, 5)))
+            vmax_interp.append(float(np.percentile(finite_vals, 95)))
+        else:
+            vmin_interp.append(float(np.nanmin(combined)))
+            vmax_interp.append(float(np.nanmax(combined)))
 
     # ------------------------------------------------------------------
     # 8. Plot and save figures
