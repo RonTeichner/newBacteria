@@ -7066,6 +7066,7 @@ def main():
 
     # --- precomputed CSV lookup ---
     precomputed_lookup: dict = {}
+    precomputed_first_row = None
     if args.precomputed_csv is not None:
         try:
             _precomp_df = pd.read_csv(args.precomputed_csv)
@@ -7073,6 +7074,8 @@ def main():
                 for _, _row in _precomp_df.iterrows():
                     _key = str(_row["dataset"]).strip()
                     precomputed_lookup[_key] = _row
+                if precomputed_lookup:
+                    precomputed_first_row = next(iter(precomputed_lookup.values()))
                 print(f"[precomputed_csv] Loaded {len(precomputed_lookup)} rows from {args.precomputed_csv}")
             else:
                 print(f"[precomputed_csv] WARNING: CSV '{args.precomputed_csv}' has no 'dataset' column; precomputed lookup disabled.")
@@ -7381,7 +7384,11 @@ def main():
                 _ds_key = str(ds_display).strip()
                 _precomp_row = precomputed_lookup.get(_ds_key) if precomputed_lookup else None
                 if precomputed_lookup and _precomp_row is None:
-                    print(f"[precomputed_csv] Dataset '{_ds_key}' not found in precomputed CSV; running MLE optimization.")
+                    if precomputed_first_row is not None:
+                        print(f"[precomputed_csv] Dataset '{_ds_key}' not found in precomputed CSV; using first row parameters as fallback.")
+                        _precomp_row = precomputed_first_row
+                    else:
+                        print(f"[precomputed_csv] Dataset '{_ds_key}' not found in precomputed CSV; no fallback row available.")
 
                 if "sizer" in active_mechanisms:
                     _sizer_bypassed = False
@@ -7403,16 +7410,19 @@ def main():
                                 th_s = (_mu_s, _tau_s, _sig_s)
                                 _sizer_bypassed = True
                             else:
-                                print(f"[precomputed_csv] WARNING: precomputed sizer values for dataset '{_ds_key}' are not valid (NaN or non-positive); running MLE optimization.")
+                                print(f"[precomputed_csv] WARNING: precomputed sizer values for dataset '{_ds_key}' are not valid (NaN or non-positive); skipping MLE optimization.")
                         except (KeyError, ValueError, TypeError) as _e_pc_s:
-                            print(f"[precomputed_csv] WARNING: Could not read precomputed sizer values for dataset '{_ds_key}' ({_e_pc_s}); running MLE optimization.")
+                            print(f"[precomputed_csv] WARNING: Could not read precomputed sizer values for dataset '{_ds_key}' ({_e_pc_s}); skipping MLE optimization.")
                     if not _sizer_bypassed:
-                        ll_s, th_s = fit_theta_mle_dataset(
-                            lineages, "sizer", sur_sizer, bounds_all["sizer"],
-                            steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                            restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                            rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
-                        )
+                        if args.precomputed_csv is None:
+                            ll_s, th_s = fit_theta_mle_dataset(
+                                lineages, "sizer", sur_sizer, bounds_all["sizer"],
+                                steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                                restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
+                            )
+                        else:
+                            ll_s, th_s = np.nan, None
                 else:
                     ll_s, th_s = np.nan, None
 
@@ -7436,16 +7446,19 @@ def main():
                                 th_a = (_mu_a, _tau_a, _sig_a)
                                 _adder_bypassed = True
                             else:
-                                print(f"[precomputed_csv] WARNING: precomputed adder values for dataset '{_ds_key}' are not valid (NaN or non-positive); running MLE optimization.")
+                                print(f"[precomputed_csv] WARNING: precomputed adder values for dataset '{_ds_key}' are not valid (NaN or non-positive); skipping MLE optimization.")
                         except (KeyError, ValueError, TypeError) as _e_pc_a:
-                            print(f"[precomputed_csv] WARNING: Could not read precomputed adder values for dataset '{_ds_key}' ({_e_pc_a}); running MLE optimization.")
+                            print(f"[precomputed_csv] WARNING: Could not read precomputed adder values for dataset '{_ds_key}' ({_e_pc_a}); skipping MLE optimization.")
                     if not _adder_bypassed:
-                        ll_a, th_a = fit_theta_mle_dataset(
-                            lineages, "adder", sur_adder, bounds_all["adder"],
-                            steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                            restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                            rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
-                        )
+                        if args.precomputed_csv is None:
+                            ll_a, th_a = fit_theta_mle_dataset(
+                                lineages, "adder", sur_adder, bounds_all["adder"],
+                                steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                                restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
+                            )
+                        else:
+                            ll_a, th_a = np.nan, None
                 else:
                     ll_a, th_a = np.nan, None
 
@@ -7468,11 +7481,14 @@ def main():
                                 th_lfc = (_beta_lfc, _sigma2_lfc)
                                 _lfc_bypassed = True
                             else:
-                                print(f"[precomputed_csv] WARNING: precomputed lfc values for dataset '{_ds_key}' are not valid (NaN or non-positive sigma2_zeta); running MLE optimization.")
+                                print(f"[precomputed_csv] WARNING: precomputed lfc values for dataset '{_ds_key}' are not valid (NaN or non-positive sigma2_zeta); skipping MLE optimization.")
                         except (KeyError, ValueError, TypeError) as _e_pc_lfc:
-                            print(f"[precomputed_csv] WARNING: Could not read precomputed lfc values for dataset '{_ds_key}' ({_e_pc_lfc}); running MLE optimization.")
+                            print(f"[precomputed_csv] WARNING: Could not read precomputed lfc values for dataset '{_ds_key}' ({_e_pc_lfc}); skipping MLE optimization.")
                     if not _lfc_bypassed:
-                        ll_lfc, th_lfc = fit_lfc_mle_dataset(lineages, bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
+                        if args.precomputed_csv is None:
+                            ll_lfc, th_lfc = fit_lfc_mle_dataset(lineages, bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
+                        else:
+                            ll_lfc, th_lfc = np.nan, None
                 else:
                     ll_lfc, th_lfc = np.nan, None
 
