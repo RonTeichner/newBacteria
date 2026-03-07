@@ -1076,31 +1076,38 @@ def train(args):
     norm_dfs = []
     id_offset = 0
     for i, path in enumerate(args.datasets):
-        obs, _gt, _ids = load_observations_and_gt(path)
-        obs_n, _U0, _T0 = normalize_dataset(obs)
-        L, Gmax, _ = obs_n.shape
-        rows = []
-        for l_idx in range(L):
-            for g_idx in range(Gmax):
-                if not np.isfinite(obs_n[l_idx, g_idx, 3]):  # NaN-padded slot
-                    continue
-                rows.append({
-                    "time":    g_idx + 1,
-                    "Id":      l_idx + id_offset,
-                    "l0.0D":   obs_n[l_idx, g_idx, 1],
-                    "l1.0D":   obs_n[l_idx, g_idx, 2],
-                    "D":       obs_n[l_idx, g_idx, 3],
-                    "f":       obs_n[l_idx, g_idx, 0],
-                    "dataset": ds_names[i],
-                })
-        id_offset += L
-        if rows:
-            norm_dfs.append(pd.DataFrame(rows))
+        try:
+            obs, _gt, _ids = load_observations_and_gt(path)
+            obs_n, _U0, _T0 = normalize_dataset(obs)
+            L, Gmax, _ = obs_n.shape
+            rows = []
+            for l_idx in range(L):
+                for g_idx in range(Gmax):
+                    if not np.isfinite(obs_n[l_idx, g_idx, 3]):  # NaN-padded slot
+                        continue
+                    rows.append({
+                        "time":    g_idx + 1,
+                        "Id":      l_idx + id_offset,
+                        "l0.0D":   obs_n[l_idx, g_idx, 1],
+                        "l1.0D":   obs_n[l_idx, g_idx, 2],
+                        "D":       obs_n[l_idx, g_idx, 3],
+                        "f":       obs_n[l_idx, g_idx, 0],
+                        "dataset": ds_names[i],
+                    })
+            id_offset += L
+            if rows:
+                norm_dfs.append(pd.DataFrame(rows))
+        except Exception as e:
+            print(f"[WARN] Skipping dataset {ds_names[i]} ({path}) for normalization CSV: {e}")
+            continue
     if norm_dfs:
         combined_norm = pd.concat(norm_dfs, ignore_index=True)
         out_csv = os.path.join(args.outdir, "all_normalized.csv")
         combined_norm.to_csv(out_csv, index=False)
         print(f"Saved combined normalized data to {out_csv} ({len(combined_norm)} rows).")
+        print("[INFO] Per-dataset row counts in all_normalized.csv:")
+        for ds_name, count in combined_norm.groupby("dataset", sort=False).size().items():
+            print(f"  {ds_name}: {count} rows")
 
     # ------------------------------------------------------------------
     # Helper: run one training loop and return (best_model, history)
@@ -2146,35 +2153,39 @@ def train(args):
 
     for i, path in enumerate(args.datasets):
         ds_display = ds_names[i]
-        obs, _gt, _ids = load_observations_and_gt(path)
-        obs_n, _U0, _T0 = normalize_dataset(obs)
-        cell_ll_rows_gg.extend(compute_per_cell_ll(
-            obs_n, ds_display, model_gg,
-            x_mean_t_gg, x_std_t_gg, y_mean_t_gg, y_scale_t_gg,
-            device, alpha_cap=args.alpha_cap,
-        ))
-        cell_ll_rows_g.extend(compute_per_cell_ll_gamma(
-            obs_n, ds_display, model_gamma,
-            x_mean_t_g, x_std_t_g, y_mean_t_g, y_scale_t_g,
-            device, alpha_cap=args.alpha_cap,
-        ))
-        cell_ll_rows_gs.extend(compute_per_cell_ll_gaussian(
-            obs_n, ds_display, model_gaussian,
-            x_mean_t_gs, x_std_t_gs, y_mean_t_gs, y_scale_t_gs,
-            device, alpha_cap=args.alpha_cap,
-        ))
-        cell_ll_rows_ln.extend(compute_per_cell_ll_lognormal(
-            obs_n, ds_display, model_lognormal,
-            x_mean_t_ln, x_std_t_ln, y_mean_t_ln, y_scale_t_ln,
-            device, alpha_cap=args.alpha_cap,
-        ))
-        cell_ll_rows_ln_red.extend(compute_per_cell_ll_lognormal(
-            obs_n, ds_display, model_lognormal_red,
-            x_mean_t_ln_red, x_std_t_ln_red, y_mean_t_ln_red, y_scale_t_ln_red,
-            device, alpha_cap=args.alpha_cap,
-            feat_indices=REDUCED_FEAT_INDICES,
-            ll_col_name="ll_cell_lognormal_reduced",
-        ))
+        try:
+            obs, _gt, _ids = load_observations_and_gt(path)
+            obs_n, _U0, _T0 = normalize_dataset(obs)
+            cell_ll_rows_gg.extend(compute_per_cell_ll(
+                obs_n, ds_display, model_gg,
+                x_mean_t_gg, x_std_t_gg, y_mean_t_gg, y_scale_t_gg,
+                device, alpha_cap=args.alpha_cap,
+            ))
+            cell_ll_rows_g.extend(compute_per_cell_ll_gamma(
+                obs_n, ds_display, model_gamma,
+                x_mean_t_g, x_std_t_g, y_mean_t_g, y_scale_t_g,
+                device, alpha_cap=args.alpha_cap,
+            ))
+            cell_ll_rows_gs.extend(compute_per_cell_ll_gaussian(
+                obs_n, ds_display, model_gaussian,
+                x_mean_t_gs, x_std_t_gs, y_mean_t_gs, y_scale_t_gs,
+                device, alpha_cap=args.alpha_cap,
+            ))
+            cell_ll_rows_ln.extend(compute_per_cell_ll_lognormal(
+                obs_n, ds_display, model_lognormal,
+                x_mean_t_ln, x_std_t_ln, y_mean_t_ln, y_scale_t_ln,
+                device, alpha_cap=args.alpha_cap,
+            ))
+            cell_ll_rows_ln_red.extend(compute_per_cell_ll_lognormal(
+                obs_n, ds_display, model_lognormal_red,
+                x_mean_t_ln_red, x_std_t_ln_red, y_mean_t_ln_red, y_scale_t_ln_red,
+                device, alpha_cap=args.alpha_cap,
+                feat_indices=REDUCED_FEAT_INDICES,
+                ll_col_name="ll_cell_lognormal_reduced",
+            ))
+        except Exception as e:
+            print(f"[WARN] Skipping dataset {ds_display} ({path}) for per-cell LL: {e}")
+            continue
 
     # Save individual gengamma CSV (backward compatibility)
     cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
