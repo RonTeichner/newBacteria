@@ -360,7 +360,7 @@ def visualize(args):
     xb_prev_quantiles = np.percentile(X_trim[:, COL_XB_PREV], [10, 50, 90])
     T_prev_quantiles  = np.percentile(X_trim[:, COL_T_PREV],  [10, 50, 90])
 
-    # Grid range: 1st to 99th percentile of xb_norm and alpha in trimmed data
+    # Grid range: 10th to 90th percentile of xb_norm and 1st to 99th percentile of alpha in trimmed data
     xb_norm_min, xb_norm_max = np.percentile(X_trim[:, COL_XB_NORM], [10, 90])
     alpha_min,   alpha_max   = np.percentile(X_trim[:, 2],            [1, 99])
 
