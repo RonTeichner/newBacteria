@@ -20,7 +20,11 @@ the interpretable (mu, sigma2, p, cv2, cv) parameterization of the generalized-g
   - 15 heatmap figures for (mu, sigma2, p, cv2, cv), one per output × xb_prev_norm quantile.
   - 15 contour-only figures for (mu, sigma2, p, cv2, cv), saved with a ``_contour`` filename suffix.
 
-48 figures total are saved as PNGs (18 raw + 30 interpretable).
+60 figures total are saved as PNGs (18 raw + 30 interpretable + 12 log-scale).
+
+Additionally, 12 log-scale colorbar figures are saved for the cv2 and cv outputs
+(6 heatmap + 6 contour, one per cv/cv2 × xb_prev_norm quantile), with filenames ending in
+``_logcbar.png`` / ``_logcbar_contour.png``.
 
 Usage
 -----
@@ -40,6 +44,7 @@ import sys
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from matplotlib.colors import LogNorm
 from scipy.special import digamma, polygamma
 
 # ---------------------------------------------------------------------------
@@ -65,6 +70,7 @@ QUANTILE_LEVELS = [0.10, 0.50, 0.90]
 QUANTILE_LABELS = ["10%", "50%", "90%"]
 
 N_CONTOUR_LEVELS = 8
+LOG_SCALE_MIN_VALUE = 1e-10  # Minimum strictly-positive value for log-scale colorbars
 
 
 def build_14_features(
@@ -488,6 +494,28 @@ def visualize(args):
             vmin_interp.append(float(np.nanmin(combined)))
             vmax_interp.append(float(np.nanmax(combined)))
 
+    # Compute log-safe color limits for cv2 and cv
+    vmin_log_interp = [None] * 5
+    vmax_log_interp = [None] * 5
+    for out_idx in (CV2_IDX, CV_IDX):
+        all_vals = []
+        for i_xbprev in range(n_q):
+            for i_f in range(n_q):
+                for i_Tp in range(n_q):
+                    all_vals.append(interp_maps[out_idx][i_xbprev][i_f][i_Tp])
+        combined = np.concatenate([v.ravel() for v in all_vals])
+        pos_vals = combined[np.isfinite(combined) & (combined > 0)]
+        if pos_vals.size > 0:
+            vmin_log_interp[out_idx] = float(np.percentile(pos_vals, args.cv2_vmin_pct))
+            vmax_log_interp[out_idx] = float(np.percentile(pos_vals, args.cv2_vmax_pct))
+        else:
+            vmin_log_interp[out_idx] = 1e-4  # fallback
+            vmax_log_interp[out_idx] = 1.0
+    # Ensure strictly positive lower bound
+    for out_idx in (CV2_IDX, CV_IDX):
+        if vmin_log_interp[out_idx] is not None and vmin_log_interp[out_idx] <= 0:
+            vmin_log_interp[out_idx] = LOG_SCALE_MIN_VALUE
+
     # ------------------------------------------------------------------
     # 8. Plot and save figures
     # ------------------------------------------------------------------
@@ -701,6 +729,117 @@ def visualize(args):
             fig_c.savefig(fpath_c, dpi=120, bbox_inches="tight")
             plt.close(fig_c)
             print(f"Saved: {fpath_c}")
+
+            # ----------------------------------------------------------
+            # 8b-iii. Log-scale heatmap figure (only for cv2 and cv)
+            # ----------------------------------------------------------
+            if out_idx in (CV2_IDX, CV_IDX):
+                vmin_log = vmin_log_interp[out_idx]
+                vmax_log = vmax_log_interp[out_idx]
+                log_norm = LogNorm(vmin=vmin_log, vmax=vmax_log)
+                log_levels = np.logspace(
+                    np.log10(vmin_log), np.log10(vmax_log), N_CONTOUR_LEVELS
+                )
+
+                fig_log, axes_log = plt.subplots(n_q, n_q, figsize=(14, 12))
+                pcm_log_last = None
+                for i_f, f_val in enumerate(f_quantiles):
+                    for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                        ax = axes_log[i_f, i_Tp]
+                        Z = interp_maps[out_idx][i_xbprev][i_f][i_Tp]
+                        Z_pos = np.clip(Z, max(vmin_log, LOG_SCALE_MIN_VALUE), vmax_log)
+                        pcm_log = ax.pcolormesh(
+                            xb_norm_vals, alpha_vals, Z_pos,
+                            norm=log_norm,
+                            cmap="viridis", shading="auto",
+                        )
+                        cs_log = ax.contour(
+                            xb_norm_vals, alpha_vals, Z_pos,
+                            levels=log_levels,
+                            colors="white", linewidths=0.8,
+                        )
+                        ax.clabel(cs_log, inline=True, fontsize=6, fmt="%.2g")
+                        ax.set_xlabel("xb_norm")
+                        ax.set_ylabel("alpha")
+                        ax.set_title(
+                            f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                            f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                        )
+                        pcm_log_last = pcm_log
+
+                fig_log.suptitle(
+                    f"Network output: {out_name}  |  "
+                    f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)"
+                    f"  [log colorbar]",
+                    fontsize=13,
+                )
+
+                fig_log.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+                cbar_ax_log = fig_log.add_axes([0.91, 0.1, 0.02, 0.8])
+                fig_log.colorbar(pcm_log_last, cax=cbar_ax_log, label=out_name)
+
+                fname_log = (
+                    f"fptd_network_{out_name}_xbprev_q{i_xbprev+1}"
+                    f"_{label}_logcbar.png"
+                )
+                fpath_log = os.path.join(args.outdir, fname_log)
+                fig_log.savefig(fpath_log, dpi=120, bbox_inches="tight")
+                plt.close(fig_log)
+                print(f"Saved: {fpath_log}")
+
+                # ----------------------------------------------------------
+                # 8b-iv. Log-scale contour-only figure (only for cv2 and cv)
+                # ----------------------------------------------------------
+                levels_edges_log = np.logspace(
+                    np.log10(vmin_log), np.log10(vmax_log), N_CONTOUR_LEVELS + 1
+                )
+
+                fig_lc, axes_lc = plt.subplots(n_q, n_q, figsize=(14, 12))
+                cf_log_last = None
+                for i_f, f_val in enumerate(f_quantiles):
+                    for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                        ax = axes_lc[i_f, i_Tp]
+                        Z = interp_maps[out_idx][i_xbprev][i_f][i_Tp]
+                        Z_pos = np.clip(Z, max(vmin_log, LOG_SCALE_MIN_VALUE), vmax_log)
+                        cf_log = ax.contourf(
+                            xb_norm_vals, alpha_vals, Z_pos,
+                            levels=levels_edges_log,
+                            norm=log_norm,
+                            cmap="viridis",
+                        )
+                        cs_log = ax.contour(
+                            xb_norm_vals, alpha_vals, Z_pos,
+                            levels=levels_edges_log,
+                            colors="white", linewidths=0.8,
+                        )
+                        ax.clabel(cs_log, inline=True, fontsize=6, fmt="%.2g")
+                        ax.set_xlabel("xb_norm")
+                        ax.set_ylabel("alpha")
+                        ax.set_title(
+                            f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                            f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                        )
+                        cf_log_last = cf_log
+
+                fig_lc.suptitle(
+                    f"Network output: {out_name}  |  "
+                    f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)"
+                    f"  [log colorbar]",
+                    fontsize=13,
+                )
+
+                fig_lc.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+                cbar_ax_lc = fig_lc.add_axes([0.91, 0.1, 0.02, 0.8])
+                fig_lc.colorbar(cf_log_last, cax=cbar_ax_lc, label=out_name)
+
+                fname_lc = (
+                    f"fptd_network_{out_name}_xbprev_q{i_xbprev+1}"
+                    f"_{label}_logcbar_contour.png"
+                )
+                fpath_lc = os.path.join(args.outdir, fname_lc)
+                fig_lc.savefig(fpath_lc, dpi=120, bbox_inches="tight")
+                plt.close(fig_lc)
+                print(f"Saved: {fpath_lc}")
 
     print("All figures saved.")
 
