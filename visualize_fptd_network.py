@@ -11,14 +11,16 @@ For each of the 3 network outputs (log_a, log_c, log_scale):
       columns = quantile level of T_prev (10%, 50%, 90%)
   - Each subplot is a 2D color map with xb_norm on x-axis and alpha on y-axis.
 
-36 figures total are saved as PNGs:
+18 figures for the raw outputs are saved as PNGs:
   - 9 heatmap figures (pcolormesh with contour overlay), one per output × xb_prev_norm quantile.
   - 9 contour-only figures (contourf + contour overlay), saved with a ``_contour`` filename suffix.
 
 In addition to the raw (log_a, log_c, log_scale) outputs, the script also computes and plots
-the interpretable (mu, sigma2, p) parameterization of the generalized-gamma distribution:
-  - 9 heatmap figures for (mu, sigma2, p), one per output × xb_prev_norm quantile.
-  - 9 contour-only figures for (mu, sigma2, p), saved with a ``_contour`` filename suffix.
+the interpretable (mu, sigma2, p, cv2) parameterization of the generalized-gamma distribution:
+  - 12 heatmap figures for (mu, sigma2, p, cv2), one per output × xb_prev_norm quantile.
+  - 12 contour-only figures for (mu, sigma2, p, cv2), saved with a ``_contour`` filename suffix.
+
+42 figures total are saved as PNGs (18 raw + 24 interpretable).
 
 Usage
 -----
@@ -241,11 +243,12 @@ def compute_trim_mask(
 
 
 def acs_to_interpretable(log_a, log_c, log_scale):
-    """Convert network log-outputs to the interpretable (mu, sigma2, p) parameterization.
+    """Convert network log-outputs to the interpretable (mu, sigma2, p, cv2) parameterization.
 
     mu     = log(s) + digamma(a) / c
     sigma2 = trigamma(a) / c^2
     p      = 1 / sqrt(c)
+    cv2    = sigma2 / mu**2
     """
     a = np.exp(np.clip(log_a, -10.0, 10.0))
     c = np.maximum(np.exp(np.clip(log_c, -10.0, 10.0)), 1e-6)
@@ -253,7 +256,8 @@ def acs_to_interpretable(log_a, log_c, log_scale):
     mu     = np.log(np.maximum(s, 1e-30)) + digamma(a) / c
     sigma2 = polygamma(1, a) / (c ** 2)
     p      = 1.0 / np.sqrt(c)
-    return mu, sigma2, p
+    cv2    = sigma2 / np.maximum(mu ** 2, 1e-30)
+    return mu, sigma2, p, cv2
 
 
 def visualize(args):
@@ -403,10 +407,10 @@ def visualize(args):
     # ------------------------------------------------------------------
     # 6b. Transform to interpretable (mu, sigma2, p) parameterization
     # ------------------------------------------------------------------
-    INTERP_NAMES = ["mu", "sigma2", "p"]
+    INTERP_NAMES = ["mu", "sigma2", "p", "cv2"]
     interp_maps = [
         [[[None] * n_q for _ in range(n_q)] for _ in range(n_q)]
-        for _ in range(3)
+        for _ in range(4)
     ]
     for i_xbprev in range(n_q):
         for i_f in range(n_q):
@@ -414,10 +418,11 @@ def visualize(args):
                 log_a_grid = output_maps[0][i_xbprev][i_f][i_Tp]
                 log_c_grid = output_maps[1][i_xbprev][i_f][i_Tp]
                 log_s_grid = output_maps[2][i_xbprev][i_f][i_Tp]
-                mu, sigma2, p = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
+                mu, sigma2, p, cv2 = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
                 interp_maps[0][i_xbprev][i_f][i_Tp] = mu
                 interp_maps[1][i_xbprev][i_f][i_Tp] = sigma2
                 interp_maps[2][i_xbprev][i_f][i_Tp] = p
+                interp_maps[3][i_xbprev][i_f][i_Tp] = cv2
 
     # ------------------------------------------------------------------
     # 7. Compute shared color range per output (across all 27 subplots)
@@ -439,7 +444,7 @@ def visualize(args):
     # ------------------------------------------------------------------
     vmin_interp = []
     vmax_interp = []
-    for out_idx in range(3):
+    for out_idx in range(4):
         all_vals = []
         for i_xbprev in range(n_q):
             for i_f in range(n_q):
