@@ -7044,9 +7044,40 @@ def main():
             "Only written when --model-fptd and --scaler-fptd are provided."
         ),
     )
+    ap.add_argument(
+        "--precomputed_csv",
+        type=str,
+        default=None,
+        help=(
+            "Path to a CSV file containing pre-computed MLE solutions. "
+            "When provided, the MLE optimizations for sizer, adder, and/or lfc are skipped "
+            "for any dataset whose name matches a row in this CSV. "
+            "The CSV must have a 'dataset' column and the relevant parameter columns: "
+            "mu_hat_sizer, tau_hat_sizer, sigma_hat_sizer (for sizer), "
+            "mu_hat_adder, tau_hat_adder, sigma_hat_adder (for adder), "
+            "beta_hat_lfc, sigma2_zeta_hat_lfc (for lfc). "
+            "If a dataset is not found or required columns are missing/NaN, "
+            "optimization runs normally as a fallback."
+        ),
+    )
     args = ap.parse_args()
 
     active_mechanisms = set(args.mechanisms) if args.mechanisms is not None else set(ALL_MECHANISMS)
+
+    # --- precomputed CSV lookup ---
+    precomputed_lookup: dict = {}
+    if args.precomputed_csv is not None:
+        try:
+            _precomp_df = pd.read_csv(args.precomputed_csv)
+            if "dataset" in _precomp_df.columns:
+                for _, _row in _precomp_df.iterrows():
+                    _key = str(_row["dataset"]).strip()
+                    precomputed_lookup[_key] = _row
+                print(f"[precomputed_csv] Loaded {len(precomputed_lookup)} rows from {args.precomputed_csv}")
+            else:
+                print(f"[precomputed_csv] WARNING: CSV '{args.precomputed_csv}' has no 'dataset' column; precomputed lookup disabled.")
+        except Exception as _e_precomp:
+            print(f"[precomputed_csv] WARNING: Could not load precomputed CSV '{args.precomputed_csv}': {_e_precomp}; running all optimizations.")
 
     # Derive display names early (needed before the ML loop)
     if args.names is None:
@@ -7346,28 +7377,102 @@ def main():
                     continue
     
                 # Fit dataset-level MLE for each hypothesis
+                # Check precomputed lookup for this dataset
+                _ds_key = str(ds_display).strip()
+                _precomp_row = precomputed_lookup.get(_ds_key) if precomputed_lookup else None
+                if precomputed_lookup and _precomp_row is None:
+                    print(f"[precomputed_csv] Dataset '{_ds_key}' not found in precomputed CSV; running MLE optimization.")
+
                 if "sizer" in active_mechanisms:
-                    ll_s, th_s = fit_theta_mle_dataset(
-                        lineages, "sizer", sur_sizer, bounds_all["sizer"],
-                        steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                        restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                        rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
-                    )
+                    _sizer_bypassed = False
+                    if _precomp_row is not None:
+                        try:
+                            _mu_s = float(_precomp_row.get("mu_hat_sizer", np.nan))
+                            _tau_s = float(_precomp_row.get("tau_hat_sizer", np.nan))
+                            _sig_s = float(_precomp_row.get("sigma_hat_sizer", np.nan))
+                            if np.isfinite(_mu_s) and np.isfinite(_tau_s) and np.isfinite(_sig_s) and _tau_s > 0 and _sig_s > 0:
+                                print(f"[precomputed_csv] Using precomputed sizer MLE for dataset '{_ds_key}': mu={_mu_s}, tau={_tau_s}, sigma={_sig_s}")
+                                _dev_s = lineages[0]["xb"].device
+                                _dtype_s = torch.get_default_dtype()
+                                _mu_t = torch.tensor(_mu_s, device=_dev_s, dtype=_dtype_s)
+                                _tau_t = torch.tensor(_tau_s, device=_dev_s, dtype=_dtype_s)
+                                _sig_t = torch.tensor(_sig_s, device=_dev_s, dtype=_dtype_s)
+                                with torch.no_grad():
+                                    _ll_s = loglik_dataset((_mu_t, _tau_t, _sig_t), "sizer", lineages, sur_sizer, batch_size=int(args.batch_size), percentile=args.ll_percentile)
+                                    ll_s = float(_ll_s.detach().cpu())
+                                th_s = (_mu_s, _tau_s, _sig_s)
+                                _sizer_bypassed = True
+                            else:
+                                print(f"[precomputed_csv] WARNING: precomputed sizer values for dataset '{_ds_key}' are not valid (NaN or non-positive); running MLE optimization.")
+                        except (KeyError, ValueError, TypeError) as _e_pc_s:
+                            print(f"[precomputed_csv] WARNING: Could not read precomputed sizer values for dataset '{_ds_key}' ({_e_pc_s}); running MLE optimization.")
+                    if not _sizer_bypassed:
+                        ll_s, th_s = fit_theta_mle_dataset(
+                            lineages, "sizer", sur_sizer, bounds_all["sizer"],
+                            steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                            restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                            rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
+                        )
                 else:
                     ll_s, th_s = np.nan, None
-    
+
                 if "adder" in active_mechanisms:
-                    ll_a, th_a = fit_theta_mle_dataset(
-                        lineages, "adder", sur_adder, bounds_all["adder"],
-                        steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
-                        restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                        rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
-                    )
+                    _adder_bypassed = False
+                    if _precomp_row is not None:
+                        try:
+                            _mu_a = float(_precomp_row.get("mu_hat_adder", np.nan))
+                            _tau_a = float(_precomp_row.get("tau_hat_adder", np.nan))
+                            _sig_a = float(_precomp_row.get("sigma_hat_adder", np.nan))
+                            if np.isfinite(_mu_a) and np.isfinite(_tau_a) and np.isfinite(_sig_a) and _tau_a > 0 and _sig_a > 0:
+                                print(f"[precomputed_csv] Using precomputed adder MLE for dataset '{_ds_key}': mu={_mu_a}, tau={_tau_a}, sigma={_sig_a}")
+                                _dev_a = lineages[0]["xb"].device
+                                _dtype_a = torch.get_default_dtype()
+                                _mu_at = torch.tensor(_mu_a, device=_dev_a, dtype=_dtype_a)
+                                _tau_at = torch.tensor(_tau_a, device=_dev_a, dtype=_dtype_a)
+                                _sig_at = torch.tensor(_sig_a, device=_dev_a, dtype=_dtype_a)
+                                with torch.no_grad():
+                                    _ll_a = loglik_dataset((_mu_at, _tau_at, _sig_at), "adder", lineages, sur_adder, batch_size=int(args.batch_size), percentile=args.ll_percentile)
+                                    ll_a = float(_ll_a.detach().cpu())
+                                th_a = (_mu_a, _tau_a, _sig_a)
+                                _adder_bypassed = True
+                            else:
+                                print(f"[precomputed_csv] WARNING: precomputed adder values for dataset '{_ds_key}' are not valid (NaN or non-positive); running MLE optimization.")
+                        except (KeyError, ValueError, TypeError) as _e_pc_a:
+                            print(f"[precomputed_csv] WARNING: Could not read precomputed adder values for dataset '{_ds_key}' ({_e_pc_a}); running MLE optimization.")
+                    if not _adder_bypassed:
+                        ll_a, th_a = fit_theta_mle_dataset(
+                            lineages, "adder", sur_adder, bounds_all["adder"],
+                            steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
+                            restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
+                            rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
+                        )
                 else:
                     ll_a, th_a = np.nan, None
 
                 if "lfc" in active_mechanisms:
-                    ll_lfc, th_lfc = fit_lfc_mle_dataset(lineages, bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
+                    _lfc_bypassed = False
+                    if _precomp_row is not None:
+                        try:
+                            _beta_lfc = float(_precomp_row.get("beta_hat_lfc", np.nan))
+                            _sigma2_lfc = float(_precomp_row.get("sigma2_zeta_hat_lfc", np.nan))
+                            if np.isfinite(_beta_lfc) and np.isfinite(_sigma2_lfc) and _sigma2_lfc > 0:
+                                print(f"[precomputed_csv] Using precomputed lfc MLE for dataset '{_ds_key}': beta={_beta_lfc}, sigma2_zeta={_sigma2_lfc}")
+                                _contribs_lfc = _lfc_per_cell_contribs(lineages, _beta_lfc, _sigma2_lfc)
+                                _fin_lfc = _contribs_lfc[np.isfinite(_contribs_lfc)]
+                                if len(_fin_lfc) > 0:
+                                    _thresh_lfc = np.percentile(_fin_lfc, args.ll_percentile)
+                                    _above_lfc = _fin_lfc[_fin_lfc > _thresh_lfc]
+                                    ll_lfc = float(np.mean(_above_lfc)) if len(_above_lfc) > 0 else -1e30
+                                else:
+                                    ll_lfc = -1e30
+                                th_lfc = (_beta_lfc, _sigma2_lfc)
+                                _lfc_bypassed = True
+                            else:
+                                print(f"[precomputed_csv] WARNING: precomputed lfc values for dataset '{_ds_key}' are not valid (NaN or non-positive sigma2_zeta); running MLE optimization.")
+                        except (KeyError, ValueError, TypeError) as _e_pc_lfc:
+                            print(f"[precomputed_csv] WARNING: Could not read precomputed lfc values for dataset '{_ds_key}' ({_e_pc_lfc}); running MLE optimization.")
+                    if not _lfc_bypassed:
+                        ll_lfc, th_lfc = fit_lfc_mle_dataset(lineages, bounds_lfc=bounds_all["lfc"], percentile=args.ll_percentile)
                 else:
                     ll_lfc, th_lfc = np.nan, None
 
