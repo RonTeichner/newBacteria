@@ -454,8 +454,8 @@ def visualize(args):
         combined = np.concatenate([v.ravel() for v in all_vals])
         finite_vals = combined[np.isfinite(combined)]
         if out_idx == CV2_IDX and finite_vals.size > 0:
-            vmin_interp.append(float(np.percentile(finite_vals, 5)))
-            vmax_interp.append(float(np.percentile(finite_vals, 95)))
+            vmin_interp.append(float(np.percentile(finite_vals, args.cv2_vmin_pct)))
+            vmax_interp.append(float(np.percentile(finite_vals, args.cv2_vmax_pct)))
         else:
             vmin_interp.append(float(np.nanmin(combined)))
             vmax_interp.append(float(np.nanmax(combined)))
@@ -685,7 +685,21 @@ def main():
     parser.add_argument("--trim_keep_frac", type=float, default=0.85, help="Fraction of cells to retain after trimming by log-normal LL (default: 0.85).")
     parser.add_argument("--grid_resolution", type=int, default=100, help="Number of grid points along each axis of the 2D (xb_norm × alpha) grid (default: 100).")
     parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
+    parser.add_argument(
+        "--cv2_vmin_pct",
+        type=float,
+        default=5.0,
+        help="Lower percentile for clipping the cv2 colorbar range (default: 5.0).",
+    )
+    parser.add_argument(
+        "--cv2_vmax_pct",
+        type=float,
+        default=95.0,
+        help="Upper percentile for clipping the cv2 colorbar range (default: 95.0).",
+    )
     args = parser.parse_args()
+    if not (0.0 <= args.cv2_vmin_pct < args.cv2_vmax_pct <= 100.0):
+        parser.error("--cv2_vmin_pct must be in [0, 100) and strictly less than --cv2_vmax_pct which must be in (0, 100].")
     visualize(args)
 
 
