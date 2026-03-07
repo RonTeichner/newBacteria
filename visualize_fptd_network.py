@@ -525,15 +525,16 @@ def visualize(args):
                 for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
                     ax = axes_c[i_f, i_Tp]
                     Z = output_maps[out_idx][i_xbprev][i_f][i_Tp]
+                    levels_edges = np.linspace(vmin, vmax, N_CONTOUR_LEVELS + 1)
                     cf = ax.contourf(
                         xb_norm_vals, alpha_vals, Z,
-                        levels=N_CONTOUR_LEVELS,
+                        levels=levels_edges,
                         vmin=vmin, vmax=vmax,
                         cmap="viridis",
                     )
                     cs = ax.contour(
                         xb_norm_vals, alpha_vals, Z,
-                        levels=N_CONTOUR_LEVELS,
+                        levels=levels_edges,
                         colors="white", linewidths=0.8,
                     )
                     ax.clabel(cs, inline=True, fontsize=6, fmt="%.2g")
@@ -631,15 +632,16 @@ def visualize(args):
                 for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
                     ax = axes_c[i_f, i_Tp]
                     Z = interp_maps[out_idx][i_xbprev][i_f][i_Tp]
+                    levels_edges = np.linspace(vmin, vmax, N_CONTOUR_LEVELS + 1)
                     cf = ax.contourf(
                         xb_norm_vals, alpha_vals, Z,
-                        levels=N_CONTOUR_LEVELS,
+                        levels=levels_edges,
                         vmin=vmin, vmax=vmax,
                         cmap="viridis",
                     )
                     cs = ax.contour(
                         xb_norm_vals, alpha_vals, Z,
-                        levels=N_CONTOUR_LEVELS,
+                        levels=levels_edges,
                         colors="white", linewidths=0.8,
                     )
                     ax.clabel(cs, inline=True, fontsize=6, fmt="%.2g")
