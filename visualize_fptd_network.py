@@ -329,6 +329,24 @@ def visualize(args):
     X_trim = X[mask]
     print(f"After trimming ({args.trim_keep_frac:.0%} keep): {X_trim.shape[0]} cells")
 
+    # Input data distribution figure (scatter + 2D histogram)
+    xb_prev_norm = X_trim[:, COL_XB_PREV]
+    xb_norm      = X_trim[:, COL_XB_NORM]
+    fig, (ax_sc, ax_h2) = plt.subplots(1, 2, figsize=(10, 4))
+    ax_sc.scatter(xb_prev_norm, xb_norm, s=1, alpha=0.3)
+    ax_sc.set_xlabel("xb_prev_norm")
+    ax_sc.set_ylabel("xb_norm")
+    ax_sc.set_title("Scatter plot")
+    _, _, _, img = ax_h2.hist2d(xb_prev_norm, xb_norm, bins=50)
+    fig.colorbar(img, ax=ax_h2, label="counts")
+    ax_h2.set_xlabel("xb_prev_norm")
+    ax_h2.set_ylabel("xb_norm")
+    ax_h2.set_title("2D histogram")
+    fig.suptitle("Input data distribution (trimmed cells)")
+    fig.tight_layout()
+    fig.savefig(os.path.join(args.outdir, "fptd_network_input_scatter_hist2d.png"), dpi=120)
+    plt.close(fig)
+
     # ------------------------------------------------------------------
     # 4. Compute quantiles of fixed inputs from trimmed data
     # ------------------------------------------------------------------
