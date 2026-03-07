@@ -1071,6 +1071,38 @@ def train(args):
             )
 
     # ------------------------------------------------------------------
+    # Save all normalized datasets to a single CSV (always runs).
+    # ------------------------------------------------------------------
+    norm_dfs = []
+    id_offset = 0
+    for i, path in enumerate(args.datasets):
+        obs, _gt, _ids = load_observations_and_gt(path)
+        obs_n, _U0, _T0 = normalize_dataset(obs)
+        L, Gmax, _ = obs_n.shape
+        rows = []
+        for l_idx in range(L):
+            for g_idx in range(Gmax):
+                if not np.isfinite(obs_n[l_idx, g_idx, 3]):  # NaN-padded slot
+                    continue
+                rows.append({
+                    "time":    g_idx + 1,
+                    "Id":      l_idx + id_offset,
+                    "l0.0D":   obs_n[l_idx, g_idx, 1],
+                    "l1.0D":   obs_n[l_idx, g_idx, 2],
+                    "D":       obs_n[l_idx, g_idx, 3],
+                    "f":       obs_n[l_idx, g_idx, 0],
+                    "dataset": ds_names[i],
+                })
+        id_offset += L
+        if rows:
+            norm_dfs.append(pd.DataFrame(rows))
+    if norm_dfs:
+        combined_norm = pd.concat(norm_dfs, ignore_index=True)
+        out_csv = os.path.join(args.outdir, "all_normalized.csv")
+        combined_norm.to_csv(out_csv, index=False)
+        print(f"Saved combined normalized data to {out_csv} ({len(combined_norm)} rows).")
+
+    # ------------------------------------------------------------------
     # Helper: run one training loop and return (best_model, history)
     # ------------------------------------------------------------------
     def _train_loop(
