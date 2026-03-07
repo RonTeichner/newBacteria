@@ -301,7 +301,11 @@ def compute_per_cell_ll(
 
     NaN-padded slots (beyond the actual lineage length) are skipped entirely.
     Generation-0 cells and cells that fail the validity mask receive NaN.
-    Returns a list of dicts with keys: dataset, lineage_idx, cell_idx, ll_cell_fptd.
+    Returns a list of dicts with keys: dataset, lineage_idx, cell_idx, ll_cell_fptd,
+    feat_f, feat_xb_norm, feat_alpha, feat_log_f, feat_log_xb_norm, feat_log_alpha,
+    feat_xb_prev_norm, feat_log_xb_prev_norm, feat_xd_prev_norm, feat_log_xd_prev_norm,
+    feat_alpha_prev, feat_log_alpha_prev, feat_T_prev, feat_log_T_prev,
+    param_a, param_c, param_scale.
     """
     L, Gmax, _ = obs_n.shape
 
@@ -335,7 +339,17 @@ def compute_per_cell_ll(
 
                 # Generation-0 cells always get NaN
                 if k == 0:
-                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_fptd": float("nan")})
+                    rows.append({
+                        "dataset": dataset_name, "lineage_idx": i, "cell_idx": k,
+                        "ll_cell_fptd": float("nan"),
+                        "feat_f": float("nan"), "feat_xb_norm": float("nan"), "feat_alpha": float("nan"),
+                        "feat_log_f": float("nan"), "feat_log_xb_norm": float("nan"), "feat_log_alpha": float("nan"),
+                        "feat_xb_prev_norm": float("nan"), "feat_log_xb_prev_norm": float("nan"),
+                        "feat_xd_prev_norm": float("nan"), "feat_log_xd_prev_norm": float("nan"),
+                        "feat_alpha_prev": float("nan"), "feat_log_alpha_prev": float("nan"),
+                        "feat_T_prev": float("nan"), "feat_log_T_prev": float("nan"),
+                        "param_a": float("nan"), "param_c": float("nan"), "param_scale": float("nan"),
+                    })
                     continue
 
                 valid = (
@@ -348,7 +362,17 @@ def compute_per_cell_ll(
                     and np.isfinite(T_prev_lin[k])  and T_prev_lin[k]  > 0
                 )
                 if not valid:
-                    rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_fptd": float("nan")})
+                    rows.append({
+                        "dataset": dataset_name, "lineage_idx": i, "cell_idx": k,
+                        "ll_cell_fptd": float("nan"),
+                        "feat_f": float("nan"), "feat_xb_norm": float("nan"), "feat_alpha": float("nan"),
+                        "feat_log_f": float("nan"), "feat_log_xb_norm": float("nan"), "feat_log_alpha": float("nan"),
+                        "feat_xb_prev_norm": float("nan"), "feat_log_xb_prev_norm": float("nan"),
+                        "feat_xd_prev_norm": float("nan"), "feat_log_xd_prev_norm": float("nan"),
+                        "feat_alpha_prev": float("nan"), "feat_log_alpha_prev": float("nan"),
+                        "feat_T_prev": float("nan"), "feat_log_T_prev": float("nan"),
+                        "param_a": float("nan"), "param_c": float("nan"), "param_scale": float("nan"),
+                    })
                     continue
 
                 xb_safe      = max(float(xb_lin[k]),      1e-8)
@@ -387,7 +411,17 @@ def compute_per_cell_ll(
                 T_t = torch.tensor([float(T_lin[k])], dtype=torch.float32, device=device)
                 ll_val = float(gengamma_logpdf(T_t, a_p.unsqueeze(0), c_p.unsqueeze(0), s_p.unsqueeze(0))[0].item())
 
-                rows.append({"dataset": dataset_name, "lineage_idx": i, "cell_idx": k, "ll_cell_fptd": ll_val})
+                rows.append({
+                    "dataset": dataset_name, "lineage_idx": i, "cell_idx": k,
+                    "ll_cell_fptd": ll_val,
+                    "feat_f": float(feat[0]), "feat_xb_norm": float(feat[1]), "feat_alpha": float(feat[2]),
+                    "feat_log_f": float(feat[3]), "feat_log_xb_norm": float(feat[4]), "feat_log_alpha": float(feat[5]),
+                    "feat_xb_prev_norm": float(feat[6]), "feat_log_xb_prev_norm": float(feat[7]),
+                    "feat_xd_prev_norm": float(feat[8]), "feat_log_xd_prev_norm": float(feat[9]),
+                    "feat_alpha_prev": float(feat[10]), "feat_log_alpha_prev": float(feat[11]),
+                    "feat_T_prev": float(feat[12]), "feat_log_T_prev": float(feat[13]),
+                    "param_a": float(a_p.item()), "param_c": float(c_p.item()), "param_scale": float(s_p.item()),
+                })
 
     return rows
 
