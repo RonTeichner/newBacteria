@@ -403,7 +403,7 @@ def main():
     parser.add_argument(
         "--validate_equation",
         type=str,
-        default="-0.388624491761736*alpha - 0.28889310936406*log_alpha - 0.756149472900905*log_xb_norm - 0.36271981274313",
+        default="-0.56210744499893*log_alpha - 0.758597870823417*log_xb_norm - 0.738149312853243",#"-0.388624491761736*alpha - 0.28889310936406*log_alpha - 0.756149472900905*log_xb_norm - 0.36271981274313",
         help=(
             "A string expression in terms of the raw feature names "
             "(f, xb_norm, alpha, xb_prev_norm, T_prev, log_f, log_xb_norm, "
