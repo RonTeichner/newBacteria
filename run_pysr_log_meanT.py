@@ -33,7 +33,7 @@ from pysr import PySRRegressor
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--csv", type=str, default="fptd_cells_mu_dataset.csv",
+    parser.add_argument("--csv", type=str, default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_cells_mu_dataset.csv",
                         help="Path to CSV file.")
     parser.add_argument("--test_size", type=float, default=0.2,
                         help="Fraction for test split.")
