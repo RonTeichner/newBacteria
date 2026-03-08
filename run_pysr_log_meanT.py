@@ -124,8 +124,46 @@ def main():
     if missing:
         raise ValueError(f"Missing required columns: {missing}\nFound: {list(df.columns)}")
 
-    feature_names = ["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev"]
-    X = df[feature_names].to_numpy(dtype=float)
+    feature_names = [
+        "f", "xb_norm", "alpha", "xb_prev_norm", "T_prev",
+        "log_f", "log_xb_norm", "log_alpha", "log_xb_prev_norm",
+        "xd_prev_norm", "log_xd_prev_norm", "alpha_prev", "log_alpha_prev",
+        "log_T_prev",
+    ]
+
+    base_names = ["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev"]
+    X_base = df[base_names].to_numpy(dtype=float)
+
+    f_arr        = X_base[:, 0]
+    xb_norm_arr  = X_base[:, 1]
+    alpha_arr    = X_base[:, 2]
+    xb_prev_arr  = X_base[:, 3]
+    T_prev_arr   = X_base[:, 4]
+
+    alpha_cap = 50.0
+
+    log_f             = np.log(np.maximum(f_arr,       1e-8))
+    log_xb_norm       = np.log(np.maximum(xb_norm_arr, 1e-8))
+    log_alpha         = np.log(np.maximum(alpha_arr,   1e-8))
+    log_xb_prev_norm  = np.log(np.maximum(xb_prev_arr, 1e-8))
+
+    xd_prev_norm      = xb_norm_arr / np.maximum(f_arr, 1e-8)
+    log_xd_prev_norm  = np.log(np.maximum(xd_prev_norm, 1e-8))
+
+    alpha_prev = np.clip(
+        np.log(np.maximum(xd_prev_norm, 1e-8) / np.maximum(xb_prev_arr, 1e-8))
+        / np.maximum(T_prev_arr, 1e-8),
+        1e-8, alpha_cap,
+    )
+    log_alpha_prev = np.log(np.maximum(alpha_prev, 1e-8))
+    log_T_prev     = np.log(np.maximum(T_prev_arr, 1e-8))
+
+    X = np.column_stack([
+        f_arr, xb_norm_arr, alpha_arr, xb_prev_arr, T_prev_arr,
+        log_f, log_xb_norm, log_alpha, log_xb_prev_norm,
+        xd_prev_norm, log_xd_prev_norm, alpha_prev, log_alpha_prev,
+        log_T_prev,
+    ])
     y = df["mean_T"].to_numpy(dtype=float)
 
     # ---------- Target transform: log(mean_T) ----------
