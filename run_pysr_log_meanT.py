@@ -71,7 +71,7 @@ def main():
     eps = 1e-12
     if np.any(y <= 0):
         raise ValueError("mean_T contains non-positive values; cannot take log safely.")
-    y_log = df["mu_log"]#np.log(y + eps)
+    y_log = df["mu_log"].to_numpy(dtype=float)#np.log(y + eps)
 
     # ---------- Split ----------
     X_train, X_test, y_train, y_test = train_test_split(
