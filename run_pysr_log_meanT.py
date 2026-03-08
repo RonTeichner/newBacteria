@@ -141,11 +141,13 @@ def main():
     rmse_log = np.sqrt(mean_squared_error(y_test, pred_log))
     mae_log = mean_absolute_error(y_test, pred_log)
     r2_log = r2_score(y_test, pred_log)
+    nrmse_log = rmse_log / np.std(np.array(y_test))
 
     print("\n=== Test metrics (log-space) ===")
     print(f"RMSE(log(mean_T)): {rmse_log:.6f}")
     print(f"MAE (log(mean_T)): {mae_log:.6f}")
     print(f"R^2 (log(mean_T)): {r2_log:.6f}")
+    print(f"NRMSE(log(mean_T)): {nrmse_log:.6f}  [= sqrt(MSE / var(y_test))]")
 
     # ---------- Evaluate back on mean_T scale ----------
     # mean_T_hat = exp(pred_log)
@@ -155,11 +157,13 @@ def main():
     rmse_T = np.sqrt(mean_squared_error(y_test_T, pred_T))
     mae_T = mean_absolute_error(y_test_T, pred_T)
     r2_T = r2_score(y_test_T, pred_T)
+    nrmse_T = rmse_T / np.std(np.array(y_test_T))
 
     print("\n=== Test metrics (original mean_T scale) ===")
     print(f"RMSE(mean_T): {rmse_T:.6f}")
     print(f"MAE (mean_T): {mae_T:.6f}")
     print(f"R^2 (mean_T): {r2_T:.6f}")
+    print(f"NRMSE(mean_T): {nrmse_T:.6f}  [= sqrt(MSE / var(y_test_T))]")
 
     # ---------- Show best equations ----------
     # PySR stores a Pareto front of equations (accuracy vs complexity).
