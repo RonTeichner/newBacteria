@@ -26,6 +26,12 @@ Additionally, 12 log-scale colorbar figures are saved for the cv2 and cv outputs
 (6 heatmap + 6 contour, one per cv/cv2 × xb_prev_norm quantile), with filenames ending in
 ``_logcbar.png`` / ``_logcbar_contour.png``.
 
+A third set of figures for the T-domain statistics (E[T], Var[T], CV^2(T), CV(T))
+is also produced using the same 3x3 grid layout:
+  - 12 heatmap figures (one per output × xb_prev_norm quantile).
+  - 12 contour-only figures, saved with a ``_contour`` filename suffix.
+  - 12 additional log-scale colorbar figures for CV^2(T) and CV(T).
+
 Usage
 -----
 python visualize_fptd_network.py \\
@@ -254,12 +260,15 @@ def compute_trim_mask(
 def acs_to_interpretable(log_a, log_c, log_scale):
     """Convert network log-outputs to the interpretable parameterization.
 
-    E[log T]  = log(s) + digamma(a) / c          [mean of log(T); can be negative]
-    E[T]      = s * Gamma(a + 1/c) / Gamma(a)    [true mean of T; always > 0]
-    Var[log T] = trigamma(a) / c^2                 [variance of log(T)]
-    p         = 1 / sqrt(c)
-    CV^2[log T]= Var[log T] / E[log T]^2
-    CV[log T]  = sqrt(Var[log T]) / |E[log T]|
+    mu_log  = log(s) + digamma(a) / c       [mean of log(T); can be negative]
+    mean_T  = s * Gamma(a + 1/c) / Gamma(a) [true mean of T; always > 0]
+    sigma2  = trigamma(a) / c^2              [variance of log(T)]
+    p       = 1 / sqrt(c)
+    cv2     = sigma2 / mu_log**2             [CV^2 of log(T)]
+    cv      = sqrt(sigma2) / |mu_log|        [CV of log(T)]
+    var_T   = E[T^2] - E[T]^2               [variance of T]
+    cv2_T   = var_T / E[T]^2                [CV^2 of T]
+    cv_T    = sqrt(var_T) / E[T]             [CV of T]
     """
     a = np.exp(np.clip(log_a, -10.0, 10.0))
     c = np.maximum(np.exp(np.clip(log_c, -10.0, 10.0)), 1e-6)
@@ -270,7 +279,13 @@ def acs_to_interpretable(log_a, log_c, log_scale):
     p       = 1.0 / np.sqrt(c)
     cv2     = sigma2 / np.maximum(mu_log ** 2, 1e-30)
     cv      = np.sqrt(np.maximum(sigma2, 0.0)) / np.maximum(np.abs(mu_log), 1e-30)
-    return mu_log, mean_T, sigma2, p, cv2, cv
+    # T-domain moments
+    # E[T^2] = s^2 * Gamma(a + 2/c) / Gamma(a)
+    mean_T2 = np.exp(gammaln(a + 2.0 / c) - gammaln(a)) * s**2
+    var_T   = np.maximum(mean_T2 - mean_T**2, 0.0)
+    cv2_T   = var_T / np.maximum(mean_T**2, 1e-30)
+    cv_T    = np.sqrt(cv2_T)
+    return mu_log, mean_T, sigma2, p, cv2, cv, var_T, cv2_T, cv_T
 
 
 def visualize(args):
@@ -426,7 +441,7 @@ def visualize(args):
         device,
     )  # shape: (N_trim, 3) -> [log_a, log_c, log_scale]
 
-    mu_log_trim, mean_T_trim, _, _, _, _ = acs_to_interpretable(
+    mu_log_trim, mean_T_trim, _, _, _, _, _, _, _ = acs_to_interpretable(
         log_params_trim[:, 0],
         log_params_trim[:, 1],
         log_params_trim[:, 2],
@@ -489,13 +504,41 @@ def visualize(args):
                 log_a_grid = output_maps[0][i_xbprev][i_f][i_Tp]
                 log_c_grid = output_maps[1][i_xbprev][i_f][i_Tp]
                 log_s_grid = output_maps[2][i_xbprev][i_f][i_Tp]
-                mu_log, mean_T, sigma2, p, cv2, cv = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
+                mu_log, mean_T, sigma2, p, cv2, cv, var_T, cv2_T, cv_T = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
                 interp_maps[0][i_xbprev][i_f][i_Tp] = mu_log
                 interp_maps[1][i_xbprev][i_f][i_Tp] = mean_T
                 interp_maps[2][i_xbprev][i_f][i_Tp] = sigma2
                 interp_maps[3][i_xbprev][i_f][i_Tp] = p
                 interp_maps[4][i_xbprev][i_f][i_Tp] = cv2
                 interp_maps[5][i_xbprev][i_f][i_Tp] = cv
+
+    # ------------------------------------------------------------------
+    # 6c. T-domain interpretable maps: E[T], Var[T], CV^2(T), CV(T)
+    # ------------------------------------------------------------------
+    T_INTERP_NAMES = [
+        r"$\mathrm{E}[T]$",
+        r"$\mathrm{Var}[T]$",
+        r"$\mathrm{CV}^2[T] = \mathrm{Var}[T] / \mathrm{E}[T]^2$",
+        r"$\mathrm{CV}[T] = \sqrt{\mathrm{Var}[T]} / \mathrm{E}[T]$",
+    ]
+    T_INTERP_SLUGS = ["mean_T", "var_T", "cv2_T", "cv_T"]
+    t_interp_maps = [
+        [[[None] * n_q for _ in range(n_q)] for _ in range(n_q)]
+        for _ in range(4)
+    ]
+    for i_xbprev in range(n_q):
+        for i_f in range(n_q):
+            for i_Tp in range(n_q):
+                log_a_grid = output_maps[0][i_xbprev][i_f][i_Tp]
+                log_c_grid = output_maps[1][i_xbprev][i_f][i_Tp]
+                log_s_grid = output_maps[2][i_xbprev][i_f][i_Tp]
+                _, mean_T, _, _, _, _, var_T, cv2_T, cv_T = acs_to_interpretable(
+                    log_a_grid, log_c_grid, log_s_grid
+                )
+                t_interp_maps[0][i_xbprev][i_f][i_Tp] = mean_T
+                t_interp_maps[1][i_xbprev][i_f][i_Tp] = var_T
+                t_interp_maps[2][i_xbprev][i_f][i_Tp] = cv2_T
+                t_interp_maps[3][i_xbprev][i_f][i_Tp] = cv_T
 
     # ------------------------------------------------------------------
     # 7. Compute shared color range per output (across all 27 subplots)
@@ -555,6 +598,49 @@ def visualize(args):
     for out_idx in (CV2_IDX, CV_IDX):
         if vmin_log_interp[out_idx] is not None and vmin_log_interp[out_idx] <= 0:
             vmin_log_interp[out_idx] = LOG_SCALE_MIN_VALUE
+
+    # ------------------------------------------------------------------
+    # 7c. Compute shared color range for T-domain interpretable outputs
+    # ------------------------------------------------------------------
+    vmin_t_interp = []
+    vmax_t_interp = []
+    T_CV2_IDX = T_INTERP_SLUGS.index("cv2_T")
+    T_CV_IDX  = T_INTERP_SLUGS.index("cv_T")
+    for out_idx in range(4):
+        all_vals = []
+        for i_xbprev in range(n_q):
+            for i_f in range(n_q):
+                for i_Tp in range(n_q):
+                    all_vals.append(t_interp_maps[out_idx][i_xbprev][i_f][i_Tp])
+        combined = np.concatenate([v.ravel() for v in all_vals])
+        finite_vals = combined[np.isfinite(combined)]
+        if out_idx in (T_CV2_IDX, T_CV_IDX) and finite_vals.size > 0:
+            vmin_t_interp.append(float(np.percentile(finite_vals, args.cv2_vmin_pct)))
+            vmax_t_interp.append(float(np.percentile(finite_vals, args.cv2_vmax_pct)))
+        else:
+            vmin_t_interp.append(float(np.nanmin(combined)))
+            vmax_t_interp.append(float(np.nanmax(combined)))
+
+    # Compute log-safe color limits for cv2_T and cv_T
+    vmin_log_t_interp = [None] * 4
+    vmax_log_t_interp = [None] * 4
+    for out_idx in (T_CV2_IDX, T_CV_IDX):
+        all_vals = []
+        for i_xbprev in range(n_q):
+            for i_f in range(n_q):
+                for i_Tp in range(n_q):
+                    all_vals.append(t_interp_maps[out_idx][i_xbprev][i_f][i_Tp])
+        combined = np.concatenate([v.ravel() for v in all_vals])
+        pos_vals = combined[np.isfinite(combined) & (combined > 0)]
+        if pos_vals.size > 0:
+            vmin_log_t_interp[out_idx] = float(np.percentile(pos_vals, args.cv2_vmin_pct))
+            vmax_log_t_interp[out_idx] = float(np.percentile(pos_vals, args.cv2_vmax_pct))
+        else:
+            vmin_log_t_interp[out_idx] = 1e-4
+            vmax_log_t_interp[out_idx] = 1.0
+    for out_idx in (T_CV2_IDX, T_CV_IDX):
+        if vmin_log_t_interp[out_idx] is not None and vmin_log_t_interp[out_idx] <= 0:
+            vmin_log_t_interp[out_idx] = LOG_SCALE_MIN_VALUE
 
     # ------------------------------------------------------------------
     # 8. Plot and save figures
@@ -841,6 +927,224 @@ def visualize(args):
                     for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
                         ax = axes_lc[i_f, i_Tp]
                         Z = interp_maps[out_idx][i_xbprev][i_f][i_Tp]
+                        Z_pos = np.clip(Z, max(vmin_log, LOG_SCALE_MIN_VALUE), vmax_log)
+                        cf_log = ax.contourf(
+                            xb_norm_vals, alpha_vals, Z_pos,
+                            levels=levels_edges_log,
+                            norm=log_norm,
+                            cmap="viridis",
+                        )
+                        cs_log = ax.contour(
+                            xb_norm_vals, alpha_vals, Z_pos,
+                            levels=levels_edges_log,
+                            colors="white", linewidths=0.8,
+                        )
+                        ax.clabel(cs_log, inline=True, fontsize=6, fmt="%.2g")
+                        ax.set_xlabel("xb_norm")
+                        ax.set_ylabel("alpha")
+                        ax.set_title(
+                            f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                            f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                        )
+                        cf_log_last = cf_log
+
+                fig_lc.suptitle(
+                    f"Network output: {out_name}  |  "
+                    f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)"
+                    f"  [log colorbar]",
+                    fontsize=13,
+                )
+
+                fig_lc.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+                cbar_ax_lc = fig_lc.add_axes([0.91, 0.1, 0.02, 0.8])
+                fig_lc.colorbar(cf_log_last, cax=cbar_ax_lc, label=out_name)
+
+                fname_lc = (
+                    f"fptd_network_{out_slug}_xbprev_q{i_xbprev+1}"
+                    f"_{label}_logcbar_contour.png"
+                )
+                fpath_lc = os.path.join(args.outdir, fname_lc)
+                fig_lc.savefig(fpath_lc, dpi=120, bbox_inches="tight")
+                plt.close(fig_lc)
+                print(f"Saved: {fpath_lc}")
+
+    # ------------------------------------------------------------------
+    # 8c. Plot and save figures for T-domain interpretable outputs
+    #     (E[T], Var[T], CV^2(T), CV(T))
+    # ------------------------------------------------------------------
+    for out_idx, out_name in enumerate(T_INTERP_NAMES):
+        out_slug = T_INTERP_SLUGS[out_idx]
+        vmin = vmin_t_interp[out_idx]
+        vmax = vmax_t_interp[out_idx]
+
+        for i_xbprev, xb_prev_val in enumerate(xb_prev_quantiles):
+            # ----------------------------------------------------------
+            # 8c-i. Heatmap figure with contour overlay
+            # ----------------------------------------------------------
+            fig, axes = plt.subplots(n_q, n_q, figsize=(14, 12))
+
+            for i_f, f_val in enumerate(f_quantiles):
+                for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                    ax = axes[i_f, i_Tp]
+                    Z = t_interp_maps[out_idx][i_xbprev][i_f][i_Tp]
+                    pcm = ax.pcolormesh(
+                        xb_norm_vals, alpha_vals, Z,
+                        vmin=vmin, vmax=vmax,
+                        cmap="viridis", shading="auto",
+                    )
+                    cs = ax.contour(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=N_CONTOUR_LEVELS,
+                        colors="white", linewidths=0.8,
+                    )
+                    ax.clabel(cs, inline=True, fontsize=6, fmt="%.2g")
+                    ax.set_xlabel("xb_norm")
+                    ax.set_ylabel("alpha")
+                    ax.set_title(
+                        f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                        f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                    )
+
+            fig.suptitle(
+                f"Network output: {out_name}  |  "
+                f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)",
+                fontsize=13,
+            )
+
+            fig.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+            cbar_ax = fig.add_axes([0.91, 0.1, 0.02, 0.8])
+            fig.colorbar(pcm, cax=cbar_ax, label=out_name)
+
+            fname = (
+                f"fptd_network_{out_slug}_xbprev_q{i_xbprev+1}"
+                f"_{QUANTILE_LABELS[i_xbprev].replace('%','pct')}.png"
+            )
+            fpath = os.path.join(args.outdir, fname)
+            fig.savefig(fpath, dpi=120, bbox_inches="tight")
+            plt.close(fig)
+            print(f"Saved: {fpath}")
+
+            # ----------------------------------------------------------
+            # 8c-ii. Contour-only figure
+            # ----------------------------------------------------------
+            fig_c, axes_c = plt.subplots(n_q, n_q, figsize=(14, 12))
+
+            cf_last = None
+            for i_f, f_val in enumerate(f_quantiles):
+                for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                    ax = axes_c[i_f, i_Tp]
+                    Z = t_interp_maps[out_idx][i_xbprev][i_f][i_Tp]
+                    levels_edges = np.linspace(vmin, vmax, N_CONTOUR_LEVELS + 1)
+                    cf = ax.contourf(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=levels_edges,
+                        vmin=vmin, vmax=vmax,
+                        cmap="viridis",
+                    )
+                    cs = ax.contour(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=levels_edges,
+                        colors="white", linewidths=0.8,
+                    )
+                    ax.clabel(cs, inline=True, fontsize=6, fmt="%.2g")
+                    ax.set_xlabel("xb_norm")
+                    ax.set_ylabel("alpha")
+                    ax.set_title(
+                        f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                        f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                    )
+                    cf_last = cf
+
+            fig_c.suptitle(
+                f"Network output: {out_name}  |  "
+                f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)",
+                fontsize=13,
+            )
+
+            fig_c.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+            cbar_ax_c = fig_c.add_axes([0.91, 0.1, 0.02, 0.8])
+            fig_c.colorbar(cf_last, cax=cbar_ax_c, label=out_name)
+
+            label = QUANTILE_LABELS[i_xbprev].replace('%', 'pct')
+            fname_c = (
+                f"fptd_network_{out_slug}_xbprev_q{i_xbprev+1}"
+                f"_{label}_contour.png"
+            )
+            fpath_c = os.path.join(args.outdir, fname_c)
+            fig_c.savefig(fpath_c, dpi=120, bbox_inches="tight")
+            plt.close(fig_c)
+            print(f"Saved: {fpath_c}")
+
+            # ----------------------------------------------------------
+            # 8c-iii. Log-scale heatmap figure (only for cv2_T and cv_T)
+            # ----------------------------------------------------------
+            if out_idx in (T_CV2_IDX, T_CV_IDX):
+                vmin_log = vmin_log_t_interp[out_idx]
+                vmax_log = vmax_log_t_interp[out_idx]
+                log_norm = LogNorm(vmin=vmin_log, vmax=vmax_log)
+                log_levels = np.logspace(
+                    np.log10(vmin_log), np.log10(vmax_log), N_CONTOUR_LEVELS
+                )
+
+                fig_log, axes_log = plt.subplots(n_q, n_q, figsize=(14, 12))
+                pcm_log_last = None
+                for i_f, f_val in enumerate(f_quantiles):
+                    for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                        ax = axes_log[i_f, i_Tp]
+                        Z = t_interp_maps[out_idx][i_xbprev][i_f][i_Tp]
+                        Z_pos = np.clip(Z, max(vmin_log, LOG_SCALE_MIN_VALUE), vmax_log)
+                        pcm_log = ax.pcolormesh(
+                            xb_norm_vals, alpha_vals, Z_pos,
+                            norm=log_norm,
+                            cmap="viridis", shading="auto",
+                        )
+                        cs_log = ax.contour(
+                            xb_norm_vals, alpha_vals, Z_pos,
+                            levels=log_levels,
+                            colors="white", linewidths=0.8,
+                        )
+                        ax.clabel(cs_log, inline=True, fontsize=6, fmt="%.2g")
+                        ax.set_xlabel("xb_norm")
+                        ax.set_ylabel("alpha")
+                        ax.set_title(
+                            f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                            f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                        )
+                        pcm_log_last = pcm_log
+
+                fig_log.suptitle(
+                    f"Network output: {out_name}  |  "
+                    f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)"
+                    f"  [log colorbar]",
+                    fontsize=13,
+                )
+
+                fig_log.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+                cbar_ax_log = fig_log.add_axes([0.91, 0.1, 0.02, 0.8])
+                fig_log.colorbar(pcm_log_last, cax=cbar_ax_log, label=out_name)
+
+                fname_log = (
+                    f"fptd_network_{out_slug}_xbprev_q{i_xbprev+1}"
+                    f"_{label}_logcbar.png"
+                )
+                fpath_log = os.path.join(args.outdir, fname_log)
+                fig_log.savefig(fpath_log, dpi=120, bbox_inches="tight")
+                plt.close(fig_log)
+                print(f"Saved: {fpath_log}")
+
+                # ----------------------------------------------------------
+                # 8c-iv. Log-scale contour-only figure (only for cv2_T and cv_T)
+                # ----------------------------------------------------------
+                levels_edges_log = np.logspace(
+                    np.log10(vmin_log), np.log10(vmax_log), N_CONTOUR_LEVELS + 1
+                )
+
+                fig_lc, axes_lc = plt.subplots(n_q, n_q, figsize=(14, 12))
+                cf_log_last = None
+                for i_f, f_val in enumerate(f_quantiles):
+                    for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                        ax = axes_lc[i_f, i_Tp]
+                        Z = t_interp_maps[out_idx][i_xbprev][i_f][i_Tp]
                         Z_pos = np.clip(Z, max(vmin_log, LOG_SCALE_MIN_VALUE), vmax_log)
                         cf_log = ax.contourf(
                             xb_norm_vals, alpha_vals, Z_pos,
