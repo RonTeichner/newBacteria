@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
+from sklearn.preprocessing import StandardScaler
 
 # PySR
 from pysr import PySRRegressor
@@ -61,7 +62,8 @@ def main():
     if missing:
         raise ValueError(f"Missing required columns: {missing}\nFound: {list(df.columns)}")
 
-    X = df[["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev"]].to_numpy(dtype=float)
+    feature_names = ["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev"]
+    X = df[feature_names].to_numpy(dtype=float)
     y = df["mean_T"].to_numpy(dtype=float)
 
     # ---------- Target transform: log(mean_T) ----------
@@ -76,8 +78,25 @@ def main():
         X, y_log, test_size=args.test_size, random_state=args.seed
     )
 
+    # ---------- Standardize inputs ----------
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_test_scaled  = scaler.transform(X_test)
+
+    print("\n=== Input feature standardization ===")
+    for name, mean, std in zip(feature_names, scaler.mean_, scaler.scale_):
+        print(f"  {name}: mean={mean:.6g}, std={std:.6g}")
+    print("  (Equation inputs are z-scored: z = (x - mean) / std)\n")
+
+    scaler_params_df = pd.DataFrame({
+        "feature": feature_names,
+        "mean": scaler.mean_,
+        "std": scaler.scale_,
+    })
+
     # ---------- Fit PySR ----------
     os.makedirs(args.outdir, exist_ok=True)
+    scaler_params_df.to_csv(os.path.join(args.outdir, "scaler_params.csv"), index=False)
 
     model = PySRRegressor(
         niterations=args.niterations,
@@ -114,10 +133,10 @@ def main():
         verbosity=1,
     )
 
-    model.fit(X_train, y_train)
+    model.fit(X_train_scaled, y_train)
 
     # ---------- Evaluate in log-space ----------
-    pred_log = model.predict(X_test)
+    pred_log = model.predict(X_test_scaled)
 
     rmse_log = np.sqrt(mean_squared_error(y_test, pred_log))
     mae_log = mean_absolute_error(y_test, pred_log)
