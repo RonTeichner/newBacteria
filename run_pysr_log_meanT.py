@@ -102,13 +102,13 @@ def main():
         parsimony=args.parsimony,
 
         # Loss in log-space:
-        loss="loss(x, y) = (x - y)^2",
+        elementwise_loss="loss(x, y) = (x - y)^2",
 
         # Reproducibility:
         random_state=args.seed,
 
         # Logging / outputs:
-        equation_file=os.path.join(args.outdir, "equations.csv"),
+        #equation_file=os.path.join(args.outdir, "equations.csv"),
         temp_equation_file=True,
         progress=True,
         verbosity=1,
