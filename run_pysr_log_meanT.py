@@ -21,6 +21,7 @@ Notes:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -38,6 +39,213 @@ from scipy import stats
 
 # PySR
 from pysr import PySRRegressor
+
+
+# ---------------------------------------------------------------------------
+# Canonical variable detection helpers
+# ---------------------------------------------------------------------------
+
+CANONICAL = {
+    "alpha":            "alpha",
+    "log_alpha":        "alpha",
+    "xb_norm":          "xb_norm",
+    "log_xb_norm":      "xb_norm",
+    "T_prev":           "T_prev",
+    "log_T_prev":       "T_prev",
+    "xb_prev_norm":     "xb_prev_norm",
+    "log_xb_prev_norm": "xb_prev_norm",
+    "xd_prev_norm":     "xd_prev_norm",
+    "log_xd_prev_norm": "xd_prev_norm",
+    "f":                "f",
+    "alpha_prev":       "alpha_prev",
+    "log_alpha_prev":   "alpha_prev",
+}
+
+_RAW_LOG = {
+    "alpha":        ("alpha",        "log_alpha"),
+    "xb_norm":      ("xb_norm",      "log_xb_norm"),
+    "T_prev":       ("T_prev",       "log_T_prev"),
+    "xb_prev_norm": ("xb_prev_norm", "log_xb_prev_norm"),
+    "xd_prev_norm": ("xd_prev_norm", "log_xd_prev_norm"),
+    "alpha_prev":   ("alpha_prev",   "log_alpha_prev"),
+    "f":            ("f",            "log_f"),
+}
+
+
+def _rename_equation(eq_str, feature_names):
+    """Rename x0, x1, ... tokens in eq_str to feature_names."""
+    sorted_keys = sorted([f"x{i}" for i in range(len(feature_names))], key=len, reverse=True)
+    s = str(eq_str)
+    for k in sorted_keys:
+        idx = int(k[1:])
+        s = s.replace(k, feature_names[idx])
+    return s
+
+
+def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdir):
+    """
+    If the equation uses exactly two canonical variables, generate 4 contour figures
+    (one per axis-form combination) each with a 2x2 subplot.
+
+    Parameters
+    ----------
+    equation_str : str
+        The equation string with feature names substituted (e.g. from _rename_equation).
+    feature_names : list of str
+        The feature names corresponding to x0, x1, ...
+    X_df_or_array : np.ndarray or pd.DataFrame, shape (N, len(feature_names))
+        The full feature matrix (used to determine grid ranges).
+    outdir : str
+        Output directory for saved figures.
+    """
+    if not equation_str or not equation_str.strip():
+        return
+
+    # Step 1: Detect canonical variables used in the equation
+    sorted_feats = sorted(feature_names, key=len, reverse=True)
+    found_canonical = set()
+    for feat in sorted_feats:
+        if feat in CANONICAL and re.search(r'\b' + re.escape(feat) + r'\b', equation_str):
+            found_canonical.add(CANONICAL[feat])
+
+    if len(found_canonical) != 2:
+        return
+
+    canonical_vars = sorted(found_canonical)
+    var1, var2 = canonical_vars[0], canonical_vars[1]
+
+    raw1, log1 = _RAW_LOG[var1]
+    raw2, log2 = _RAW_LOG[var2]
+
+    # Ensure output directory exists
+    os.makedirs(outdir, exist_ok=True)
+
+    # Get X as numpy array and build feature index
+    if isinstance(X_df_or_array, pd.DataFrame):
+        X_arr = X_df_or_array.values
+    else:
+        X_arr = np.asarray(X_df_or_array)
+
+    feat_idx = {name: i for i, name in enumerate(feature_names)}
+
+    def get_range(feat_name):
+        idx = feat_idx[feat_name]
+        col = X_arr[:, idx]
+        return float(col.min()), float(col.max())
+
+    grid_size = 200
+    np_namespace = {"exp": np.exp, "log": np.log, "sqrt": np.sqrt, "abs": np.abs}
+    eq_hash = hashlib.md5(equation_str.encode()).hexdigest()[:8]
+
+    # Step 3: Generate 4 figures — one per (var1_form, var2_form) combination
+    for form1, axis1_name in [("raw", raw1), ("log", log1)]:
+        for form2, axis2_name in [("raw", raw2), ("log", log2)]:
+            mn1, mx1 = get_range(axis1_name)
+            mn2, mx2 = get_range(axis2_name)
+            g1 = np.linspace(mn1, mx1, grid_size)
+            g2 = np.linspace(mn2, mx2, grid_size)
+            # axis1 varies along columns (x-axis), axis2 along rows (y-axis)
+            axis1_2d, axis2_2d = np.meshgrid(g1, g2)
+
+            # Build namespace with both raw and log forms for each canonical variable
+            namespace = {}
+            if form1 == "raw":
+                namespace[raw1] = axis1_2d
+                namespace[log1] = np.log(np.maximum(axis1_2d, 1e-8))
+            else:
+                namespace[log1] = axis1_2d
+                namespace[raw1] = np.exp(axis1_2d)
+
+            if form2 == "raw":
+                namespace[raw2] = axis2_2d
+                namespace[log2] = np.log(np.maximum(axis2_2d, 1e-8))
+            else:
+                namespace[log2] = axis2_2d
+                namespace[raw2] = np.exp(axis2_2d)
+
+            # Evaluate equation on grid
+            try:
+                Z1 = eval(equation_str, {"__builtins__": {}}, {**namespace, **np_namespace})
+                Z1 = np.asarray(Z1, dtype=float)
+            except Exception as e:
+                print(f"[contour] Could not evaluate equation for {axis1_name} vs {axis2_name}: {e}")
+                continue
+
+            fig, axes = plt.subplots(2, 2, figsize=(12, 10))
+            title_eq = equation_str[:80] + ("..." if len(equation_str) > 80 else "")
+            fig.suptitle(f"Contour: {axis1_name} vs {axis2_name}\n{title_eq}", fontsize=9)
+
+            # Subplot 1: log(mean_T) — equation output
+            ax = axes[0, 0]
+            im = ax.pcolormesh(axis1_2d, axis2_2d, Z1, cmap="viridis", shading="auto")
+            try:
+                ax.contour(axis1_2d, axis2_2d, Z1, colors="k", alpha=0.3, linewidths=0.5)
+            except Exception:
+                pass
+            fig.colorbar(im, ax=ax)
+            ax.set_title("log(mean_T)")
+            ax.set_xlabel(axis1_name)
+            ax.set_ylabel(axis2_name)
+
+            # Subplots 2, 3, 4
+            if found_canonical == {"alpha", "xb_norm"}:
+                T_grid = np.exp(Z1)
+                alpha_grid = namespace["alpha"]
+                log_xb_norm_grid = namespace["log_xb_norm"]
+
+                # Subplot 2: log(x_d)
+                ax2 = axes[0, 1]
+                log_xd = log_xb_norm_grid + alpha_grid * T_grid
+                im2 = ax2.pcolormesh(axis1_2d, axis2_2d, log_xd, cmap="viridis", shading="auto")
+                try:
+                    ax2.contour(axis1_2d, axis2_2d, log_xd, colors="k", alpha=0.3, linewidths=0.5)
+                except Exception:
+                    pass
+                fig.colorbar(im2, ax=ax2)
+                ax2.set_title("log(x_d)")
+                ax2.set_xlabel(axis1_name)
+                ax2.set_ylabel(axis2_name)
+
+                # Subplot 3: log(x_d / x_b) = alpha * T
+                ax3 = axes[1, 0]
+                Z3 = alpha_grid * T_grid
+                im3 = ax3.pcolormesh(axis1_2d, axis2_2d, Z3, cmap="viridis", shading="auto")
+                try:
+                    ax3.contour(axis1_2d, axis2_2d, Z3, colors="k", alpha=0.3, linewidths=0.5)
+                except Exception:
+                    pass
+                fig.colorbar(im3, ax=ax3)
+                ax3.set_title("log(x_d/x_b) = alpha*T")
+                ax3.set_xlabel(axis1_name)
+                ax3.set_ylabel(axis2_name)
+
+                # Subplot 4: x_d - x_b
+                ax4 = axes[1, 1]
+                xb_grid = np.exp(log_xb_norm_grid)
+                xd_grid = xb_grid * np.exp(alpha_grid * T_grid)
+                Z4 = xd_grid - xb_grid
+                im4 = ax4.pcolormesh(axis1_2d, axis2_2d, Z4, cmap="viridis", shading="auto")
+                try:
+                    ax4.contour(axis1_2d, axis2_2d, Z4, colors="k", alpha=0.3, linewidths=0.5)
+                except Exception:
+                    pass
+                fig.colorbar(im4, ax=ax4)
+                ax4.set_title("x_d - x_b")
+                ax4.set_xlabel(axis1_name)
+                ax4.set_ylabel(axis2_name)
+            else:
+                for ax_na in [axes[0, 1], axes[1, 0], axes[1, 1]]:
+                    ax_na.set_facecolor("gray")
+                    ax_na.text(0.5, 0.5, "N/A", transform=ax_na.transAxes,
+                               ha="center", va="center", fontsize=20)
+                    ax_na.axis("off")
+
+            plt.tight_layout()
+            fname = f"contour_{eq_hash}_{axis1_name}_vs_{axis2_name}.png"
+            fpath = os.path.join(outdir, fname)
+            fig.savefig(fpath, dpi=150)
+            plt.close(fig)
+            print(f"[contour] Saved -> {fpath}")
 
 
 def plot_input_distributions(y, y_log, outdir):
@@ -503,7 +711,14 @@ def main():
     if os.path.isfile(equations_out_path):
         print(f"[skip] Output file already exists: {equations_out_path}")
         print("[skip] Symbolic regression will not be re-run. Delete the file to force a new run.")
-        
+        eqs_existing = pd.read_csv(equations_out_path)
+        for _, eq_row in eqs_existing.iterrows():
+            raw_eq = str(eq_row["equation"])
+            readable_eq = _rename_equation(raw_eq, feature_names)
+            try:
+                plot_two_variable_contours(readable_eq, feature_names, X, args.outdir)
+            except Exception as e:
+                print(f"[contour] Warning: could not generate contour plots: {e}")
     else:
 
         scaler_params_df.to_csv(os.path.join(args.outdir, "scaler_params.csv"), index=False)
@@ -584,6 +799,13 @@ def main():
             print(eqs_sorted[["complexity", "loss", "equation"]].head(20).to_string(index=False))
             # Save a nicely sorted copy
             eqs_sorted.to_csv(os.path.join(args.outdir, "equations_sorted_by_loss.csv"), index=False)
+            for _, eq_row in eqs_sorted.iterrows():
+                raw_eq = str(eq_row["equation"])
+                readable_eq = _rename_equation(raw_eq, feature_names)
+                try:
+                    plot_two_variable_contours(readable_eq, feature_names, X, args.outdir)
+                except Exception as e:
+                    print(f"[contour] Warning: could not generate contour plots for equation '{readable_eq[:60]}': {e}")
         except Exception as e:
             print(f"Could not print equations_ nicely: {e}")
             print("Model object:", model)
