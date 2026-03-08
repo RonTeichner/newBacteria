@@ -196,6 +196,13 @@ def main():
 
     # ---------- Fit PySR ----------
     os.makedirs(args.outdir, exist_ok=True)
+
+    equations_out_path = os.path.join(args.outdir, "equations_sorted_by_loss.csv")
+    if os.path.isfile(equations_out_path):
+        print(f"[skip] Output file already exists: {equations_out_path}")
+        print("[skip] Symbolic regression will not be re-run. Delete the file to force a new run.")
+        return
+
     scaler_params_df.to_csv(os.path.join(args.outdir, "scaler_params.csv"), index=False)
 
     # -- Plot input distributions before the long PySR run --
