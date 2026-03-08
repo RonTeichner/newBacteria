@@ -28,8 +28,70 @@ from sklearn.model_selection import train_test_split
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 from sklearn.preprocessing import StandardScaler
 
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from scipy import stats
+
 # PySR
 from pysr import PySRRegressor
+
+
+def plot_input_distributions(y, y_log, outdir):
+    """Save a 2x2 figure: histograms + box-plots of T and log(T)."""
+
+    def _annotate_stats(ax, data):
+        n   = len(data)
+        mn  = np.mean(data)
+        sd  = np.std(data, ddof=1)
+        med = np.median(data)
+        sk  = float(stats.skew(data))
+        ku  = float(stats.kurtosis(data))
+        lo  = float(np.min(data))
+        hi  = float(np.max(data))
+        txt = (f"N={n}\nmean={mn:.4g}\nstd={sd:.4g}\n"
+               f"median={med:.4g}\nskew={sk:.3g}\n"
+               f"kurt={ku:.3g}\nmin={lo:.4g}\nmax={hi:.4g}")
+        ax.text(0.97, 0.97, txt, transform=ax.transAxes,
+                fontsize=8, va="top", ha="right",
+                bbox=dict(boxstyle="round,pad=0.3", facecolor="wheat", alpha=0.5))
+
+    def _hist_with_normal(ax, data, xlabel, title):
+        ax.hist(data, bins="fd", density=True, alpha=0.6,
+                color="steelblue", edgecolor="white", label="data")
+        mu_fit, sd_fit = stats.norm.fit(data)
+        x_fit = np.linspace(data.min(), data.max(), 300)
+        ax.plot(x_fit, stats.norm.pdf(x_fit, mu_fit, sd_fit),
+                "r-", lw=2, label=f"Normal fit (mu={mu_fit:.4g}, sigma={sd_fit:.4g})")
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel("Density")
+        ax.set_title(title)
+        ax.legend(fontsize=8)
+        _annotate_stats(ax, data)
+
+    fig, axes = plt.subplots(2, 2, figsize=(12, 9))
+    fig.suptitle("Input data distributions: T and log(T)", fontsize=14)
+
+    _hist_with_normal(axes[0, 0], y,     xlabel="T  (mean_T)",      title="Histogram of T")
+    _hist_with_normal(axes[0, 1], y_log, xlabel="log(T)  (mu_log)", title="Histogram of log(T)")
+
+    axes[1, 0].boxplot(y,     vert=True, patch_artist=True,
+                       boxprops=dict(facecolor="steelblue", alpha=0.6))
+    axes[1, 0].set_ylabel("T  (mean_T)")
+    axes[1, 0].set_title("Box-plot of T")
+    axes[1, 0].set_xticks([])
+
+    axes[1, 1].boxplot(y_log, vert=True, patch_artist=True,
+                       boxprops=dict(facecolor="steelblue", alpha=0.6))
+    axes[1, 1].set_ylabel("log(T)  (mu_log)")
+    axes[1, 1].set_title("Box-plot of log(T)")
+    axes[1, 1].set_xticks([])
+
+    plt.tight_layout()
+    out_path = os.path.join(outdir, "input_T_distributions.png")
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    print(f"[plot] Saved input distribution figure -> {out_path}")
 
 
 def main():
@@ -97,6 +159,9 @@ def main():
     # ---------- Fit PySR ----------
     os.makedirs(args.outdir, exist_ok=True)
     scaler_params_df.to_csv(os.path.join(args.outdir, "scaler_params.csv"), index=False)
+
+    # -- Plot input distributions before the long PySR run --
+    plot_input_distributions(y, y_log, args.outdir)
 
     model = PySRRegressor(
         niterations=args.niterations,
