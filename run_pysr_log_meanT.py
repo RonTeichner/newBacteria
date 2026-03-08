@@ -22,6 +22,7 @@ Notes:
 
 import argparse
 import os
+import re
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
@@ -31,6 +32,7 @@ from sklearn.preprocessing import StandardScaler
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
 from scipy import stats
 
 # PySR
@@ -152,6 +154,80 @@ def annotate_equations(equations_csv_path, var_log_T, outdir):
     print("\n=== Annotated equations (top 20) ===")
     print(eqs[display_cols].head(20).to_string(index=False))
     print(f"\n[annotate] Saved annotated equations -> {out_path}")
+
+
+def _to_latex(eq_str, feature_names):
+    """Replace PySR variable names x0, x1, ... with LaTeX equivalents."""
+    # Step 1: replace x0..xN with feature names
+    for i, name in enumerate(feature_names):
+        eq_str = re.sub(rf'\bx{i}\b', name, eq_str)
+    # Step 2: apply LaTeX substitutions using word-boundary matching (longest match first)
+    # Using word boundaries prevents re-substitution of already-replaced LaTeX text.
+    replacements = [
+        ("log_alpha_prev", r"\log(\alpha_{-1})"),
+        ("log_xd_prev_norm", r"\log(x_{d,-1})"),
+        ("log_xb_prev_norm", r"\log(x_{b,-1})"),
+        ("log_xd_prev",     r"\log(x_{d,-1})"),
+        ("log_xb_prev",     r"\log(x_{b,-1})"),
+        ("log_xb_norm",     r"\log(x_b)"),
+        ("log_alpha",       r"\log(\alpha)"),
+        ("log_T_prev",      r"\log(T_{-1})"),
+        ("log_f",           r"\log(f)"),
+        ("alpha_prev",      r"\alpha_{-1}"),
+        ("xd_prev_norm",    r"x_{d,-1}"),
+        ("xb_prev_norm",    r"x_{b,-1}"),
+        ("xd_prev",         r"x_{d,-1}"),
+        ("xb_prev",         r"x_{b,-1}"),
+        ("xb_norm",         r"x_b"),
+        ("T_prev",          r"T_{-1}"),
+        ("alpha",           r"\alpha"),
+        ("xb",              r"x_b"),
+    ]
+    for src, dst in replacements:
+        eq_str = re.sub(r'\b' + re.escape(src) + r'\b', lambda m, d=dst: d, eq_str)
+    return eq_str
+
+
+def save_equations_pdf(eqs_sorted, feature_names, outdir):
+    """Save a multi-page PDF where each page shows one equation from the Pareto front."""
+    pdf_path = os.path.join(outdir, "equations_report.pdf")
+    N = len(eqs_sorted)
+
+    with PdfPages(pdf_path) as pdf:
+        for i, (_, row) in enumerate(eqs_sorted.iterrows()):
+            raw_eq = str(row["equation"])
+            latex_eq = _to_latex(raw_eq, feature_names)
+            latex_str = f"${latex_eq}$"
+
+            def _make_fig(latex_line):
+                fig = plt.figure(figsize=(10, 4), facecolor="white")
+                fig.patch.set_facecolor("white")
+                ax = fig.add_axes([0, 0, 1, 1])
+                ax.axis("off")
+                fig.text(0.5, 0.85, f"Equation {i + 1} of {N}",
+                         ha="center", fontsize=16, fontweight="bold",
+                         transform=fig.transFigure)
+                fig.text(0.5, 0.70,
+                         f"Complexity: {row['complexity']}    Loss: {row['loss']:.6g}",
+                         ha="center", fontsize=12, transform=fig.transFigure)
+                fig.text(0.5, 0.50, latex_line,
+                         ha="center", fontsize=14, transform=fig.transFigure,
+                         usetex=False)
+                fig.text(0.5, 0.25, f"PySR: {raw_eq}",
+                         ha="center", fontsize=9, family="monospace", color="gray",
+                         transform=fig.transFigure)
+                return fig
+
+            fig = _make_fig(latex_str)
+            try:
+                pdf.savefig(fig)
+            except Exception:
+                plt.close(fig)
+                fig = _make_fig(f"{latex_eq}  (LaTeX render failed)")
+                pdf.savefig(fig)
+            plt.close(fig)
+
+    print(f"[PDF] Saved equations report ({N} equations) -> {pdf_path}")
 
 
 def main():
@@ -348,6 +424,11 @@ def main():
         except Exception as e:
             print(f"Could not print equations_ nicely: {e}")
             print("Model object:", model)
+
+        try:
+            save_equations_pdf(eqs_sorted, feature_names, args.outdir)
+        except Exception as e:
+            print(f"[PDF] Warning: could not save equations PDF: {e}")
     
         print(f"\nSaved outputs to: {args.outdir}")
         print("Done.")
