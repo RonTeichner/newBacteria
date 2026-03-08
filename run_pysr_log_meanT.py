@@ -13,7 +13,8 @@ Learn log(mean_T) = g(f, xb_norm, alpha, xb_prev_norm, T_prev)
 using operators {+,-,*,/,exp,log,sqrt,abs} and moderate parsimony.
 
 Usage:
-  python run_pysr_log_meanT.py --csv fptd_cells_mu_dataset.csv
+  python run_pysr_log_meanT.py --csv fptd_cells_mu_dataset.csv --target y
+  python run_pysr_log_meanT.py --csv fptd_cells_mu_dataset.csv --target y_log
 
 Notes:
 - PySR uses a Julia backend. Ensure Julia is installed and available in PATH.
@@ -82,7 +83,7 @@ def _rename_equation(eq_str, feature_names):
     return s
 
 
-def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdir):
+def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdir, target="y"):
     """
     If the equation uses exactly two canonical variables, generate 4 contour figures
     (one per axis-form combination) each with a 2x3 subplot.
@@ -97,6 +98,8 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
         The full feature matrix (used to determine grid ranges).
     outdir : str
         Output directory for saved figures.
+    target : str
+        Regression target used: 'y' for mean_T (linear), 'y_log' for log(mean_T).
     """
     if not equation_str or not equation_str.strip():
         return
@@ -175,7 +178,7 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
             title_eq = equation_str[:80] + ("..." if len(equation_str) > 80 else "")
             fig.suptitle(f"Contour: {axis1_name} vs {axis2_name}\n{title_eq}", fontsize=9)
 
-            # Subplot 1: log(mean_T) — equation output
+            # Subplot 1: equation output (in target space)
             ax = axes[0, 0]
             im = ax.pcolormesh(axis1_2d, axis2_2d, Z1, cmap="viridis", shading="auto")
             try:
@@ -183,13 +186,17 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
             except Exception:
                 pass
             fig.colorbar(im, ax=ax)
-            ax.set_title("log(mean_T)")
+            ax.set_title("log(mean_T)" if target == "y_log" else "mean_T")
             ax.set_xlabel(axis1_name)
             ax.set_ylabel(axis2_name)
 
             # Subplots 2, 3, 4
             if found_canonical == {"alpha", "xb_norm"}:
-                T_grid = np.exp(Z1)
+                # T_grid depends on the target space
+                if target == "y_log":
+                    T_grid = np.exp(Z1)   # Z1 = log(T), so T = exp(Z1)
+                else:
+                    T_grid = Z1           # Z1 = T directly
                 alpha_grid = namespace["alpha"]
                 log_xb_norm_grid = namespace["log_xb_norm"]
 
@@ -254,16 +261,21 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
                                ha="center", va="center", fontsize=20)
                     ax_na.axis("off")
 
-            # Subplot 5: T = exp(log(mean_T)) — always shown
+            # Subplot 5: cross-space conversion — always shown
             ax5 = axes[0, 2]
-            Z5 = np.exp(Z1)
+            if target == "y_log":
+                Z5 = np.exp(Z1)
+                title5 = "T = exp(log(mean_T))"
+            else:
+                Z5 = np.log(np.maximum(Z1, 1e-12))
+                title5 = "log(T) = log(mean_T)"
             im5 = ax5.pcolormesh(axis1_2d, axis2_2d, Z5, cmap="viridis", shading="auto")
             try:
                 ax5.contour(axis1_2d, axis2_2d, Z5, colors="k", alpha=0.3, linewidths=0.5)
             except Exception:
                 pass
             fig.colorbar(im5, ax=ax5)
-            ax5.set_title("T = exp(log(mean_T))")
+            ax5.set_title(title5)
             ax5.set_xlabel(axis1_name)
             ax5.set_ylabel(axis2_name)
 
@@ -332,10 +344,10 @@ def plot_input_distributions(y, y_log, outdir):
     print(f"[plot] Saved input distribution figure -> {out_path}")
 
 
-def annotate_equations(equations_csv_path, var_log_T, outdir):
+def annotate_equations(equations_csv_path, var_target, outdir, target="y"):
     """
     Load equations_sorted_by_loss.csv, rename xN tokens to readable variable names,
-    add loss_over_var_logT = loss / var_log_T, and save as equations_annotated.csv.
+    add loss_over_var_target = loss / var_target, and save as equations_annotated.csv.
     """
     if not os.path.isfile(equations_csv_path):
         print(f"[annotate] Warning: {equations_csv_path} not found; skipping annotation.")
@@ -370,29 +382,29 @@ def annotate_equations(equations_csv_path, var_log_T, outdir):
         return s
 
     eqs["equation_readable"] = eqs["equation"].apply(_rename)
-    eqs["loss_over_var_logT"] = eqs["loss"] / var_log_T
+    eqs["loss_over_var_target"] = eqs["loss"] / var_target
 
-    # Reorder columns: insert equation_readable after equation, loss_over_var_logT after loss
+    # Reorder columns: insert equation_readable after equation, loss_over_var_target after loss
     cols = list(eqs.columns)
     # Remove new cols first (they're at the end)
-    cols = [c for c in cols if c not in ("equation_readable", "loss_over_var_logT")]
+    cols = [c for c in cols if c not in ("equation_readable", "loss_over_var_target")]
     # Insert in desired positions
     eq_idx = cols.index("equation")
     cols.insert(eq_idx + 1, "equation_readable")
     loss_idx = cols.index("loss")
-    cols.insert(loss_idx + 1, "loss_over_var_logT")
+    cols.insert(loss_idx + 1, "loss_over_var_target")
     eqs = eqs[cols]
 
     out_path = os.path.join(outdir, "equations_annotated.csv")
     eqs.to_csv(out_path, index=False)
 
-    display_cols = [c for c in ["complexity", "loss", "loss_over_var_logT", "equation_readable"] if c in eqs.columns]
+    display_cols = [c for c in ["complexity", "loss", "loss_over_var_target", "equation_readable"] if c in eqs.columns]
     print("\n=== Annotated equations (top 20) ===")
     print(eqs[display_cols].head(20).to_string(index=False))
     print(f"\n[annotate] Saved annotated equations -> {out_path}")
 
 
-def annotate_equations_raw(equations_csv_path, scaler_params_path, feature_names, var_log_T, outdir):
+def annotate_equations_raw(equations_csv_path, scaler_params_path, feature_names, var_target, outdir, target="y"):
     """
     Load equations_sorted_by_loss.csv and scaler_params.csv, substitute each xN token
     with its z-score expansion ((raw_name - mean_N) / std_N), attempt sympy simplification,
@@ -446,13 +458,13 @@ def annotate_equations_raw(equations_csv_path, scaler_params_path, feature_names
 
     eqs["equation_raw_substituted"] = eqs["equation"].apply(_substitute_raw)
     eqs["equation_raw_simplified"] = eqs["equation_raw_substituted"].apply(_simplify)
-    eqs["loss_over_var_logT"] = eqs["loss"] / var_log_T
+    eqs["loss_over_var_target"] = eqs["loss"] / var_target
 
-    # Reorder columns: insert loss_over_var_logT after loss, new cols at end
+    # Reorder columns: insert loss_over_var_target after loss, new cols at end
     cols = list(eqs.columns)
-    cols = [c for c in cols if c not in ("equation_raw_substituted", "equation_raw_simplified", "loss_over_var_logT")]
+    cols = [c for c in cols if c not in ("equation_raw_substituted", "equation_raw_simplified", "loss_over_var_target")]
     loss_idx = cols.index("loss")
-    cols.insert(loss_idx + 1, "loss_over_var_logT")
+    cols.insert(loss_idx + 1, "loss_over_var_target")
     cols.append("equation_raw_substituted")
     cols.append("equation_raw_simplified")
     eqs = eqs[cols]
@@ -460,7 +472,7 @@ def annotate_equations_raw(equations_csv_path, scaler_params_path, feature_names
     out_path = os.path.join(outdir, "equations_annotated_raw.csv")
     eqs.to_csv(out_path, index=False)
 
-    display_cols = [c for c in ["complexity", "loss", "loss_over_var_logT", "equation_raw_simplified"] if c in eqs.columns]
+    display_cols = [c for c in ["complexity", "loss", "loss_over_var_target", "equation_raw_simplified"] if c in eqs.columns]
     print("\n=== Annotated raw equations (top 20) ===")
     print(eqs[display_cols].head(20).to_string(index=False))
     print(f"\n[annotate_raw] Saved annotated raw equations -> {out_path}")
@@ -540,19 +552,20 @@ def save_equations_pdf(eqs_sorted, feature_names, outdir):
     print(f"[PDF] Saved equations report ({N} equations) -> {pdf_path}")
 
 
-def validate_equation(equation_str, X_df, y_log, feature_names, var_log_T, outdir):
+def validate_equation(equation_str, X_df, y_target, feature_names, var_target, outdir, target="y"):
     """
     Evaluate `equation_str` on every row of X_df, compute loss and
-    loss/var(log(T)) vs ground-truth y_log, and write results to JSON.
+    loss/var_target vs ground-truth y_target, and write results to JSON.
 
     Parameters
     ----------
     equation_str  : str   — expression in terms of raw feature names
     X_df          : pd.DataFrame — columns are exactly `feature_names`
-    y_log         : np.ndarray  — ground-truth log(T) values (full dataset)
+    y_target      : np.ndarray  — ground-truth target values (full dataset)
     feature_names : list of str
-    var_log_T     : float — pre-computed var(log(T)) with ddof=1
+    var_target    : float — pre-computed var(y_target) with ddof=1
     outdir        : str   — directory where the JSON is written
+    target        : str   — 'y' for mean_T space, 'y_log' for log(mean_T) space
     """
     if not equation_str or not equation_str.strip():
         print("[validate_equation] Warning: empty equation string; skipping validation.")
@@ -566,38 +579,69 @@ def validate_equation(equation_str, X_df, y_log, feature_names, var_log_T, outdi
     namespace["abs"] = np.abs
 
     try:
-        pred_log_T = eval(equation_str, {"__builtins__": {}}, namespace)
-        pred_log_T = np.asarray(pred_log_T, dtype=float)
+        pred = eval(equation_str, {"__builtins__": {}}, namespace)
+        pred = np.asarray(pred, dtype=float)
     except Exception as exc:
         print(f"[validate_equation] Error evaluating equation: {exc}")
         return
 
-    if pred_log_T.shape != y_log.shape:
+    if pred.shape != y_target.shape:
         print(
-            f"[validate_equation] Error: equation produced shape {pred_log_T.shape} "
-            f"but expected {y_log.shape}; skipping validation."
+            f"[validate_equation] Error: equation produced shape {pred.shape} "
+            f"but expected {y_target.shape}; skipping validation."
         )
         return
 
-    mse = float(np.mean((y_log - pred_log_T) ** 2))
-    loss_over_var = mse / var_log_T
+    target_label = "log(mean_T)" if target == "y_log" else "mean_T"
+
+    # Primary metrics — in target space
+    mse = float(np.mean((y_target - pred) ** 2))
+    loss_over_var = mse / var_target
     rmse = float(np.sqrt(mse))
-    mae = float(np.mean(np.abs(y_log - pred_log_T)))
-    ss_res = float(np.sum((y_log - pred_log_T) ** 2))
-    ss_tot = float(np.sum((y_log - np.mean(y_log)) ** 2))
+    mae = float(np.mean(np.abs(y_target - pred)))
+    ss_res = float(np.sum((y_target - pred) ** 2))
+    ss_tot = float(np.sum((y_target - np.mean(y_target)) ** 2))
     r2 = float(1.0 - ss_res / ss_tot) if ss_tot != 0.0 else float("nan")
-    n_samples = int(len(y_log))
+    n_samples = int(len(y_target))
 
     results = {
         "equation": equation_str,
+        "target": target,
         "n_samples": n_samples,
         "mse_loss": mse,
-        "loss_over_var_logT": loss_over_var,
+        "loss_over_var_target": loss_over_var,
         "rmse": rmse,
         "mae": mae,
         "r2": r2,
-        "var_log_T": var_log_T,
+        "var_target": var_target,
     }
+
+    # Cross-space metrics
+    if target == "y_log":
+        # Convert log-space predictions back to T scale
+        y_T = np.exp(y_target)
+        pred_T = np.exp(pred)
+        rmse_cross = float(np.sqrt(np.mean((y_T - pred_T) ** 2)))
+        mae_cross = float(np.mean(np.abs(y_T - pred_T)))
+        ss_res_cross = float(np.sum((y_T - pred_T) ** 2))
+        ss_tot_cross = float(np.sum((y_T - np.mean(y_T)) ** 2))
+        r2_cross = float(1.0 - ss_res_cross / ss_tot_cross) if ss_tot_cross != 0.0 else float("nan")
+        results["rmse_T"] = rmse_cross
+        results["mae_T"] = mae_cross
+        results["r2_T"] = r2_cross
+    else:
+        # Convert linear-space predictions to log scale
+        eps = 1e-12
+        log_y = np.log(np.maximum(y_target, eps))
+        log_pred = np.log(np.maximum(pred, eps))
+        rmse_cross = float(np.sqrt(np.mean((log_y - log_pred) ** 2)))
+        mae_cross = float(np.mean(np.abs(log_y - log_pred)))
+        ss_res_cross = float(np.sum((log_y - log_pred) ** 2))
+        ss_tot_cross = float(np.sum((log_y - np.mean(log_y)) ** 2))
+        r2_cross = float(1.0 - ss_res_cross / ss_tot_cross) if ss_tot_cross != 0.0 else float("nan")
+        results["rmse_log_T"] = rmse_cross
+        results["mae_log_T"] = mae_cross
+        results["r2_log_T"] = r2_cross
 
     os.makedirs(outdir, exist_ok=True)
     out_path = os.path.join(outdir, "validation_results.json")
@@ -606,6 +650,7 @@ def validate_equation(equation_str, X_df, y_log, feature_names, var_log_T, outdi
 
     print("\n=== Equation validation ===")
     print(f"Equation  : {equation_str}")
+    print(f"Target    : {target_label}")
     print(f"N samples : {n_samples}")
     print(f"MSE loss  : {mse:.6g}")
     print(f"loss/var  : {loss_over_var:.6g}")
@@ -638,15 +683,23 @@ def main():
     parser.add_argument(
         "--validate_equation",
         type=str,
-        default="-0.56210744499893*log_alpha - 0.758597870823417*log_xb_norm - 0.738149312853243",#"-0.388624491761736*alpha - 0.28889310936406*log_alpha - 0.756149472900905*log_xb_norm - 0.36271981274313",
+        default="",
         help=(
             "A string expression in terms of the raw feature names "
             "(f, xb_norm, alpha, xb_prev_norm, T_prev, log_f, log_xb_norm, "
             "log_alpha, log_xb_prev_norm, xd_prev_norm, log_xd_prev_norm, "
             "alpha_prev, log_alpha_prev, log_T_prev) that will be evaluated "
-            "row-by-row to produce an estimate of log(T). "
+            "row-by-row to produce an estimate of mean_T if --target y or "
+            "log(mean_T) if --target y_log. "
             "Pass an empty string to skip validation."
         ),
+    )
+    parser.add_argument(
+        "--target",
+        type=str,
+        default="y",
+        choices=["y", "y_log"],
+        help="Regression target: 'y' for raw mean_T (default), 'y_log' for log(mean_T)."
     )
     args = parser.parse_args()
 
@@ -700,19 +753,23 @@ def main():
     ])
     y = df["mean_T"].to_numpy(dtype=float)
 
-    # ---------- Target transform: log(mean_T) ----------
-    # Ensure positivity for log; add small epsilon if needed
+    # Always compute log(y) for cross-space use
     eps = 1e-12
     if np.any(y <= 0):
         raise ValueError("mean_T contains non-positive values; cannot take log safely.")
     y_log = np.log(y + eps)
 
-    var_log_T = float(np.var(y_log, ddof=1))
-    print(f"[info] var(log(T)) = {var_log_T:.6g}")
+    # Select regression target
+    y_target = y_log if args.target == "y_log" else y
+    target_label = "log(mean_T)" if args.target == "y_log" else "mean_T"
+
+    # Variance of the chosen target (for normalised loss metrics)
+    var_target = float(np.var(y_target, ddof=1))
+    print(f"[info] var({target_label}) = {var_target:.6g}")
 
     # ---------- Split ----------
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y_log, test_size=args.test_size, random_state=args.seed
+        X, y_target, test_size=args.test_size, random_state=args.seed
     )
 
     # ---------- Standardize inputs ----------
@@ -743,7 +800,7 @@ def main():
             raw_eq = str(eq_row["equation"])
             readable_eq = _rename_equation(raw_eq, feature_names)
             try:
-                plot_two_variable_contours(readable_eq, feature_names, X, args.outdir)
+                plot_two_variable_contours(readable_eq, feature_names, X, args.outdir, target=args.target)
             except Exception as e:
                 print(f"[contour] Warning: could not generate contour plots: {e}")
     else:
@@ -790,31 +847,41 @@ def main():
     
         model.fit(X_train_scaled, y_train)
     
-        # ---------- Evaluate in log-space ----------
-        pred_log = model.predict(X_test_scaled)
+        # ---------- Evaluate in target space ----------
+        pred = model.predict(X_test_scaled)
     
-        rmse_log = np.sqrt(mean_squared_error(y_test, pred_log))
-        mae_log = mean_absolute_error(y_test, pred_log)
-        r2_log = r2_score(y_test, pred_log)
+        rmse_primary = np.sqrt(mean_squared_error(y_test, pred))
+        mae_primary = mean_absolute_error(y_test, pred)
+        r2_primary = r2_score(y_test, pred)
     
-        print("\n=== Test metrics (log-space) ===")
-        print(f"RMSE(log(mean_T)): {rmse_log:.6f}")
-        print(f"MAE (log(mean_T)): {mae_log:.6f}")
-        print(f"R^2 (log(mean_T)): {r2_log:.6f}")
+        print(f"\n=== Test metrics ({target_label} space) ===")
+        print(f"RMSE({target_label}): {rmse_primary:.6f}")
+        print(f"MAE ({target_label}): {mae_primary:.6f}")
+        print(f"R^2 ({target_label}): {r2_primary:.6f}")
     
-        # ---------- Evaluate back on mean_T scale ----------
-        # mean_T_hat = exp(pred_log)
-        y_test_T = np.exp(y_test)
-        pred_T = np.exp(pred_log)
-    
-        rmse_T = np.sqrt(mean_squared_error(y_test_T, pred_T))
-        mae_T = mean_absolute_error(y_test_T, pred_T)
-        r2_T = r2_score(y_test_T, pred_T)
-    
-        print("\n=== Test metrics (original mean_T scale) ===")
-        print(f"RMSE(mean_T): {rmse_T:.6f}")
-        print(f"MAE (mean_T): {mae_T:.6f}")
-        print(f"R^2 (mean_T): {r2_T:.6f}")
+        if args.target == "y_log":
+            # ---------- Evaluate back on mean_T scale ----------
+            y_test_T = np.exp(y_test)
+            pred_T = np.exp(pred)
+            rmse_T = np.sqrt(mean_squared_error(y_test_T, pred_T))
+            mae_T = mean_absolute_error(y_test_T, pred_T)
+            r2_T = r2_score(y_test_T, pred_T)
+            print("\n=== Test metrics (original mean_T scale) ===")
+            print(f"RMSE(mean_T): {rmse_T:.6f}")
+            print(f"MAE (mean_T): {mae_T:.6f}")
+            print(f"R^2 (mean_T): {r2_T:.6f}")
+        else:
+            # ---------- Evaluate on log scale ----------
+            eps = 1e-12
+            y_test_log = np.log(np.maximum(y_test, eps))
+            pred_log = np.log(np.maximum(pred, eps))
+            rmse_log = np.sqrt(mean_squared_error(y_test_log, pred_log))
+            mae_log = mean_absolute_error(y_test_log, pred_log)
+            r2_log = r2_score(y_test_log, pred_log)
+            print("\n=== Test metrics (log scale) ===")
+            print(f"RMSE(log(mean_T)): {rmse_log:.6f}")
+            print(f"MAE (log(mean_T)): {mae_log:.6f}")
+            print(f"R^2 (log(mean_T)): {r2_log:.6f}")
     
         # ---------- Show best equations ----------
         # PySR stores a Pareto front of equations (accuracy vs complexity).
@@ -830,7 +897,7 @@ def main():
                 raw_eq = str(eq_row["equation"])
                 readable_eq = _rename_equation(raw_eq, feature_names)
                 try:
-                    plot_two_variable_contours(readable_eq, feature_names, X, args.outdir)
+                    plot_two_variable_contours(readable_eq, feature_names, X, args.outdir, target=args.target)
                 except Exception as e:
                     print(f"[contour] Warning: could not generate contour plots for equation '{readable_eq[:60]}': {e}")
         except Exception as e:
@@ -845,11 +912,11 @@ def main():
         print(f"\nSaved outputs to: {args.outdir}")
         print("Done.")
 
-    annotate_equations(equations_out_path, var_log_T, args.outdir)
-    annotate_equations_raw(equations_out_path, os.path.join(args.outdir, "scaler_params.csv"), feature_names, var_log_T, args.outdir)
+    annotate_equations(equations_out_path, var_target, args.outdir, target=args.target)
+    annotate_equations_raw(equations_out_path, os.path.join(args.outdir, "scaler_params.csv"), feature_names, var_target, args.outdir, target=args.target)
 
     X_df = pd.DataFrame(X, columns=feature_names)
-    validate_equation(args.validate_equation, X_df, y_log, feature_names, var_log_T, args.outdir)
+    validate_equation(args.validate_equation, X_df, y_target, feature_names, var_target, args.outdir, target=args.target)
 
 
 if __name__ == "__main__":
