@@ -41,6 +41,8 @@ import argparse
 import os
 import sys
 
+import pandas as pd
+
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
@@ -63,6 +65,7 @@ OUTPUT_NAMES = ["log_a", "log_c", "log_scale"]
 # 14-feature column indices for the basic inputs
 COL_F           = 0
 COL_XB_NORM     = 1
+COL_ALPHA       = 2
 COL_XB_PREV     = 6
 COL_T_PREV      = 12
 
@@ -408,6 +411,32 @@ def visualize(args):
     x_scale_gg = scalers_gg["x_scale"].astype(np.float32)
     y_mean_gg  = scalers_gg["y_mean"].astype(np.float32)
     y_scale_gg = scalers_gg["y_scale"].astype(np.float32)
+
+    # ------------------------------------------------------------------
+    # 5b. Export (X_bio, mu) dataset for trimmed cells
+    # ------------------------------------------------------------------
+    X_bio = X_trim[:, [COL_F, COL_XB_NORM, COL_ALPHA, COL_XB_PREV, COL_T_PREV]]
+    # shape: (N_trim, 5), columns: [f, xb_norm, alpha, xb_prev_norm, T_prev]
+
+    log_params_trim = run_network(
+        model_gg, X_trim,
+        x_mean_gg, x_scale_gg, y_mean_gg, y_scale_gg,
+        device,
+    )  # shape: (N_trim, 3) -> [log_a, log_c, log_scale]
+
+    mu_trim, _, _, _, _ = acs_to_interpretable(
+        log_params_trim[:, 0],
+        log_params_trim[:, 1],
+        log_params_trim[:, 2],
+    )  # mu shape: (N_trim,)
+
+    df = pd.DataFrame(
+        np.concatenate([X_bio, mu_trim[:, np.newaxis]], axis=1),
+        columns=["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev", "mu"],
+    )
+    csv_path = os.path.join(args.outdir, "fptd_cells_mu_dataset.csv")
+    df.to_csv(csv_path, index=False)
+    print(f"Saved mu dataset: {csv_path}  ({len(df)} rows)")
 
     # ------------------------------------------------------------------
     # 6. Evaluate network on the grid for all combinations of fixed inputs
