@@ -21,6 +21,7 @@ Notes:
 """
 
 import argparse
+import json
 import os
 import re
 import numpy as np
@@ -304,6 +305,81 @@ def save_equations_pdf(eqs_sorted, feature_names, outdir):
     print(f"[PDF] Saved equations report ({N} equations) -> {pdf_path}")
 
 
+def validate_equation(equation_str, X_df, y_log, feature_names, var_log_T, outdir):
+    """
+    Evaluate `equation_str` on every row of X_df, compute loss and
+    loss/var(log(T)) vs ground-truth y_log, and write results to JSON.
+
+    Parameters
+    ----------
+    equation_str  : str   — expression in terms of raw feature names
+    X_df          : pd.DataFrame — columns are exactly `feature_names`
+    y_log         : np.ndarray  — ground-truth log(T) values (full dataset)
+    feature_names : list of str
+    var_log_T     : float — pre-computed var(log(T)) with ddof=1
+    outdir        : str   — directory where the JSON is written
+    """
+    if not equation_str or not equation_str.strip():
+        print("[validate_equation] Warning: empty equation string; skipping validation.")
+        return
+
+    namespace = {name: X_df[name].to_numpy() for name in feature_names}
+    namespace["np"] = np
+    namespace["exp"] = np.exp
+    namespace["log"] = np.log
+    namespace["sqrt"] = np.sqrt
+    namespace["abs"] = np.abs
+
+    try:
+        pred_log_T = eval(equation_str, {"__builtins__": {}}, namespace)
+        pred_log_T = np.asarray(pred_log_T, dtype=float)
+    except Exception as exc:
+        print(f"[validate_equation] Error evaluating equation: {exc}")
+        return
+
+    if pred_log_T.shape != y_log.shape:
+        print(
+            f"[validate_equation] Error: equation produced shape {pred_log_T.shape} "
+            f"but expected {y_log.shape}; skipping validation."
+        )
+        return
+
+    mse = float(np.mean((y_log - pred_log_T) ** 2))
+    loss_over_var = mse / var_log_T
+    rmse = float(np.sqrt(mse))
+    mae = float(np.mean(np.abs(y_log - pred_log_T)))
+    ss_res = float(np.sum((y_log - pred_log_T) ** 2))
+    ss_tot = float(np.sum((y_log - np.mean(y_log)) ** 2))
+    r2 = float(1.0 - ss_res / ss_tot) if ss_tot != 0.0 else float("nan")
+    n_samples = int(len(y_log))
+
+    results = {
+        "equation": equation_str,
+        "n_samples": n_samples,
+        "mse_loss": mse,
+        "loss_over_var_logT": loss_over_var,
+        "rmse": rmse,
+        "mae": mae,
+        "r2": r2,
+        "var_log_T": var_log_T,
+    }
+
+    os.makedirs(outdir, exist_ok=True)
+    out_path = os.path.join(outdir, "validation_results.json")
+    with open(out_path, "w") as fh:
+        json.dump(results, fh, indent=4)
+
+    print("\n=== Equation validation ===")
+    print(f"Equation  : {equation_str}")
+    print(f"N samples : {n_samples}")
+    print(f"MSE loss  : {mse:.6g}")
+    print(f"loss/var  : {loss_over_var:.6g}")
+    print(f"RMSE      : {rmse:.6g}")
+    print(f"MAE       : {mae:.6g}")
+    print(f"R^2       : {r2:.6g}")
+    print(f"[validate_equation] Results saved -> {out_path}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--csv", type=str, default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_cells_mu_dataset.csv",
@@ -324,6 +400,19 @@ def main():
                         help="Complexity penalty (moderate default).")
     parser.add_argument("--outdir", type=str, default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/pysr_out",
                         help="Output directory for equations/logs.")
+    parser.add_argument(
+        "--validate_equation",
+        type=str,
+        default="-0.388624491761736*alpha - 0.28889310936406*log_alpha - 0.756149472900905*log_xb_norm - 0.36271981274313",
+        help=(
+            "A string expression in terms of the raw feature names "
+            "(f, xb_norm, alpha, xb_prev_norm, T_prev, log_f, log_xb_norm, "
+            "log_alpha, log_xb_prev_norm, xd_prev_norm, log_xd_prev_norm, "
+            "alpha_prev, log_alpha_prev, log_T_prev) that will be evaluated "
+            "row-by-row to produce an estimate of log(T). "
+            "Pass an empty string to skip validation."
+        ),
+    )
     args = parser.parse_args()
 
     # ---------- Load data ----------
@@ -509,6 +598,9 @@ def main():
 
     annotate_equations(equations_out_path, var_log_T, args.outdir)
     annotate_equations_raw(equations_out_path, os.path.join(args.outdir, "scaler_params.csv"), feature_names, var_log_T, args.outdir)
+
+    X_df = pd.DataFrame(X, columns=feature_names)
+    validate_equation(args.validate_equation, X_df, y_log, feature_names, var_log_T, args.outdir)
 
 
 if __name__ == "__main__":
