@@ -49,7 +49,7 @@ def main():
                         help="Max expression size (controls complexity).")
     parser.add_argument("--parsimony", type=float, default=1e-4,
                         help="Complexity penalty (moderate default).")
-    parser.add_argument("--outdir", type=str, default="pysr_out",
+    parser.add_argument("--outdir", type=str, default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/pysr_out",
                         help="Output directory for equations/logs.")
     args = parser.parse_args()
 
