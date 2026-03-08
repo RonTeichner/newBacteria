@@ -201,92 +201,93 @@ def main():
     if os.path.isfile(equations_out_path):
         print(f"[skip] Output file already exists: {equations_out_path}")
         print("[skip] Symbolic regression will not be re-run. Delete the file to force a new run.")
-        return
+        
+    else:
 
-    scaler_params_df.to_csv(os.path.join(args.outdir, "scaler_params.csv"), index=False)
-
-    # -- Plot input distributions before the long PySR run --
-    plot_input_distributions(y, y_log, args.outdir)
-
-    model = PySRRegressor(
-        niterations=args.niterations,
-        populations=args.populations,
-        population_size=args.population_size,
-        maxsize=args.maxsize,
-        # Operators requested:
-        binary_operators=["+", "-", "*", "/"],
-        unary_operators=["exp", "log", "sqrt", "abs"],
-        # Moderate constraints to reduce pathological expressions:
-        # - Limits how often these ops can appear in one expression.
-        constraints={
-            "exp": 4,
-            "log": 4,
-            "sqrt": 4,
-            "abs": 6,
-        },
-        # Optional: limit nesting depth to keep expressions readable.
-        maxdepth=10,
-
-        # Moderate parsimony pressure (increase to simplify more, decrease to fit harder).
-        parsimony=args.parsimony,
-
-        # Loss in log-space:
-        elementwise_loss="loss(x, y) = (x - y)^2",
-
-        # Reproducibility:
-        random_state=args.seed,
-
-        # Logging / outputs:
-        #equation_file=os.path.join(args.outdir, "equations.csv"),
-        temp_equation_file=True,
-        progress=True,
-        verbosity=1,
-    )
-
-    model.fit(X_train_scaled, y_train)
-
-    # ---------- Evaluate in log-space ----------
-    pred_log = model.predict(X_test_scaled)
-
-    rmse_log = np.sqrt(mean_squared_error(y_test, pred_log))
-    mae_log = mean_absolute_error(y_test, pred_log)
-    r2_log = r2_score(y_test, pred_log)
-
-    print("\n=== Test metrics (log-space) ===")
-    print(f"RMSE(log(mean_T)): {rmse_log:.6f}")
-    print(f"MAE (log(mean_T)): {mae_log:.6f}")
-    print(f"R^2 (log(mean_T)): {r2_log:.6f}")
-
-    # ---------- Evaluate back on mean_T scale ----------
-    # mean_T_hat = exp(pred_log)
-    y_test_T = np.exp(y_test)
-    pred_T = np.exp(pred_log)
-
-    rmse_T = np.sqrt(mean_squared_error(y_test_T, pred_T))
-    mae_T = mean_absolute_error(y_test_T, pred_T)
-    r2_T = r2_score(y_test_T, pred_T)
-
-    print("\n=== Test metrics (original mean_T scale) ===")
-    print(f"RMSE(mean_T): {rmse_T:.6f}")
-    print(f"MAE (mean_T): {mae_T:.6f}")
-    print(f"R^2 (mean_T): {r2_T:.6f}")
-
-    # ---------- Show best equations ----------
-    # PySR stores a Pareto front of equations (accuracy vs complexity).
-    print("\n=== Discovered equations (Pareto front) ===")
-    try:
-        eqs = model.equations_
-        # Sort by loss (lower is better)
-        eqs_sorted = eqs.sort_values("loss")
-        print(eqs_sorted[["complexity", "loss", "equation"]].head(20).to_string(index=False))
-        # Save a nicely sorted copy
-        eqs_sorted.to_csv(os.path.join(args.outdir, "equations_sorted_by_loss.csv"), index=False)
-    except Exception as e:
-        print(f"Could not print equations_ nicely: {e}")
-        print("Model object:", model)
-
-    print(f"\nSaved outputs to: {args.outdir}")
-    print("Done.")
+        scaler_params_df.to_csv(os.path.join(args.outdir, "scaler_params.csv"), index=False)
+    
+        # -- Plot input distributions before the long PySR run --
+        plot_input_distributions(y, y_log, args.outdir)
+    
+        model = PySRRegressor(
+            niterations=args.niterations,
+            populations=args.populations,
+            population_size=args.population_size,
+            maxsize=args.maxsize,
+            # Operators requested:
+            binary_operators=["+", "-", "*", "/"],
+            unary_operators=["exp", "log", "sqrt", "abs"],
+            # Moderate constraints to reduce pathological expressions:
+            # - Limits how often these ops can appear in one expression.
+            constraints={
+                "exp": 4,
+                "log": 4,
+                "sqrt": 4,
+                "abs": 6,
+            },
+            # Optional: limit nesting depth to keep expressions readable.
+            maxdepth=10,
+    
+            # Moderate parsimony pressure (increase to simplify more, decrease to fit harder).
+            parsimony=args.parsimony,
+    
+            # Loss in log-space:
+            elementwise_loss="loss(x, y) = (x - y)^2",
+    
+            # Reproducibility:
+            random_state=args.seed,
+    
+            # Logging / outputs:
+            #equation_file=os.path.join(args.outdir, "equations.csv"),
+            temp_equation_file=True,
+            progress=True,
+            verbosity=1,
+        )
+    
+        model.fit(X_train_scaled, y_train)
+    
+        # ---------- Evaluate in log-space ----------
+        pred_log = model.predict(X_test_scaled)
+    
+        rmse_log = np.sqrt(mean_squared_error(y_test, pred_log))
+        mae_log = mean_absolute_error(y_test, pred_log)
+        r2_log = r2_score(y_test, pred_log)
+    
+        print("\n=== Test metrics (log-space) ===")
+        print(f"RMSE(log(mean_T)): {rmse_log:.6f}")
+        print(f"MAE (log(mean_T)): {mae_log:.6f}")
+        print(f"R^2 (log(mean_T)): {r2_log:.6f}")
+    
+        # ---------- Evaluate back on mean_T scale ----------
+        # mean_T_hat = exp(pred_log)
+        y_test_T = np.exp(y_test)
+        pred_T = np.exp(pred_log)
+    
+        rmse_T = np.sqrt(mean_squared_error(y_test_T, pred_T))
+        mae_T = mean_absolute_error(y_test_T, pred_T)
+        r2_T = r2_score(y_test_T, pred_T)
+    
+        print("\n=== Test metrics (original mean_T scale) ===")
+        print(f"RMSE(mean_T): {rmse_T:.6f}")
+        print(f"MAE (mean_T): {mae_T:.6f}")
+        print(f"R^2 (mean_T): {r2_T:.6f}")
+    
+        # ---------- Show best equations ----------
+        # PySR stores a Pareto front of equations (accuracy vs complexity).
+        print("\n=== Discovered equations (Pareto front) ===")
+        try:
+            eqs = model.equations_
+            # Sort by loss (lower is better)
+            eqs_sorted = eqs.sort_values("loss")
+            print(eqs_sorted[["complexity", "loss", "equation"]].head(20).to_string(index=False))
+            # Save a nicely sorted copy
+            eqs_sorted.to_csv(os.path.join(args.outdir, "equations_sorted_by_loss.csv"), index=False)
+        except Exception as e:
+            print(f"Could not print equations_ nicely: {e}")
+            print("Model object:", model)
+    
+        print(f"\nSaved outputs to: {args.outdir}")
+        print("Done.")
 
 
 if __name__ == "__main__":
