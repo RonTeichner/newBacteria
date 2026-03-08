@@ -156,6 +156,80 @@ def annotate_equations(equations_csv_path, var_log_T, outdir):
     print(f"\n[annotate] Saved annotated equations -> {out_path}")
 
 
+def annotate_equations_raw(equations_csv_path, scaler_params_path, feature_names, var_log_T, outdir):
+    """
+    Load equations_sorted_by_loss.csv and scaler_params.csv, substitute each xN token
+    with its z-score expansion ((raw_name - mean_N) / std_N), attempt sympy simplification,
+    and save as equations_annotated_raw.csv.
+    """
+    if not os.path.isfile(scaler_params_path):
+        print(f"[annotate_raw] Warning: {scaler_params_path} not found; skipping raw annotation.")
+        return
+
+    if not os.path.isfile(equations_csv_path):
+        print(f"[annotate_raw] Warning: {equations_csv_path} not found; skipping raw annotation.")
+        return
+
+    scaler_params = pd.read_csv(scaler_params_path)
+    # Build a dict: index -> (raw_name, mean, std)
+    param_lookup = {}
+    for i, name in enumerate(feature_names):
+        row = scaler_params[scaler_params["feature"] == name]
+        if len(row) == 0:
+            continue
+        param_lookup[i] = (name, float(row["mean"].iloc[0]), float(row["std"].iloc[0]))
+
+    eqs = pd.read_csv(equations_csv_path)
+
+    # Try to import sympy once
+    syms = None
+    try:
+        import sympy
+        syms = {name: sympy.Symbol(name) for name in feature_names}
+        sympy_available = True
+    except Exception:
+        sympy_available = False
+
+    def _substitute_raw(eq_str):
+        s = str(eq_str)
+        # Process from highest index to lowest to avoid partial replacements
+        for i in sorted(param_lookup.keys(), reverse=True):
+            name, mean, std = param_lookup[i]
+            replacement = f"(({name} - {mean:.6g}) / {std:.6g})"
+            s = re.sub(rf'\bx{i}\b', replacement, s)
+        return s
+
+    def _simplify(raw_substituted_str):
+        if not sympy_available:
+            return raw_substituted_str
+        try:
+            expr = sympy.sympify(raw_substituted_str, locals=syms)
+            return str(sympy.simplify(expr))
+        except Exception:
+            return raw_substituted_str
+
+    eqs["equation_raw_substituted"] = eqs["equation"].apply(_substitute_raw)
+    eqs["equation_raw_simplified"] = eqs["equation_raw_substituted"].apply(_simplify)
+    eqs["loss_over_var_logT"] = eqs["loss"] / var_log_T
+
+    # Reorder columns: insert loss_over_var_logT after loss, new cols at end
+    cols = list(eqs.columns)
+    cols = [c for c in cols if c not in ("equation_raw_substituted", "equation_raw_simplified", "loss_over_var_logT")]
+    loss_idx = cols.index("loss")
+    cols.insert(loss_idx + 1, "loss_over_var_logT")
+    cols.append("equation_raw_substituted")
+    cols.append("equation_raw_simplified")
+    eqs = eqs[cols]
+
+    out_path = os.path.join(outdir, "equations_annotated_raw.csv")
+    eqs.to_csv(out_path, index=False)
+
+    display_cols = [c for c in ["complexity", "loss", "loss_over_var_logT", "equation_raw_simplified"] if c in eqs.columns]
+    print("\n=== Annotated raw equations (top 20) ===")
+    print(eqs[display_cols].head(20).to_string(index=False))
+    print(f"\n[annotate_raw] Saved annotated raw equations -> {out_path}")
+
+
 def _to_latex(eq_str, feature_names):
     """Replace PySR variable names x0, x1, ... with LaTeX equivalents."""
     # Step 1: replace x0..xN with feature names
@@ -434,6 +508,7 @@ def main():
         print("Done.")
 
     annotate_equations(equations_out_path, var_log_T, args.outdir)
+    annotate_equations_raw(equations_out_path, os.path.join(args.outdir, "scaler_params.csv"), feature_names, var_log_T, args.outdir)
 
 
 if __name__ == "__main__":
