@@ -188,46 +188,80 @@ def _to_latex(eq_str, feature_names):
     return eq_str
 
 
-def save_equations_pdf(eqs_sorted, feature_names, outdir):
-    """Save a multi-page PDF where each page shows one equation from the Pareto front."""
-    pdf_path = os.path.join(outdir, "equations_report.pdf")
-    N = len(eqs_sorted)
+def save_equations_pdf(annotated_csv_path, feature_names, var_log_T, outdir):
+    """
+    Generate a PDF report of the Pareto-front equations from the annotated CSV.
+    Saves 'equations_report.pdf' in outdir.
+    """
+    if not os.path.isfile(annotated_csv_path):
+        print(f"[PDF] Warning: {annotated_csv_path} not found; skipping PDF generation.")
+        return
 
-    with PdfPages(pdf_path) as pdf:
-        for i, (_, row) in enumerate(eqs_sorted.iterrows()):
-            raw_eq = str(row["equation"])
-            latex_eq = _to_latex(raw_eq, feature_names)
-            latex_str = f"${latex_eq}$"
+    try:
+        eqs = pd.read_csv(annotated_csv_path)
 
-            def _make_fig(latex_line):
-                fig = plt.figure(figsize=(10, 4), facecolor="white")
-                fig.patch.set_facecolor("white")
-                ax = fig.add_axes([0, 0, 1, 1])
-                ax.axis("off")
-                fig.text(0.5, 0.85, f"Equation {i + 1} of {N}",
-                         ha="center", fontsize=16, fontweight="bold",
-                         transform=fig.transFigure)
-                fig.text(0.5, 0.70,
-                         f"Complexity: {row['complexity']}    Loss: {row['loss']:.6g}",
-                         ha="center", fontsize=12, transform=fig.transFigure)
-                fig.text(0.5, 0.50, latex_line,
-                         ha="center", fontsize=14, transform=fig.transFigure,
-                         usetex=False)
-                fig.text(0.5, 0.25, f"PySR: {raw_eq}",
-                         ha="center", fontsize=9, family="monospace", color="gray",
-                         transform=fig.transFigure)
-                return fig
+        # Ensure required columns exist
+        for col in ["complexity", "loss", "equation_readable", "loss_over_var_logT"]:
+            if col not in eqs.columns:
+                print(f"[PDF] Missing column '{col}' in annotated CSV; skipping PDF.")
+                return
 
-            fig = _make_fig(latex_str)
-            try:
-                pdf.savefig(fig)
-            except Exception:
-                plt.close(fig)
-                fig = _make_fig(f"{latex_eq}  (LaTeX render failed)")
-                pdf.savefig(fig)
+        eqs = eqs.sort_values("loss").reset_index(drop=True)
+        pdf_path = os.path.join(outdir, "equations_report.pdf")
+
+        with PdfPages(pdf_path) as pdf:
+            # --- Page 1: summary table ---
+            top_n = min(30, len(eqs))
+            top = eqs.head(top_n)[["complexity", "loss", "loss_over_var_logT", "equation_readable"]].copy()
+            top["loss"] = top["loss"].map(lambda x: f"{x:.6g}")
+            top["loss_over_var_logT"] = top["loss_over_var_logT"].map(lambda x: f"{x:.4f}")
+
+            fig, ax = plt.subplots(figsize=(14, max(4, 0.35 * top_n + 2)))
+            ax.axis("off")
+            tbl = ax.table(
+                cellText=top.values,
+                colLabels=top.columns.tolist(),
+                cellLoc="left",
+                loc="center",
+            )
+            tbl.auto_set_font_size(False)
+            tbl.set_fontsize(8)
+            tbl.auto_set_column_width(col=list(range(len(top.columns))))
+            ax.set_title(
+                f"Pareto-front equations (top {top_n} by loss)\n"
+                f"var(log T) = {var_log_T:.6g}",
+                fontsize=11, pad=12
+            )
+            plt.tight_layout()
+            pdf.savefig(fig)
             plt.close(fig)
 
-    print(f"[PDF] Saved equations report ({N} equations) -> {pdf_path}")
+            # --- Pages 2+: one page per equation ---
+            max_eq_pages = 20
+            for i, row in eqs.head(max_eq_pages).iterrows():
+                fig, ax = plt.subplots(figsize=(11, 4))
+                ax.axis("off")
+                text = (
+                    f"Rank {i+1}  |  Complexity: {row['complexity']}  |  "
+                    f"Loss: {row['loss']:.6g}  |  Loss/var(logT): {row['loss_over_var_logT']:.4f}\n\n"
+                    f"{row['equation_readable']}"
+                )
+                ax.text(
+                    0.05, 0.55, text,
+                    transform=ax.transAxes,
+                    fontsize=13, va="center", ha="left",
+                    wrap=True,
+                    bbox=dict(boxstyle="round,pad=0.5", facecolor="lightyellow", alpha=0.8),
+                )
+                ax.set_title(f"Equation {i+1} of {min(max_eq_pages, len(eqs))}", fontsize=10)
+                plt.tight_layout()
+                pdf.savefig(fig)
+                plt.close(fig)
+
+        print(f"[PDF] Saved equations report -> {pdf_path}")
+
+    except Exception as e:
+        print(f"[PDF] Could not generate equations PDF: {e}")
 
 
 def main():
@@ -425,15 +459,12 @@ def main():
             print(f"Could not print equations_ nicely: {e}")
             print("Model object:", model)
 
-        try:
-            save_equations_pdf(eqs_sorted, feature_names, args.outdir)
-        except Exception as e:
-            print(f"[PDF] Warning: could not save equations PDF: {e}")
-    
         print(f"\nSaved outputs to: {args.outdir}")
         print("Done.")
 
+    annotated_out_path = os.path.join(args.outdir, "equations_annotated.csv")
     annotate_equations(equations_out_path, var_log_T, args.outdir)
+    save_equations_pdf(annotated_out_path, feature_names, var_log_T, args.outdir)
 
 
 if __name__ == "__main__":
