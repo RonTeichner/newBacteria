@@ -94,6 +94,66 @@ def plot_input_distributions(y, y_log, outdir):
     print(f"[plot] Saved input distribution figure -> {out_path}")
 
 
+def annotate_equations(equations_csv_path, var_log_T, outdir):
+    """
+    Load equations_sorted_by_loss.csv, rename xN tokens to readable variable names,
+    add loss_over_var_logT = loss / var_log_T, and save as equations_annotated.csv.
+    """
+    if not os.path.isfile(equations_csv_path):
+        print(f"[annotate] Warning: {equations_csv_path} not found; skipping annotation.")
+        return
+
+    eqs = pd.read_csv(equations_csv_path)
+
+    # Variable name substitution mapping
+    var_map = {
+        "x0":  "f",
+        "x1":  "xb",
+        "x2":  "alpha",
+        "x3":  "xb_prev",
+        "x4":  "T_prev",
+        "x5":  "log_f",
+        "x6":  "log_xb",
+        "x7":  "log_alpha",
+        "x8":  "log_xb_prev",
+        "x9":  "xd_prev",
+        "x10": "log_xd_prev",
+        "x11": "alpha_prev",
+        "x12": "log_alpha_prev",
+        "x13": "log_T_prev",
+    }
+    # Sort by key length descending to avoid partial replacements
+    sorted_keys = sorted(var_map.keys(), key=len, reverse=True)
+
+    def _rename(eq_str):
+        s = str(eq_str)
+        for k in sorted_keys:
+            s = s.replace(k, var_map[k])
+        return s
+
+    eqs["equation_readable"] = eqs["equation"].apply(_rename)
+    eqs["loss_over_var_logT"] = eqs["loss"] / var_log_T
+
+    # Reorder columns: insert equation_readable after equation, loss_over_var_logT after loss
+    cols = list(eqs.columns)
+    # Remove new cols first (they're at the end)
+    cols = [c for c in cols if c not in ("equation_readable", "loss_over_var_logT")]
+    # Insert in desired positions
+    eq_idx = cols.index("equation")
+    cols.insert(eq_idx + 1, "equation_readable")
+    loss_idx = cols.index("loss")
+    cols.insert(loss_idx + 1, "loss_over_var_logT")
+    eqs = eqs[cols]
+
+    out_path = os.path.join(outdir, "equations_annotated.csv")
+    eqs.to_csv(out_path, index=False)
+
+    display_cols = [c for c in ["complexity", "loss", "loss_over_var_logT", "equation_readable"] if c in eqs.columns]
+    print("\n=== Annotated equations (top 20) ===")
+    print(eqs[display_cols].head(20).to_string(index=False))
+    print(f"\n[annotate] Saved annotated equations -> {out_path}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--csv", type=str, default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_cells_mu_dataset.csv",
@@ -172,6 +232,9 @@ def main():
     if np.any(y <= 0):
         raise ValueError("mean_T contains non-positive values; cannot take log safely.")
     y_log = df["mu_log"].to_numpy(dtype=float)#np.log(y + eps)
+
+    var_log_T = float(np.var(y_log, ddof=1))
+    print(f"[info] var(log(T)) = {var_log_T:.6g}")
 
     # ---------- Split ----------
     X_train, X_test, y_train, y_test = train_test_split(
@@ -288,6 +351,8 @@ def main():
     
         print(f"\nSaved outputs to: {args.outdir}")
         print("Done.")
+
+    annotate_equations(equations_out_path, var_log_T, args.outdir)
 
 
 if __name__ == "__main__":
