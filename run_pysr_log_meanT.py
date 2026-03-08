@@ -85,7 +85,7 @@ def _rename_equation(eq_str, feature_names):
 def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdir):
     """
     If the equation uses exactly two canonical variables, generate 4 contour figures
-    (one per axis-form combination) each with a 2x2 subplot.
+    (one per axis-form combination) each with a 2x3 subplot.
 
     Parameters
     ----------
@@ -171,7 +171,7 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
                 print(f"[contour] Could not evaluate equation for {axis1_name} vs {axis2_name}: {e}")
                 continue
 
-            fig, axes = plt.subplots(2, 2, figsize=(12, 10))
+            fig, axes = plt.subplots(2, 3, figsize=(18, 10))
             title_eq = equation_str[:80] + ("..." if len(equation_str) > 80 else "")
             fig.suptitle(f"Contour: {axis1_name} vs {axis2_name}\n{title_eq}", fontsize=9)
 
@@ -233,12 +233,39 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
                 ax4.set_title("x_d - x_b")
                 ax4.set_xlabel(axis1_name)
                 ax4.set_ylabel(axis2_name)
+
+                # Subplot 6: x_d = xb_norm * exp(alpha*T)
+                ax6 = axes[1, 2]
+                xb_norm_grid = namespace["xb_norm"]
+                Z6 = xb_norm_grid * np.exp(alpha_grid * T_grid)
+                im6 = ax6.pcolormesh(axis1_2d, axis2_2d, Z6, cmap="viridis", shading="auto")
+                try:
+                    ax6.contour(axis1_2d, axis2_2d, Z6, colors="k", alpha=0.3, linewidths=0.5)
+                except Exception:
+                    pass
+                fig.colorbar(im6, ax=ax6)
+                ax6.set_title("x_d = xb_norm * exp(alpha*T)")
+                ax6.set_xlabel(axis1_name)
+                ax6.set_ylabel(axis2_name)
             else:
-                for ax_na in [axes[0, 1], axes[1, 0], axes[1, 1]]:
+                for ax_na in [axes[0, 1], axes[1, 0], axes[1, 1], axes[1, 2]]:
                     ax_na.set_facecolor("gray")
                     ax_na.text(0.5, 0.5, "N/A", transform=ax_na.transAxes,
                                ha="center", va="center", fontsize=20)
                     ax_na.axis("off")
+
+            # Subplot 5: T = exp(log(mean_T)) — always shown
+            ax5 = axes[0, 2]
+            Z5 = np.exp(Z1)
+            im5 = ax5.pcolormesh(axis1_2d, axis2_2d, Z5, cmap="viridis", shading="auto")
+            try:
+                ax5.contour(axis1_2d, axis2_2d, Z5, colors="k", alpha=0.3, linewidths=0.5)
+            except Exception:
+                pass
+            fig.colorbar(im5, ax=ax5)
+            ax5.set_title("T = exp(log(mean_T))")
+            ax5.set_xlabel(axis1_name)
+            ax5.set_ylabel(axis2_name)
 
             plt.tight_layout()
             fname = f"contour_{eq_hash}_{axis1_name}_vs_{axis2_name}.png"
