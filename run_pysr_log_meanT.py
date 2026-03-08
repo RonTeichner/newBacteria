@@ -705,7 +705,7 @@ def main():
     eps = 1e-12
     if np.any(y <= 0):
         raise ValueError("mean_T contains non-positive values; cannot take log safely.")
-    y_log = df["mu_log"].to_numpy(dtype=float)#np.log(y + eps)
+    y_log = np.log(y + eps)
 
     var_log_T = float(np.var(y_log, ddof=1))
     print(f"[info] var(log(T)) = {var_log_T:.6g}")
