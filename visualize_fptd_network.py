@@ -16,11 +16,11 @@ For each of the 3 network outputs (log_a, log_c, log_scale):
   - 9 contour-only figures (contourf + contour overlay), saved with a ``_contour`` filename suffix.
 
 In addition to the raw (log_a, log_c, log_scale) outputs, the script also computes and plots
-the interpretable (mu, sigma2, p, cv2, cv) parameterization of the generalized-gamma distribution:
-  - 15 heatmap figures for (mu, sigma2, p, cv2, cv), one per output × xb_prev_norm quantile.
-  - 15 contour-only figures for (mu, sigma2, p, cv2, cv), saved with a ``_contour`` filename suffix.
+the interpretable (mu_log, mean_T, sigma2, p, cv2, cv) parameterization of the generalized-gamma distribution:
+  - 18 heatmap figures for (mu_log, mean_T, sigma2, p, cv2, cv), one per output × xb_prev_norm quantile.
+  - 18 contour-only figures for (mu_log, mean_T, sigma2, p, cv2, cv), saved with a ``_contour`` filename suffix.
 
-60 figures total are saved as PNGs (18 raw + 30 interpretable + 12 log-scale).
+66 figures total are saved as PNGs (18 raw + 36 interpretable + 12 log-scale).
 
 Additionally, 12 log-scale colorbar figures are saved for the cv2 and cv outputs
 (6 heatmap + 6 contour, one per cv/cv2 × xb_prev_norm quantile), with filenames ending in
@@ -47,7 +47,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from matplotlib.colors import LogNorm
-from scipy.special import digamma, polygamma
+from scipy.special import digamma, gammaln, polygamma
 
 # ---------------------------------------------------------------------------
 # Import shared utilities from train_fptd_real_data.py
@@ -252,23 +252,25 @@ def compute_trim_mask(
 
 
 def acs_to_interpretable(log_a, log_c, log_scale):
-    """Convert network log-outputs to the interpretable (mu, sigma2, p, cv2, cv) parameterization.
+    """Convert network log-outputs to the interpretable parameterization.
 
-    mu     = log(s) + digamma(a) / c
-    sigma2 = trigamma(a) / c^2
-    p      = 1 / sqrt(c)
-    cv2    = sigma2 / mu**2
-    cv     = sqrt(sigma2) / |mu|
+    mu_log  = log(s) + digamma(a) / c       [mean of log(T); can be negative]
+    mean_T  = s * Gamma(a + 1/c) / Gamma(a) [true mean of T; always > 0]
+    sigma2  = trigamma(a) / c^2
+    p       = 1 / sqrt(c)
+    cv2     = sigma2 / mu_log**2
+    cv      = sqrt(sigma2) / |mu_log|
     """
     a = np.exp(np.clip(log_a, -10.0, 10.0))
     c = np.maximum(np.exp(np.clip(log_c, -10.0, 10.0)), 1e-6)
     s = np.exp(np.clip(log_scale, -10.0, 10.0))
-    mu     = np.log(np.maximum(s, 1e-30)) + digamma(a) / c
-    sigma2 = polygamma(1, a) / (c ** 2)
-    p      = 1.0 / np.sqrt(c)
-    cv2    = sigma2 / np.maximum(mu ** 2, 1e-30)
-    cv     = np.sqrt(np.maximum(sigma2, 0.0)) / np.maximum(np.abs(mu), 1e-30)
-    return mu, sigma2, p, cv2, cv
+    mu_log  = np.log(np.maximum(s, 1e-30)) + digamma(a) / c
+    mean_T  = np.exp(gammaln(a + 1.0 / c) - gammaln(a)) * s
+    sigma2  = polygamma(1, a) / (c ** 2)
+    p       = 1.0 / np.sqrt(c)
+    cv2     = sigma2 / np.maximum(mu_log ** 2, 1e-30)
+    cv      = np.sqrt(np.maximum(sigma2, 0.0)) / np.maximum(np.abs(mu_log), 1e-30)
+    return mu_log, mean_T, sigma2, p, cv2, cv
 
 
 def visualize(args):
@@ -424,15 +426,15 @@ def visualize(args):
         device,
     )  # shape: (N_trim, 3) -> [log_a, log_c, log_scale]
 
-    mu_trim, _, _, _, _ = acs_to_interpretable(
+    mu_log_trim, mean_T_trim, _, _, _, _ = acs_to_interpretable(
         log_params_trim[:, 0],
         log_params_trim[:, 1],
         log_params_trim[:, 2],
-    )  # mu shape: (N_trim,)
+    )
 
     df = pd.DataFrame(
-        np.concatenate([X_bio, mu_trim[:, np.newaxis]], axis=1),
-        columns=["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev", "mu"],
+        np.concatenate([X_bio, mu_log_trim[:, np.newaxis], mean_T_trim[:, np.newaxis]], axis=1),
+        columns=["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev", "mu_log", "mean_T"],
     )
     csv_path = os.path.join(args.outdir, "fptd_cells_mu_dataset.csv")
     df.to_csv(csv_path, index=False)
@@ -468,10 +470,10 @@ def visualize(args):
     # ------------------------------------------------------------------
     # 6b. Transform to interpretable (mu, sigma2, p) parameterization
     # ------------------------------------------------------------------
-    INTERP_NAMES = ["mu", "sigma2", "p", "cv2", "cv"]
+    INTERP_NAMES = ["mu_log", "mean_T", "sigma2", "p", "cv2", "cv"]
     interp_maps = [
         [[[None] * n_q for _ in range(n_q)] for _ in range(n_q)]
-        for _ in range(5)
+        for _ in range(6)
     ]
     for i_xbprev in range(n_q):
         for i_f in range(n_q):
@@ -479,12 +481,13 @@ def visualize(args):
                 log_a_grid = output_maps[0][i_xbprev][i_f][i_Tp]
                 log_c_grid = output_maps[1][i_xbprev][i_f][i_Tp]
                 log_s_grid = output_maps[2][i_xbprev][i_f][i_Tp]
-                mu, sigma2, p, cv2, cv = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
-                interp_maps[0][i_xbprev][i_f][i_Tp] = mu
-                interp_maps[1][i_xbprev][i_f][i_Tp] = sigma2
-                interp_maps[2][i_xbprev][i_f][i_Tp] = p
-                interp_maps[3][i_xbprev][i_f][i_Tp] = cv2
-                interp_maps[4][i_xbprev][i_f][i_Tp] = cv
+                mu_log, mean_T, sigma2, p, cv2, cv = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
+                interp_maps[0][i_xbprev][i_f][i_Tp] = mu_log
+                interp_maps[1][i_xbprev][i_f][i_Tp] = mean_T
+                interp_maps[2][i_xbprev][i_f][i_Tp] = sigma2
+                interp_maps[3][i_xbprev][i_f][i_Tp] = p
+                interp_maps[4][i_xbprev][i_f][i_Tp] = cv2
+                interp_maps[5][i_xbprev][i_f][i_Tp] = cv
 
     # ------------------------------------------------------------------
     # 7. Compute shared color range per output (across all 27 subplots)
@@ -508,7 +511,7 @@ def visualize(args):
     vmax_interp = []
     CV2_IDX = INTERP_NAMES.index("cv2")
     CV_IDX  = INTERP_NAMES.index("cv")
-    for out_idx in range(5):
+    for out_idx in range(6):
         all_vals = []
         for i_xbprev in range(n_q):
             for i_f in range(n_q):
@@ -524,8 +527,8 @@ def visualize(args):
             vmax_interp.append(float(np.nanmax(combined)))
 
     # Compute log-safe color limits for cv2 and cv
-    vmin_log_interp = [None] * 5
-    vmax_log_interp = [None] * 5
+    vmin_log_interp = [None] * 6
+    vmax_log_interp = [None] * 6
     for out_idx in (CV2_IDX, CV_IDX):
         all_vals = []
         for i_xbprev in range(n_q):
