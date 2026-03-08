@@ -254,12 +254,12 @@ def compute_trim_mask(
 def acs_to_interpretable(log_a, log_c, log_scale):
     """Convert network log-outputs to the interpretable parameterization.
 
-    mu_log  = log(s) + digamma(a) / c       [mean of log(T); can be negative]
-    mean_T  = s * Gamma(a + 1/c) / Gamma(a) [true mean of T; always > 0]
-    sigma2  = trigamma(a) / c^2
-    p       = 1 / sqrt(c)
-    cv2     = sigma2 / mu_log**2
-    cv      = sqrt(sigma2) / |mu_log|
+    E[log T]  = log(s) + digamma(a) / c          [mean of log(T); can be negative]
+    E[T]      = s * Gamma(a + 1/c) / Gamma(a)    [true mean of T; always > 0]
+    Var[log T] = trigamma(a) / c^2                 [variance of log(T)]
+    p         = 1 / sqrt(c)
+    CV^2[log T]= Var[log T] / E[log T]^2
+    CV[log T]  = sqrt(Var[log T]) / |E[log T]|
     """
     a = np.exp(np.clip(log_a, -10.0, 10.0))
     c = np.maximum(np.exp(np.clip(log_c, -10.0, 10.0)), 1e-6)
@@ -470,7 +470,15 @@ def visualize(args):
     # ------------------------------------------------------------------
     # 6b. Transform to interpretable (mu, sigma2, p) parameterization
     # ------------------------------------------------------------------
-    INTERP_NAMES = ["mu_log", "mean_T", "sigma2", "p", "cv2", "cv"]
+    INTERP_NAMES = [
+        r"$\mathrm{E}[\log T]$",                         # mu_log
+        r"$\mathrm{E}[T]$",                              # mean_T
+        r"$\mathrm{Var}[\log T]$",                       # sigma2
+        r"$p = 1/\sqrt{c}$",                             # p
+        r"$\mathrm{CV}^2[\log T] = \mathrm{Var}[\log T] / \mathrm{E}[\log T]^2$",   # cv2
+        r"$\mathrm{CV}[\log T] = \sqrt{\mathrm{Var}[\log T]} / |\mathrm{E}[\log T]|$",  # cv
+    ]
+    INTERP_SLUGS = ["mu_log", "mean_T", "sigma2", "p", "cv2", "cv"]
     interp_maps = [
         [[[None] * n_q for _ in range(n_q)] for _ in range(n_q)]
         for _ in range(6)
@@ -509,8 +517,8 @@ def visualize(args):
     # ------------------------------------------------------------------
     vmin_interp = []
     vmax_interp = []
-    CV2_IDX = INTERP_NAMES.index("cv2")
-    CV_IDX  = INTERP_NAMES.index("cv")
+    CV2_IDX = INTERP_SLUGS.index("cv2")
+    CV_IDX  = INTERP_SLUGS.index("cv")
     for out_idx in range(6):
         all_vals = []
         for i_xbprev in range(n_q):
@@ -659,6 +667,7 @@ def visualize(args):
     # 8b. Plot and save figures for interpretable (mu, sigma2, p) outputs
     # ------------------------------------------------------------------
     for out_idx, out_name in enumerate(INTERP_NAMES):
+        out_slug = INTERP_SLUGS[out_idx]
         vmin = vmin_interp[out_idx]
         vmax = vmax_interp[out_idx]
 
@@ -702,7 +711,7 @@ def visualize(args):
             fig.colorbar(pcm, cax=cbar_ax, label=out_name)
 
             fname = (
-                f"fptd_network_{out_name}_xbprev_q{i_xbprev+1}"
+                f"fptd_network_{out_slug}_xbprev_q{i_xbprev+1}"
                 f"_{QUANTILE_LABELS[i_xbprev].replace('%','pct')}.png"
             )
             fpath = os.path.join(args.outdir, fname)
@@ -754,7 +763,7 @@ def visualize(args):
 
             label = QUANTILE_LABELS[i_xbprev].replace('%', 'pct')
             fname_c = (
-                f"fptd_network_{out_name}_xbprev_q{i_xbprev+1}"
+                f"fptd_network_{out_slug}_xbprev_q{i_xbprev+1}"
                 f"_{label}_contour.png"
             )
             fpath_c = os.path.join(args.outdir, fname_c)
@@ -811,7 +820,7 @@ def visualize(args):
                 fig_log.colorbar(pcm_log_last, cax=cbar_ax_log, label=out_name)
 
                 fname_log = (
-                    f"fptd_network_{out_name}_xbprev_q{i_xbprev+1}"
+                    f"fptd_network_{out_slug}_xbprev_q{i_xbprev+1}"
                     f"_{label}_logcbar.png"
                 )
                 fpath_log = os.path.join(args.outdir, fname_log)
@@ -865,7 +874,7 @@ def visualize(args):
                 fig_lc.colorbar(cf_log_last, cax=cbar_ax_lc, label=out_name)
 
                 fname_lc = (
-                    f"fptd_network_{out_name}_xbprev_q{i_xbprev+1}"
+                    f"fptd_network_{out_slug}_xbprev_q{i_xbprev+1}"
                     f"_{label}_logcbar_contour.png"
                 )
                 fpath_lc = os.path.join(args.outdir, fname_lc)
