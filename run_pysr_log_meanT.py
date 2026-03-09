@@ -291,6 +291,196 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
             print(f"[contour] Saved -> {fpath}")
 
 
+def plot_two_variable_scatter(equation_str, feature_names, X_df_or_array, outdir, target="y", title_str=None):
+    """
+    If the equation uses exactly two canonical variables, generate 4 scatter figures
+    (one per axis-form combination), each with a 2×3 subplot layout.  Each point
+    corresponds to an actual data row; colour encodes the quantity shown in the subplot title.
+
+    Parameters
+    ----------
+    equation_str : str
+        The equation string with feature names substituted (e.g. from _rename_equation).
+    feature_names : list of str
+        The feature names corresponding to x0, x1, ...
+    X_df_or_array : np.ndarray or pd.DataFrame, shape (N, len(feature_names))
+        The full feature matrix (actual data points used for evaluation).
+    outdir : str
+        Output directory for saved figures.
+    target : str
+        Regression target used: 'y' for mode_T (linear), 'y_log' for log(mode_T).
+    title_str : str or None
+        If provided, used as the figure suptitle instead of equation_str.
+        Useful for showing sympy-simplified forms.
+    """
+    if not equation_str or not equation_str.strip():
+        return
+
+    # Step 1: Detect canonical variables used in the equation
+    sorted_feats = sorted(feature_names, key=len, reverse=True)
+    found_canonical = set()
+    for feat in sorted_feats:
+        if feat in CANONICAL and re.search(r'\b' + re.escape(feat) + r'\b', equation_str):
+            found_canonical.add(CANONICAL[feat])
+
+    if len(found_canonical) != 2:
+        return
+
+    canonical_vars = sorted(found_canonical)
+    var1, var2 = canonical_vars[0], canonical_vars[1]
+
+    raw1, log1 = _RAW_LOG[var1]
+    raw2, log2 = _RAW_LOG[var2]
+
+    # Ensure output directory exists
+    os.makedirs(outdir, exist_ok=True)
+
+    # Get X as numpy array and build feature index
+    if isinstance(X_df_or_array, pd.DataFrame):
+        X_arr = X_df_or_array.values
+    else:
+        X_arr = np.asarray(X_df_or_array)
+
+    feat_idx = {name: i for i, name in enumerate(feature_names)}
+
+    np_namespace = {"exp": np.exp, "log": np.log, "sqrt": np.sqrt, "abs": np.abs}
+    eq_hash = hashlib.md5(equation_str.encode()).hexdigest()[:8]
+
+    # Generate 4 figures — one per (var1_form, var2_form) combination
+    for form1, axis1_name in [("raw", raw1), ("log", log1)]:
+        for form2, axis2_name in [("raw", raw2), ("log", log2)]:
+            # Build 1-D arrays from actual data for both axis forms
+            if axis1_name in feat_idx:
+                axis1_vals = X_arr[:, feat_idx[axis1_name]]
+            elif form1 == "log":
+                # axis1_name is a log form; derive from the raw column
+                axis1_vals = np.log(np.maximum(X_arr[:, feat_idx[raw1]], 1e-8))
+            else:
+                axis1_vals = np.exp(X_arr[:, feat_idx[log1]])
+
+            if axis2_name in feat_idx:
+                axis2_vals = X_arr[:, feat_idx[axis2_name]]
+            elif form2 == "log":
+                axis2_vals = np.log(np.maximum(X_arr[:, feat_idx[raw2]], 1e-8))
+            else:
+                axis2_vals = np.exp(X_arr[:, feat_idx[log2]])
+
+            # Build namespace with both raw and log forms for each canonical variable
+            namespace = {}
+            if form1 == "raw":
+                namespace[raw1] = axis1_vals
+                namespace[log1] = np.log(np.maximum(axis1_vals, 1e-8))
+            else:
+                namespace[log1] = axis1_vals
+                namespace[raw1] = np.exp(axis1_vals)
+
+            if form2 == "raw":
+                namespace[raw2] = axis2_vals
+                namespace[log2] = np.log(np.maximum(axis2_vals, 1e-8))
+            else:
+                namespace[log2] = axis2_vals
+                namespace[raw2] = np.exp(axis2_vals)
+
+            # Evaluate equation on actual data points
+            try:
+                Z1 = eval(equation_str, {"__builtins__": {}}, {**namespace, **np_namespace})
+                Z1 = np.asarray(Z1, dtype=float)
+                if Z1.ndim == 0:
+                    Z1 = np.full(len(axis1_vals), float(Z1))
+            except Exception as e:
+                print(f"[scatter] Could not evaluate equation for {axis1_name} vs {axis2_name}: {e}")
+                continue
+
+            fig, axes = plt.subplots(2, 3, figsize=(18, 10))
+            display_title = title_str if title_str is not None else equation_str
+            title_eq = display_title[:120] + ("..." if len(display_title) > 120 else "")
+            fig.suptitle(f"Scatter: {axis1_name} vs {axis2_name}\n{title_eq}", fontsize=9)
+
+            # Subplot 1: equation output (in target space)
+            ax = axes[0, 0]
+            sc = ax.scatter(axis1_vals, axis2_vals, c=Z1, cmap="viridis", alpha=0.5, s=10)
+            fig.colorbar(sc, ax=ax)
+            ax.set_title("log(mode_T)" if target == "y_log" else "mode_T")
+            ax.set_xlabel(axis1_name)
+            ax.set_ylabel(axis2_name)
+
+            # Subplots 2, 3, 4, 6
+            if found_canonical == {"alpha", "xb_norm"}:
+                # T_vals depends on the target space
+                if target == "y_log":
+                    T_vals = np.exp(Z1)   # Z1 = log(T), so T = exp(Z1)
+                else:
+                    T_vals = Z1           # Z1 = T directly
+                alpha_vals = namespace["alpha"]
+                log_xb_norm_vals = namespace["log_xb_norm"]
+
+                # Subplot 2: log(x_d)
+                ax2 = axes[0, 1]
+                log_xd = log_xb_norm_vals + alpha_vals * T_vals
+                sc2 = ax2.scatter(axis1_vals, axis2_vals, c=log_xd, cmap="viridis", alpha=0.5, s=10)
+                fig.colorbar(sc2, ax=ax2)
+                ax2.set_title("log(x_d)")
+                ax2.set_xlabel(axis1_name)
+                ax2.set_ylabel(axis2_name)
+
+                # Subplot 3: log(x_d / x_b) = alpha * T
+                ax3 = axes[1, 0]
+                Z3 = alpha_vals * T_vals
+                sc3 = ax3.scatter(axis1_vals, axis2_vals, c=Z3, cmap="viridis", alpha=0.5, s=10)
+                fig.colorbar(sc3, ax=ax3)
+                ax3.set_title("log(x_d/x_b) = alpha*T")
+                ax3.set_xlabel(axis1_name)
+                ax3.set_ylabel(axis2_name)
+
+                # Subplot 4: x_d - x_b
+                ax4 = axes[1, 1]
+                xb_vals = np.exp(log_xb_norm_vals)
+                xd_vals = xb_vals * np.exp(alpha_vals * T_vals)
+                Z4 = xd_vals - xb_vals
+                sc4 = ax4.scatter(axis1_vals, axis2_vals, c=Z4, cmap="viridis", alpha=0.5, s=10)
+                fig.colorbar(sc4, ax=ax4)
+                ax4.set_title("x_d - x_b")
+                ax4.set_xlabel(axis1_name)
+                ax4.set_ylabel(axis2_name)
+
+                # Subplot 6: x_d = xb_norm * exp(alpha*T)
+                ax6 = axes[1, 2]
+                xb_norm_vals = namespace["xb_norm"]
+                Z6 = xb_norm_vals * np.exp(alpha_vals * T_vals)
+                sc6 = ax6.scatter(axis1_vals, axis2_vals, c=Z6, cmap="viridis", alpha=0.5, s=10)
+                fig.colorbar(sc6, ax=ax6)
+                ax6.set_title("x_d = xb_norm * exp(alpha*T)")
+                ax6.set_xlabel(axis1_name)
+                ax6.set_ylabel(axis2_name)
+            else:
+                for ax_na in [axes[0, 1], axes[1, 0], axes[1, 1], axes[1, 2]]:
+                    ax_na.set_facecolor("gray")
+                    ax_na.text(0.5, 0.5, "N/A", transform=ax_na.transAxes,
+                               ha="center", va="center", fontsize=20)
+                    ax_na.axis("off")
+
+            # Subplot 5: cross-space conversion — always shown
+            ax5 = axes[0, 2]
+            if target == "y_log":
+                Z5 = np.exp(Z1)
+                title5 = "T = exp(log(mode_T))"
+            else:
+                Z5 = np.log(np.maximum(Z1, 1e-12))
+                title5 = "log(T) = log(mode_T)"
+            sc5 = ax5.scatter(axis1_vals, axis2_vals, c=Z5, cmap="viridis", alpha=0.5, s=10)
+            fig.colorbar(sc5, ax=ax5)
+            ax5.set_title(title5)
+            ax5.set_xlabel(axis1_name)
+            ax5.set_ylabel(axis2_name)
+
+            plt.tight_layout()
+            fname = f"scatter_{eq_hash}_{axis1_name}_vs_{axis2_name}.png"
+            fpath = os.path.join(outdir, fname)
+            fig.savefig(fpath, dpi=150)
+            plt.close(fig)
+            print(f"[scatter] Saved -> {fpath}")
+
+
 def plot_input_distributions(y, y_log, outdir):
     """Save a 2x2 figure: histograms + box-plots of T and log(T)."""
 
@@ -835,8 +1025,9 @@ def main():
             try:
                 simplified_title = _compute_simplified_title(raw_eq, scaler_params_df, feature_names)
                 plot_two_variable_contours(readable_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_title)
+                plot_two_variable_scatter(readable_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_title)
             except Exception as e:
-                print(f"[contour] Warning: could not generate contour plots: {e}")
+                print(f"[plotting] Warning: could not generate contour/scatter plots: {e}")
     else:
 
         scaler_params_df.to_csv(os.path.join(args.outdir, "scaler_params.csv"), index=False)
@@ -933,8 +1124,9 @@ def main():
                 try:
                     simplified_title = _compute_simplified_title(raw_eq, scaler_params_df, feature_names)
                     plot_two_variable_contours(readable_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_title)
+                    plot_two_variable_scatter(readable_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_title)
                 except Exception as e:
-                    print(f"[contour] Warning: could not generate contour plots for equation '{readable_eq[:60]}': {e}")
+                    print(f"[plotting] Warning: could not generate contour/scatter plots for equation '{readable_eq[:60]}': {e}")
         except Exception as e:
             print(f"Could not print equations_ nicely: {e}")
             print("Model object:", model)
