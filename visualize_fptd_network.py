@@ -457,15 +457,15 @@ def visualize(args):
         device,
     )  # shape: (N_trim, 3) -> [log_a, log_c, log_scale]
 
-    _, mean_T_trim, _, _, _, _, _, _, _, _ = acs_to_interpretable(
+    _, mean_T_trim, _, _, _, _, _, _, _, mode_T_trim = acs_to_interpretable(
         log_params_trim[:, 0],
         log_params_trim[:, 1],
         log_params_trim[:, 2],
     )
 
     df = pd.DataFrame(
-        np.concatenate([X_bio, mean_T_trim[:, np.newaxis]], axis=1),
-        columns=["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev", "mean_T"],
+        np.concatenate([X_bio, mean_T_trim[:, np.newaxis], mode_T_trim[:, np.newaxis]], axis=1),
+        columns=["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev", "mean_T", "mode_T"],
     )
     csv_path = os.path.join(args.outdir, "fptd_cells_mu_dataset.csv")
     df.to_csv(csv_path, index=False)
