@@ -438,6 +438,9 @@ def annotate_equations_raw(equations_csv_path, scaler_params_path, feature_names
     except Exception:
         sympy_available = False
 
+    def _hash_eq(eq_str):
+        return hashlib.md5(str(eq_str).encode()).hexdigest()[:8]
+
     def _substitute_raw(eq_str):
         s = str(eq_str)
         # Process from highest index to lowest to avoid partial replacements
@@ -456,13 +459,16 @@ def annotate_equations_raw(equations_csv_path, scaler_params_path, feature_names
         except Exception:
             return raw_substituted_str
 
+    eqs["eq_hash"] = eqs["equation"].apply(_hash_eq)
     eqs["equation_raw_substituted"] = eqs["equation"].apply(_substitute_raw)
     eqs["equation_raw_simplified"] = eqs["equation_raw_substituted"].apply(_simplify)
     eqs["loss_over_var_target"] = eqs["loss"] / var_target
 
-    # Reorder columns: insert loss_over_var_target after loss, new cols at end
+    # Reorder columns: insert loss_over_var_target after loss, eq_hash after equation, new cols at end
     cols = list(eqs.columns)
-    cols = [c for c in cols if c not in ("equation_raw_substituted", "equation_raw_simplified", "loss_over_var_target")]
+    cols = [c for c in cols if c not in ("eq_hash", "equation_raw_substituted", "equation_raw_simplified", "loss_over_var_target")]
+    eq_idx = cols.index("equation")
+    cols.insert(eq_idx + 1, "eq_hash")
     loss_idx = cols.index("loss")
     cols.insert(loss_idx + 1, "loss_over_var_target")
     cols.append("equation_raw_substituted")
