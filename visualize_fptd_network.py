@@ -38,6 +38,12 @@ is also produced using the same 3x3 grid layout, with filenames containing ``_ex
   - 9 contour-only figures, saved with a ``_contour`` filename suffix.
   Total of 18 additional figures.
 
+A fifth set of figures for the mode of T (mode_T = s * max(a - 1/c, 0)^(1/c))
+is also produced using the same 3x3 grid layout:
+  - 3 heatmap figures (1 output × 3 xb_prev_norm quantiles).
+  - 3 contour-only figures, saved with a ``_contour`` filename suffix.
+  Total of 6 additional figures.
+
 Usage
 -----
 python visualize_fptd_network.py \\
@@ -275,6 +281,7 @@ def acs_to_interpretable(log_a, log_c, log_scale):
     var_T   = E[T^2] - E[T]^2               [variance of T]
     cv2_T   = var_T / E[T]^2                [CV^2 of T]
     cv_T    = sqrt(var_T) / E[T]             [CV of T]
+    mode_T  = s * max(a - 1/c, 0)^(1/c)     [mode (most likely value) of T]
     """
     a = np.exp(np.clip(log_a, -10.0, 10.0))
     c = np.maximum(np.exp(np.clip(log_c, -10.0, 10.0)), 1e-6)
@@ -291,7 +298,10 @@ def acs_to_interpretable(log_a, log_c, log_scale):
     var_T   = np.maximum(mean_T2 - mean_T**2, 0.0)
     cv2_T   = var_T / np.maximum(mean_T**2, 1e-30)
     cv_T    = np.sqrt(cv2_T)
-    return mu_log, mean_T, sigma2, p, cv2, cv, var_T, cv2_T, cv_T
+    # Mode of T: s * max(a - 1/c, 0)^(1/c)
+    inner  = np.maximum(a - 1.0 / c, 0.0)
+    mode_T = s * inner ** (1.0 / c)
+    return mu_log, mean_T, sigma2, p, cv2, cv, var_T, cv2_T, cv_T, mode_T
 
 
 def visualize(args):
@@ -447,7 +457,7 @@ def visualize(args):
         device,
     )  # shape: (N_trim, 3) -> [log_a, log_c, log_scale]
 
-    _, mean_T_trim, _, _, _, _, _, _, _ = acs_to_interpretable(
+    _, mean_T_trim, _, _, _, _, _, _, _, _ = acs_to_interpretable(
         log_params_trim[:, 0],
         log_params_trim[:, 1],
         log_params_trim[:, 2],
@@ -510,7 +520,7 @@ def visualize(args):
                 log_a_grid = output_maps[0][i_xbprev][i_f][i_Tp]
                 log_c_grid = output_maps[1][i_xbprev][i_f][i_Tp]
                 log_s_grid = output_maps[2][i_xbprev][i_f][i_Tp]
-                mu_log, mean_T, sigma2, p, cv2, cv, var_T, cv2_T, cv_T = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
+                mu_log, mean_T, sigma2, p, cv2, cv, var_T, cv2_T, cv_T, mode_T = acs_to_interpretable(log_a_grid, log_c_grid, log_s_grid)
                 interp_maps[0][i_xbprev][i_f][i_Tp] = mu_log
                 interp_maps[1][i_xbprev][i_f][i_Tp] = mean_T
                 interp_maps[2][i_xbprev][i_f][i_Tp] = sigma2
@@ -538,7 +548,7 @@ def visualize(args):
                 log_a_grid = output_maps[0][i_xbprev][i_f][i_Tp]
                 log_c_grid = output_maps[1][i_xbprev][i_f][i_Tp]
                 log_s_grid = output_maps[2][i_xbprev][i_f][i_Tp]
-                _, mean_T, _, _, _, _, var_T, cv2_T, cv_T = acs_to_interpretable(
+                _, mean_T, _, _, _, _, var_T, cv2_T, cv_T, _ = acs_to_interpretable(
                     log_a_grid, log_c_grid, log_s_grid
                 )
                 t_interp_maps[0][i_xbprev][i_f][i_Tp] = mean_T
@@ -565,13 +575,33 @@ def visualize(args):
                 log_a_grid = output_maps[0][i_xbprev][i_f][i_Tp]
                 log_c_grid = output_maps[1][i_xbprev][i_f][i_Tp]
                 log_s_grid = output_maps[2][i_xbprev][i_f][i_Tp]
-                _, mean_T, _, _, _, _, var_T, _, _ = acs_to_interpretable(
+                _, mean_T, _, _, _, _, var_T, _, _, _ = acs_to_interpretable(
                     log_a_grid, log_c_grid, log_s_grid
                 )
                 mean2_over_var = mean_T**2 / np.maximum(var_T, 1e-30)
                 t_extra_maps[0][i_xbprev][i_f][i_Tp] = mean_T
                 t_extra_maps[1][i_xbprev][i_f][i_Tp] = var_T
                 t_extra_maps[2][i_xbprev][i_f][i_Tp] = mean2_over_var
+
+    # ------------------------------------------------------------------
+    # 6e. Mode of T map: mode_T = s * max(a - 1/c, 0)^(1/c)
+    # ------------------------------------------------------------------
+    T_MODE_NAMES = [r"$\mathrm{mode}(T)$"]
+    T_MODE_SLUGS = ["mode_T"]
+    t_mode_maps = [
+        [[[None] * n_q for _ in range(n_q)] for _ in range(n_q)]
+        for _ in range(1)
+    ]
+    for i_xbprev in range(n_q):
+        for i_f in range(n_q):
+            for i_Tp in range(n_q):
+                log_a_grid = output_maps[0][i_xbprev][i_f][i_Tp]
+                log_c_grid = output_maps[1][i_xbprev][i_f][i_Tp]
+                log_s_grid = output_maps[2][i_xbprev][i_f][i_Tp]
+                *_, mode_T = acs_to_interpretable(
+                    log_a_grid, log_c_grid, log_s_grid
+                )
+                t_mode_maps[0][i_xbprev][i_f][i_Tp] = mode_T
 
     # ------------------------------------------------------------------
     # 7. Compute shared color range per output (across all 27 subplots)
@@ -690,6 +720,21 @@ def visualize(args):
         finite_vals = combined[np.isfinite(combined)]
         vmin_t_extra.append(float(np.nanmin(combined)))
         vmax_t_extra.append(float(np.nanmax(combined)))
+
+    # ------------------------------------------------------------------
+    # 7e. Compute shared color range for mode_T
+    # ------------------------------------------------------------------
+    vmin_t_mode = []
+    vmax_t_mode = []
+    for out_idx in range(1):
+        all_vals = []
+        for i_xbprev in range(n_q):
+            for i_f in range(n_q):
+                for i_Tp in range(n_q):
+                    all_vals.append(t_mode_maps[out_idx][i_xbprev][i_f][i_Tp])
+        combined = np.concatenate([v.ravel() for v in all_vals])
+        vmin_t_mode.append(float(np.nanmin(combined)))
+        vmax_t_mode.append(float(np.nanmax(combined)))
 
     # ------------------------------------------------------------------
     # 8. Plot and save figures
@@ -1336,6 +1381,114 @@ def visualize(args):
 
             fname_c = (
                 f"fptd_network_{out_slug}_extra_xbprev_q{i_xbprev+1}"
+                f"_{label}_contour.png"
+            )
+            fpath_c = os.path.join(args.outdir, fname_c)
+            fig_c.savefig(fpath_c, dpi=120, bbox_inches="tight")
+            plt.close(fig_c)
+            print(f"Saved: {fpath_c}")
+
+    # ------------------------------------------------------------------
+    # 8e. Plot and save figures for mode of T
+    #     (mode_T = s * max(a - 1/c, 0)^(1/c))
+    # ------------------------------------------------------------------
+    for out_idx, out_name in enumerate(T_MODE_NAMES):
+        out_slug = T_MODE_SLUGS[out_idx]
+        vmin = vmin_t_mode[out_idx]
+        vmax = vmax_t_mode[out_idx]
+
+        for i_xbprev, xb_prev_val in enumerate(xb_prev_quantiles):
+            label = QUANTILE_LABELS[i_xbprev].replace('%', 'pct')
+
+            # ----------------------------------------------------------
+            # 8e-i. Heatmap figure with contour overlay
+            # ----------------------------------------------------------
+            fig, axes = plt.subplots(n_q, n_q, figsize=(14, 12))
+
+            for i_f, f_val in enumerate(f_quantiles):
+                for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                    ax = axes[i_f, i_Tp]
+                    Z = t_mode_maps[out_idx][i_xbprev][i_f][i_Tp]
+                    pcm = ax.pcolormesh(
+                        xb_norm_vals, alpha_vals, Z,
+                        vmin=vmin, vmax=vmax,
+                        cmap="viridis", shading="auto",
+                    )
+                    cs = ax.contour(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=N_CONTOUR_LEVELS,
+                        colors="white", linewidths=0.8,
+                    )
+                    ax.clabel(cs, inline=True, fontsize=6, fmt="%.2g")
+                    ax.set_xlabel("xb_norm")
+                    ax.set_ylabel("alpha")
+                    ax.set_title(
+                        f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                        f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                    )
+
+            fig.suptitle(
+                f"Network output: {out_name}  |  "
+                f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)",
+                fontsize=13,
+            )
+
+            fig.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+            cbar_ax = fig.add_axes([0.91, 0.1, 0.02, 0.8])
+            fig.colorbar(pcm, cax=cbar_ax, label=out_name)
+
+            fname = (
+                f"fptd_network_{out_slug}_xbprev_q{i_xbprev+1}"
+                f"_{label}.png"
+            )
+            fpath = os.path.join(args.outdir, fname)
+            fig.savefig(fpath, dpi=120, bbox_inches="tight")
+            plt.close(fig)
+            print(f"Saved: {fpath}")
+
+            # ----------------------------------------------------------
+            # 8e-ii. Contour-only figure
+            # ----------------------------------------------------------
+            fig_c, axes_c = plt.subplots(n_q, n_q, figsize=(14, 12))
+
+            cf_last = None
+            for i_f, f_val in enumerate(f_quantiles):
+                for i_Tp, T_prev_val in enumerate(T_prev_quantiles):
+                    ax = axes_c[i_f, i_Tp]
+                    Z = t_mode_maps[out_idx][i_xbprev][i_f][i_Tp]
+                    levels_edges = np.linspace(vmin, vmax, N_CONTOUR_LEVELS + 1)
+                    cf = ax.contourf(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=levels_edges,
+                        vmin=vmin, vmax=vmax,
+                        cmap="viridis",
+                    )
+                    cs = ax.contour(
+                        xb_norm_vals, alpha_vals, Z,
+                        levels=levels_edges,
+                        colors="white", linewidths=0.8,
+                    )
+                    ax.clabel(cs, inline=True, fontsize=6, fmt="%.2g")
+                    ax.set_xlabel("xb_norm")
+                    ax.set_ylabel("alpha")
+                    ax.set_title(
+                        f"f={f_val:.3g}, T_prev={T_prev_val:.3g}\n"
+                        f"(f:{QUANTILE_LABELS[i_f]}, T_prev:{QUANTILE_LABELS[i_Tp]})"
+                    )
+                    cf_last = cf
+
+            fig_c.suptitle(
+                f"Network output: {out_name}  |  "
+                f"xb_prev_norm={xb_prev_val:.3g} ({QUANTILE_LABELS[i_xbprev]} quantile)",
+                fontsize=13,
+            )
+
+            fig_c.subplots_adjust(right=0.88, hspace=0.45, wspace=0.35)
+            cbar_ax_c = fig_c.add_axes([0.91, 0.1, 0.02, 0.8])
+            fig_c.colorbar(cf_last, cax=cbar_ax_c, label=out_name)
+
+            fname_c = (
+                f"fptd_network_{out_slug}_xbprev_q{i_xbprev+1}"
                 f"_{label}_contour.png"
             )
             fpath_c = os.path.join(args.outdir, fname_c)
