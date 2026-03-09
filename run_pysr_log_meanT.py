@@ -83,7 +83,7 @@ def _rename_equation(eq_str, feature_names):
     return s
 
 
-def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdir, target="y"):
+def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdir, target="y", title_str=None):
     """
     If the equation uses exactly two canonical variables, generate 4 contour figures
     (one per axis-form combination) each with a 2x3 subplot.
@@ -100,6 +100,9 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
         Output directory for saved figures.
     target : str
         Regression target used: 'y' for mode_T (linear), 'y_log' for log(mode_T).
+    title_str : str or None
+        If provided, used as the figure suptitle instead of equation_str.
+        Useful for showing sympy-simplified forms.
     """
     if not equation_str or not equation_str.strip():
         return
@@ -175,7 +178,8 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
                 continue
 
             fig, axes = plt.subplots(2, 3, figsize=(18, 10))
-            title_eq = equation_str[:80] + ("..." if len(equation_str) > 80 else "")
+            display_title = title_str if title_str is not None else equation_str
+            title_eq = display_title[:120] + ("..." if len(display_title) > 120 else "")
             fig.suptitle(f"Contour: {axis1_name} vs {axis2_name}\n{title_eq}", fontsize=9)
 
             # Subplot 1: equation output (in target space)
@@ -798,6 +802,28 @@ def main():
     # ---------- Fit PySR ----------
     os.makedirs(args.outdir, exist_ok=True)
 
+    def _compute_simplified_title(raw_eq, scaler_params_df, feature_names):
+        """Substitute z-score expansions into raw_eq and attempt sympy simplification."""
+        s = str(raw_eq)
+        param_lookup = {}
+        for i, name in enumerate(feature_names):
+            row = scaler_params_df[scaler_params_df["feature"] == name]
+            if len(row) == 0:
+                continue
+            param_lookup[i] = (name, float(row["mean"].iloc[0]), float(row["std"].iloc[0]))
+        for i in sorted(param_lookup.keys(), reverse=True):
+            name, mean, std = param_lookup[i]
+            replacement = f"(({name} - {mean:.6g}) / {std:.6g})"
+            s = re.sub(rf'\bx{i}\b', replacement, s)
+        try:
+            import sympy
+            syms = {name: sympy.Symbol(name) for name in feature_names}
+            expr = sympy.sympify(s, locals=syms)
+            s = str(sympy.simplify(expr))
+        except Exception:
+            pass
+        return s
+
     equations_out_path = os.path.join(args.outdir, "equations_sorted_by_loss.csv")
     if os.path.isfile(equations_out_path):
         print(f"[skip] Output file already exists: {equations_out_path}")
@@ -807,7 +833,8 @@ def main():
             raw_eq = str(eq_row["equation"])
             readable_eq = _rename_equation(raw_eq, feature_names)
             try:
-                plot_two_variable_contours(readable_eq, feature_names, X, args.outdir, target=args.target)
+                simplified_title = _compute_simplified_title(raw_eq, scaler_params_df, feature_names)
+                plot_two_variable_contours(readable_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_title)
             except Exception as e:
                 print(f"[contour] Warning: could not generate contour plots: {e}")
     else:
@@ -904,7 +931,8 @@ def main():
                 raw_eq = str(eq_row["equation"])
                 readable_eq = _rename_equation(raw_eq, feature_names)
                 try:
-                    plot_two_variable_contours(readable_eq, feature_names, X, args.outdir, target=args.target)
+                    simplified_title = _compute_simplified_title(raw_eq, scaler_params_df, feature_names)
+                    plot_two_variable_contours(readable_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_title)
                 except Exception as e:
                     print(f"[contour] Warning: could not generate contour plots for equation '{readable_eq[:60]}': {e}")
         except Exception as e:
