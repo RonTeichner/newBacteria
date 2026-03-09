@@ -99,7 +99,7 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
     outdir : str
         Output directory for saved figures.
     target : str
-        Regression target used: 'y' for mean_T (linear), 'y_log' for log(mean_T).
+        Regression target used: 'y' for mode_T (linear), 'y_log' for log(mode_T).
     """
     if not equation_str or not equation_str.strip():
         return
@@ -186,7 +186,7 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
             except Exception:
                 pass
             fig.colorbar(im, ax=ax)
-            ax.set_title("log(mean_T)" if target == "y_log" else "mean_T")
+            ax.set_title("log(mode_T)" if target == "y_log" else "mode_T")
             ax.set_xlabel(axis1_name)
             ax.set_ylabel(axis2_name)
 
@@ -265,10 +265,10 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
             ax5 = axes[0, 2]
             if target == "y_log":
                 Z5 = np.exp(Z1)
-                title5 = "T = exp(log(mean_T))"
+                title5 = "T = exp(log(mode_T))"
             else:
                 Z5 = np.log(np.maximum(Z1, 1e-12))
-                title5 = "log(T) = log(mean_T)"
+                title5 = "log(T) = log(mode_T)"
             im5 = ax5.pcolormesh(axis1_2d, axis2_2d, Z5, cmap="viridis", shading="auto")
             try:
                 ax5.contour(axis1_2d, axis2_2d, Z5, colors="k", alpha=0.3, linewidths=0.5)
@@ -322,12 +322,12 @@ def plot_input_distributions(y, y_log, outdir):
     fig, axes = plt.subplots(2, 2, figsize=(12, 9))
     fig.suptitle("Input data distributions: T and log(T)", fontsize=14)
 
-    _hist_with_normal(axes[0, 0], y,     xlabel="T  (mean_T)",      title="Histogram of T")
+    _hist_with_normal(axes[0, 0], y,     xlabel="T  (mode_T)",      title="Histogram of T")
     _hist_with_normal(axes[0, 1], y_log, xlabel="log(T)  (mu_log)", title="Histogram of log(T)")
 
     axes[1, 0].boxplot(y,     vert=True, patch_artist=True,
                        boxprops=dict(facecolor="steelblue", alpha=0.6))
-    axes[1, 0].set_ylabel("T  (mean_T)")
+    axes[1, 0].set_ylabel("T  (mode_T)")
     axes[1, 0].set_title("Box-plot of T")
     axes[1, 0].set_xticks([])
 
@@ -565,7 +565,7 @@ def validate_equation(equation_str, X_df, y_target, feature_names, var_target, o
     feature_names : list of str
     var_target    : float — pre-computed var(y_target) with ddof=1
     outdir        : str   — directory where the JSON is written
-    target        : str   — 'y' for mean_T space, 'y_log' for log(mean_T) space
+    target        : str   — 'y' for mode_T space, 'y_log' for log(mode_T) space
     """
     if not equation_str or not equation_str.strip():
         print("[validate_equation] Warning: empty equation string; skipping validation.")
@@ -592,7 +592,7 @@ def validate_equation(equation_str, X_df, y_target, feature_names, var_target, o
         )
         return
 
-    target_label = "log(mean_T)" if target == "y_log" else "mean_T"
+    target_label = "log(mode_T)" if target == "y_log" else "mode_T"
 
     # Primary metrics — in target space
     mse = float(np.mean((y_target - pred) ** 2))
@@ -689,8 +689,8 @@ def main():
             "(f, xb_norm, alpha, xb_prev_norm, T_prev, log_f, log_xb_norm, "
             "log_alpha, log_xb_prev_norm, xd_prev_norm, log_xd_prev_norm, "
             "alpha_prev, log_alpha_prev, log_T_prev) that will be evaluated "
-            "row-by-row to produce an estimate of mean_T if --target y or "
-            "log(mean_T) if --target y_log. "
+            "row-by-row to produce an estimate of mode_T if --target y or "
+            "log(mode_T) if --target y_log. "
             "Pass an empty string to skip validation."
         ),
     )
@@ -699,14 +699,14 @@ def main():
         type=str,
         default="y",
         choices=["y", "y_log"],
-        help="Regression target: 'y' for raw mean_T (default), 'y_log' for log(mean_T)."
+        help="Regression target: 'y' for raw mode_T (default), 'y_log' for log(mode_T)."
     )
     args = parser.parse_args()
 
     # ---------- Load data ----------
     df = pd.read_csv(args.csv)
 
-    required_cols = ["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev", "mean_T"]
+    required_cols = ["f", "xb_norm", "alpha", "xb_prev_norm", "T_prev", "mode_T"]
     missing = [c for c in required_cols if c not in df.columns]
     if missing:
         raise ValueError(f"Missing required columns: {missing}\nFound: {list(df.columns)}")
@@ -751,17 +751,17 @@ def main():
         xd_prev_norm, log_xd_prev_norm, alpha_prev, log_alpha_prev,
         log_T_prev,
     ])
-    y = df["mean_T"].to_numpy(dtype=float)
+    y = df["mode_T"].to_numpy(dtype=float)
 
     # Always compute log(y) for cross-space use
     eps = 1e-12
     if np.any(y <= 0):
-        raise ValueError("mean_T contains non-positive values; cannot take log safely.")
+        raise ValueError("mode_T contains non-positive values; cannot take log safely.")
     y_log = np.log(y + eps)
 
     # Select regression target
     y_target = y_log if args.target == "y_log" else y
-    target_label = "log(mean_T)" if args.target == "y_log" else "mean_T"
+    target_label = "log(mode_T)" if args.target == "y_log" else "mode_T"
 
     # Variance of the chosen target (for normalised loss metrics)
     var_target = float(np.var(y_target, ddof=1))
@@ -860,16 +860,16 @@ def main():
         print(f"R^2 ({target_label}): {r2_primary:.6f}")
     
         if args.target == "y_log":
-            # ---------- Evaluate back on mean_T scale ----------
+            # ---------- Evaluate back on mode_T scale ----------
             y_test_T = np.exp(y_test)
             pred_T = np.exp(pred)
             rmse_T = np.sqrt(mean_squared_error(y_test_T, pred_T))
             mae_T = mean_absolute_error(y_test_T, pred_T)
             r2_T = r2_score(y_test_T, pred_T)
-            print("\n=== Test metrics (original mean_T scale) ===")
-            print(f"RMSE(mean_T): {rmse_T:.6f}")
-            print(f"MAE (mean_T): {mae_T:.6f}")
-            print(f"R^2 (mean_T): {r2_T:.6f}")
+            print("\n=== Test metrics (original mode_T scale) ===")
+            print(f"RMSE(mode_T): {rmse_T:.6f}")
+            print(f"MAE (mode_T): {mae_T:.6f}")
+            print(f"R^2 (mode_T): {r2_T:.6f}")
         else:
             # ---------- Evaluate on log scale ----------
             eps = 1e-12
@@ -879,9 +879,9 @@ def main():
             mae_log = mean_absolute_error(y_test_log, pred_log)
             r2_log = r2_score(y_test_log, pred_log)
             print("\n=== Test metrics (log scale) ===")
-            print(f"RMSE(log(mean_T)): {rmse_log:.6f}")
-            print(f"MAE (log(mean_T)): {mae_log:.6f}")
-            print(f"R^2 (log(mean_T)): {r2_log:.6f}")
+            print(f"RMSE(log(mode_T)): {rmse_log:.6f}")
+            print(f"MAE (log(mode_T)): {mae_log:.6f}")
+            print(f"R^2 (log(mode_T)): {r2_log:.6f}")
     
         # ---------- Show best equations ----------
         # PySR stores a Pareto front of equations (accuracy vs complexity).
