@@ -134,10 +134,13 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
 
     feat_idx = {name: i for i, name in enumerate(feature_names)}
 
-    def get_range(feat_name):
+    def get_quantile_range(feat_name):
         idx = feat_idx[feat_name]
         col = X_arr[:, idx]
-        return float(col.min()), float(col.max())
+        return float(np.percentile(col, 5)), float(np.percentile(col, 95))
+
+    def color_range(Z):
+        return float(np.nanpercentile(Z, 5)), float(np.nanpercentile(Z, 95))
 
     grid_size = 200
     np_namespace = {"exp": np.exp, "log": np.log, "sqrt": np.sqrt, "abs": np.abs}
@@ -146,8 +149,8 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
     # Step 3: Generate 4 figures — one per (var1_form, var2_form) combination
     for form1, axis1_name in [("raw", raw1), ("log", log1)]:
         for form2, axis2_name in [("raw", raw2), ("log", log2)]:
-            mn1, mx1 = get_range(axis1_name)
-            mn2, mx2 = get_range(axis2_name)
+            mn1, mx1 = get_quantile_range(axis1_name)
+            mn2, mx2 = get_quantile_range(axis2_name)
             g1 = np.linspace(mn1, mx1, grid_size)
             g2 = np.linspace(mn2, mx2, grid_size)
             # axis1 varies along columns (x-axis), axis2 along rows (y-axis)
@@ -184,7 +187,8 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
 
             # Subplot 1: equation output (in target space)
             ax = axes[0, 0]
-            im = ax.pcolormesh(axis1_2d, axis2_2d, Z1, cmap="viridis", shading="auto")
+            vmin_c, vmax_c = color_range(Z1)
+            im = ax.pcolormesh(axis1_2d, axis2_2d, Z1, cmap="viridis", shading="auto", vmin=vmin_c, vmax=vmax_c)
             try:
                 ax.contour(axis1_2d, axis2_2d, Z1, colors="k", alpha=0.3, linewidths=0.5)
             except Exception:
@@ -207,7 +211,8 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
                 # Subplot 2: log(x_d)
                 ax2 = axes[0, 1]
                 log_xd = log_xb_norm_grid + alpha_grid * T_grid
-                im2 = ax2.pcolormesh(axis1_2d, axis2_2d, log_xd, cmap="viridis", shading="auto")
+                vmin_c, vmax_c = color_range(log_xd)
+                im2 = ax2.pcolormesh(axis1_2d, axis2_2d, log_xd, cmap="viridis", shading="auto", vmin=vmin_c, vmax=vmax_c)
                 try:
                     ax2.contour(axis1_2d, axis2_2d, log_xd, colors="k", alpha=0.3, linewidths=0.5)
                 except Exception:
@@ -220,7 +225,8 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
                 # Subplot 3: log(x_d / x_b) = alpha * T
                 ax3 = axes[1, 0]
                 Z3 = alpha_grid * T_grid
-                im3 = ax3.pcolormesh(axis1_2d, axis2_2d, Z3, cmap="viridis", shading="auto")
+                vmin_c, vmax_c = color_range(Z3)
+                im3 = ax3.pcolormesh(axis1_2d, axis2_2d, Z3, cmap="viridis", shading="auto", vmin=vmin_c, vmax=vmax_c)
                 try:
                     ax3.contour(axis1_2d, axis2_2d, Z3, colors="k", alpha=0.3, linewidths=0.5)
                 except Exception:
@@ -235,7 +241,8 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
                 xb_grid = np.exp(log_xb_norm_grid)
                 xd_grid = xb_grid * np.exp(alpha_grid * T_grid)
                 Z4 = xd_grid - xb_grid
-                im4 = ax4.pcolormesh(axis1_2d, axis2_2d, Z4, cmap="viridis", shading="auto")
+                vmin_c, vmax_c = color_range(Z4)
+                im4 = ax4.pcolormesh(axis1_2d, axis2_2d, Z4, cmap="viridis", shading="auto", vmin=vmin_c, vmax=vmax_c)
                 try:
                     ax4.contour(axis1_2d, axis2_2d, Z4, colors="k", alpha=0.3, linewidths=0.5)
                 except Exception:
@@ -249,7 +256,8 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
                 ax6 = axes[1, 2]
                 xb_norm_grid = namespace["xb_norm"]
                 Z6 = xb_norm_grid * np.exp(alpha_grid * T_grid)
-                im6 = ax6.pcolormesh(axis1_2d, axis2_2d, Z6, cmap="viridis", shading="auto")
+                vmin_c, vmax_c = color_range(Z6)
+                im6 = ax6.pcolormesh(axis1_2d, axis2_2d, Z6, cmap="viridis", shading="auto", vmin=vmin_c, vmax=vmax_c)
                 try:
                     ax6.contour(axis1_2d, axis2_2d, Z6, colors="k", alpha=0.3, linewidths=0.5)
                 except Exception:
@@ -273,7 +281,8 @@ def plot_two_variable_contours(equation_str, feature_names, X_df_or_array, outdi
             else:
                 Z5 = np.log(np.maximum(Z1, 1e-12))
                 title5 = "log(T) = log(mode_T)"
-            im5 = ax5.pcolormesh(axis1_2d, axis2_2d, Z5, cmap="viridis", shading="auto")
+            vmin_c, vmax_c = color_range(Z5)
+            im5 = ax5.pcolormesh(axis1_2d, axis2_2d, Z5, cmap="viridis", shading="auto", vmin=vmin_c, vmax=vmax_c)
             try:
                 ax5.contour(axis1_2d, axis2_2d, Z5, colors="k", alpha=0.3, linewidths=0.5)
             except Exception:
