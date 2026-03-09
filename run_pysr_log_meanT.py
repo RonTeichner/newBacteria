@@ -800,6 +800,95 @@ def save_equations_pdf(eqs_sorted, feature_names, outdir):
     print(f"[PDF] Saved equations report ({N} equations) -> {pdf_path}")
 
 
+def plot_pred_vs_truth_scatter(equations_annotated_raw_path, X_df, y_target, feature_names, outdir, target="y"):
+    """
+    For each equation in equations_annotated_raw.csv, evaluate the equation over all cells,
+    create a scatter plot of predicted vs ground-truth, and save as pred_vs_truth_{eq_hash}.png.
+
+    Parameters
+    ----------
+    equations_annotated_raw_path : str  — path to equations_annotated_raw.csv
+    X_df          : pd.DataFrame — columns are exactly `feature_names`
+    y_target      : np.ndarray  — ground-truth target values (full dataset)
+    feature_names : list of str
+    outdir        : str   — directory where scatter plots are written
+    target        : str   — 'y' for mode_T space, 'y_log' for log(mode_T) space
+    """
+    if not os.path.isfile(equations_annotated_raw_path):
+        print(f"[scatter] Warning: {equations_annotated_raw_path} not found; skipping scatter plots.")
+        return
+
+    eqs = pd.read_csv(equations_annotated_raw_path)
+
+    if "equation_raw_simplified" not in eqs.columns or "eq_hash" not in eqs.columns:
+        print("[scatter] Warning: required columns missing from equations_annotated_raw.csv; skipping.")
+        return
+
+    target_label = "log(mode(T))" if target == "y_log" else "mode(T)"
+
+    namespace_base = {name: X_df[name].to_numpy() for name in feature_names}
+    namespace_base["np"] = np
+    namespace_base["exp"] = np.exp
+    namespace_base["log"] = np.log
+    namespace_base["sqrt"] = np.sqrt
+    namespace_base["abs"] = np.abs
+
+    ss_tot = float(np.sum((y_target - np.mean(y_target)) ** 2))
+    if ss_tot == 0.0:
+        print("[scatter] Warning: all y_target values are identical; R² is undefined. Skipping scatter plots.")
+        return
+
+    for _, row in eqs.iterrows():
+        eq_str = str(row["equation_raw_simplified"])
+        eq_hash = str(row["eq_hash"])
+
+        try:
+            pred = eval(eq_str, {"__builtins__": {}}, dict(namespace_base))
+            pred = np.asarray(pred, dtype=float)
+        except Exception as exc:
+            print(f"[scatter] Warning: could not evaluate equation {eq_hash} ({eq_str[:60]}): {exc}; skipping.")
+            continue
+
+        if pred.shape != y_target.shape:
+            print(
+                f"[scatter] Warning: equation {eq_hash} produced shape {pred.shape} "
+                f"but expected {y_target.shape}; skipping."
+            )
+            continue
+
+        ss_res = float(np.sum((y_target - pred) ** 2))
+        r2 = float(1.0 - ss_res / ss_tot) if ss_tot != 0.0 else float("nan")
+        rmse = float(np.sqrt(np.mean((y_target - pred) ** 2)))
+
+        fig, ax = plt.subplots(figsize=(8, 8))
+
+        ax.scatter(y_target, pred, s=5, alpha=0.3, color="steelblue")
+
+        data_min = float(min(y_target.min(), pred.min()))
+        data_max = float(max(y_target.max(), pred.max()))
+        ax.plot([data_min, data_max], [data_min, data_max], "r--", linewidth=1.5, label="y = x")
+
+        ax.set_xlabel(f"Ground truth {target_label}", fontsize=12)
+        ax.set_ylabel(f"Predicted {target_label}", fontsize=12)
+        ax.set_title(f"eq_hash={eq_hash}", fontsize=12)
+
+        ax.text(
+            0.05, 0.95,
+            f"R² = {r2:.4f}\nRMSE = {rmse:.4f}",
+            transform=ax.transAxes,
+            fontsize=10,
+            verticalalignment="top",
+            bbox=dict(boxstyle="round,pad=0.3", facecolor="white", alpha=0.7),
+        )
+
+        ax.legend(fontsize=9)
+
+        out_path = os.path.join(outdir, f"pred_vs_truth_{eq_hash}.png")
+        fig.savefig(out_path, dpi=150)
+        plt.close(fig)
+        print(f"[scatter] Saved scatter plot -> {out_path}")
+
+
 def validate_equation(equation_str, X_df, y_target, feature_names, var_target, outdir, target="y"):
     """
     Evaluate `equation_str` on every row of X_df, compute loss and
@@ -1190,6 +1279,10 @@ def main():
     annotate_equations_raw(equations_out_path, os.path.join(args.outdir, "scaler_params.csv"), feature_names, var_target, args.outdir, target=args.target)
 
     X_df = pd.DataFrame(X, columns=feature_names)
+    plot_pred_vs_truth_scatter(
+        os.path.join(args.outdir, "equations_annotated_raw.csv"),
+        X_df, y_target, feature_names, args.outdir, target=args.target,
+    )
     validate_equation(args.validate_equation, X_df, y_target, feature_names, var_target, args.outdir, target=args.target)
 
 
