@@ -439,7 +439,8 @@ def annotate_equations_raw(equations_csv_path, scaler_params_path, feature_names
         sympy_available = False
 
     def _hash_eq(eq_str):
-        return hashlib.md5(str(eq_str).encode()).hexdigest()[:8]
+        readable = _rename_equation(str(eq_str), feature_names)
+        return hashlib.md5(readable.encode()).hexdigest()[:8]
 
     def _substitute_raw(eq_str):
         s = str(eq_str)
