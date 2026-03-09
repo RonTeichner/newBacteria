@@ -391,6 +391,20 @@ def plot_two_variable_scatter(equation_str, feature_names, X_df_or_array, outdir
                 print(f"[scatter] Could not evaluate equation for {axis1_name} vs {axis2_name}: {e}")
                 continue
 
+            # Compute axis limits once per figure (5th–95th percentile)
+            x_lo, x_hi = np.percentile(axis1_vals, [5, 95])
+            y_lo, y_hi = np.percentile(axis2_vals, [5, 95])
+            mask = (
+                (axis1_vals >= x_lo) & (axis1_vals <= x_hi) &
+                (axis2_vals >= y_lo) & (axis2_vals <= y_hi)
+            )
+            mask_any = mask.any()
+
+            def _clim(c_data):
+                """Return (vmin, vmax) as 5th–95th percentile of c_data within mask."""
+                c_in = c_data[mask] if mask_any else c_data
+                return np.percentile(c_in, [5, 95])
+
             fig, axes = plt.subplots(2, 3, figsize=(18, 10))
             display_title = title_str if title_str is not None else equation_str
             title_eq = display_title[:120] + ("..." if len(display_title) > 120 else "")
@@ -398,11 +412,15 @@ def plot_two_variable_scatter(equation_str, feature_names, X_df_or_array, outdir
 
             # Subplot 1: equation output (in target space)
             ax = axes[0, 0]
-            sc = ax.scatter(axis1_vals, axis2_vals, c=Z1, cmap="viridis", alpha=0.5, s=10)
+            vmin1, vmax1 = _clim(Z1)
+            sc = ax.scatter(axis1_vals, axis2_vals, c=Z1, cmap="viridis", alpha=0.5, s=10,
+                            vmin=vmin1, vmax=vmax1)
             fig.colorbar(sc, ax=ax)
             ax.set_title("log(mode_T)" if target == "y_log" else "mode_T")
             ax.set_xlabel(axis1_name)
             ax.set_ylabel(axis2_name)
+            ax.set_xlim(x_lo, x_hi)
+            ax.set_ylim(y_lo, y_hi)
 
             # Subplots 2, 3, 4, 6
             if found_canonical == {"alpha", "xb_norm"}:
@@ -417,41 +435,57 @@ def plot_two_variable_scatter(equation_str, feature_names, X_df_or_array, outdir
                 # Subplot 2: log(x_d)
                 ax2 = axes[0, 1]
                 log_xd = log_xb_norm_vals + alpha_vals * T_vals
-                sc2 = ax2.scatter(axis1_vals, axis2_vals, c=log_xd, cmap="viridis", alpha=0.5, s=10)
+                vmin2, vmax2 = _clim(log_xd)
+                sc2 = ax2.scatter(axis1_vals, axis2_vals, c=log_xd, cmap="viridis", alpha=0.5, s=10,
+                                  vmin=vmin2, vmax=vmax2)
                 fig.colorbar(sc2, ax=ax2)
                 ax2.set_title("log(x_d)")
                 ax2.set_xlabel(axis1_name)
                 ax2.set_ylabel(axis2_name)
+                ax2.set_xlim(x_lo, x_hi)
+                ax2.set_ylim(y_lo, y_hi)
 
                 # Subplot 3: log(x_d / x_b) = alpha * T
                 ax3 = axes[1, 0]
                 Z3 = alpha_vals * T_vals
-                sc3 = ax3.scatter(axis1_vals, axis2_vals, c=Z3, cmap="viridis", alpha=0.5, s=10)
+                vmin3, vmax3 = _clim(Z3)
+                sc3 = ax3.scatter(axis1_vals, axis2_vals, c=Z3, cmap="viridis", alpha=0.5, s=10,
+                                  vmin=vmin3, vmax=vmax3)
                 fig.colorbar(sc3, ax=ax3)
                 ax3.set_title("log(x_d/x_b) = alpha*T")
                 ax3.set_xlabel(axis1_name)
                 ax3.set_ylabel(axis2_name)
+                ax3.set_xlim(x_lo, x_hi)
+                ax3.set_ylim(y_lo, y_hi)
 
                 # Subplot 4: x_d - x_b
                 ax4 = axes[1, 1]
                 xb_vals = np.exp(log_xb_norm_vals)
                 xd_vals = xb_vals * np.exp(alpha_vals * T_vals)
                 Z4 = xd_vals - xb_vals
-                sc4 = ax4.scatter(axis1_vals, axis2_vals, c=Z4, cmap="viridis", alpha=0.5, s=10)
+                vmin4, vmax4 = _clim(Z4)
+                sc4 = ax4.scatter(axis1_vals, axis2_vals, c=Z4, cmap="viridis", alpha=0.5, s=10,
+                                  vmin=vmin4, vmax=vmax4)
                 fig.colorbar(sc4, ax=ax4)
                 ax4.set_title("x_d - x_b")
                 ax4.set_xlabel(axis1_name)
                 ax4.set_ylabel(axis2_name)
+                ax4.set_xlim(x_lo, x_hi)
+                ax4.set_ylim(y_lo, y_hi)
 
                 # Subplot 6: x_d = xb_norm * exp(alpha*T)
                 ax6 = axes[1, 2]
                 xb_norm_vals = namespace["xb_norm"]
                 Z6 = xb_norm_vals * np.exp(alpha_vals * T_vals)
-                sc6 = ax6.scatter(axis1_vals, axis2_vals, c=Z6, cmap="viridis", alpha=0.5, s=10)
+                vmin6, vmax6 = _clim(Z6)
+                sc6 = ax6.scatter(axis1_vals, axis2_vals, c=Z6, cmap="viridis", alpha=0.5, s=10,
+                                  vmin=vmin6, vmax=vmax6)
                 fig.colorbar(sc6, ax=ax6)
                 ax6.set_title("x_d = xb_norm * exp(alpha*T)")
                 ax6.set_xlabel(axis1_name)
                 ax6.set_ylabel(axis2_name)
+                ax6.set_xlim(x_lo, x_hi)
+                ax6.set_ylim(y_lo, y_hi)
             else:
                 for ax_na in [axes[0, 1], axes[1, 0], axes[1, 1], axes[1, 2]]:
                     ax_na.set_facecolor("gray")
@@ -467,11 +501,15 @@ def plot_two_variable_scatter(equation_str, feature_names, X_df_or_array, outdir
             else:
                 Z5 = np.log(np.maximum(Z1, 1e-12))
                 title5 = "log(T) = log(mode_T)"
-            sc5 = ax5.scatter(axis1_vals, axis2_vals, c=Z5, cmap="viridis", alpha=0.5, s=10)
+            vmin5, vmax5 = _clim(Z5)
+            sc5 = ax5.scatter(axis1_vals, axis2_vals, c=Z5, cmap="viridis", alpha=0.5, s=10,
+                              vmin=vmin5, vmax=vmax5)
             fig.colorbar(sc5, ax=ax5)
             ax5.set_title(title5)
             ax5.set_xlabel(axis1_name)
             ax5.set_ylabel(axis2_name)
+            ax5.set_xlim(x_lo, x_hi)
+            ax5.set_ylim(y_lo, y_hi)
 
             plt.tight_layout()
             fname = f"scatter_{eq_hash}_{axis1_name}_vs_{axis2_name}.png"
