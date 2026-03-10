@@ -997,6 +997,91 @@ def validate_equation(equation_str, X_df, y_target, feature_names, var_target, o
     print(f"[validate_equation] Results saved -> {out_path}")
 
 
+from sklearn.linear_model import LinearRegression
+
+def run_regression(input_csv_path: str, output_json_path: str):
+    """
+    Loads the CSV dataset and performs a linear regression where:
+        X = [log(xb_norm), log(alpha)]
+        Y = mode_T
+
+    The regression coefficients, intercept and R² score are saved to a JSON file.
+
+    Parameters
+    ----------
+    input_csv_path : str
+        Path to the input CSV file.
+    output_json_path : str
+        Path where the JSON results should be written.
+    """
+
+    # Load the CSV
+    df = pd.read_csv(input_csv_path)
+
+    # Extract the required columns
+    xb = df["xb_norm"].values
+    alpha = df["alpha"].values
+    y = df["mode_T"].values
+
+    # Use natural logarithm (can switch to log10 if preferred)
+    X = np.column_stack([np.log(xb), np.log(alpha)])
+
+    # Fit regression
+    model = LinearRegression()
+    model.fit(X, y)
+
+    # Collect results
+    results = {
+        "intercept": float(model.intercept_),
+        "coefficients": {
+            "log_xb_norm": float(model.coef_[0]),
+            "log_alpha": float(model.coef_[1])
+        },
+        "r_squared": float(model.score(X, y)),
+        "n_samples": int(len(y))
+    }
+
+    # Save to JSON
+    with open(output_json_path, "w") as f:
+        json.dump(results, f, indent=4)
+
+    return results
+
+
+def run_regression_log_modeT(input_csv_path: str, output_json_path: str):
+    """
+    Performs a linear regression where:
+        X = [log(mode_T)]
+        Y = mode_T
+
+    Saves regression coefficients, intercept, R² score, and sample count to JSON.
+    """
+
+    # Load CSV
+    df = pd.read_csv(input_csv_path)
+
+    # Extract Y and compute X
+    y = df["mode_T"].values
+    X = np.log(y).reshape(-1, 1)   # single feature
+
+    # Fit regression model
+    model = LinearRegression()
+    model.fit(X, y)
+
+    # Collect results
+    results = {
+        "intercept": float(model.intercept_),
+        "coefficient_log_modeT": float(model.coef_[0]),
+        "r_squared": float(model.score(X, y)),
+        "n_samples": int(len(y))
+    }
+
+    # Save results to JSON
+    with open(output_json_path, "w") as f:
+        json.dump(results, f, indent=4)
+
+    return results
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--csv", type=str, default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_cells_mu_dataset.csv",
@@ -1020,7 +1105,7 @@ def main():
     parser.add_argument(
         "--validate_equation",
         type=str,
-        default="log_alpha + log_xb_norm",
+        default="0.2945 + -0.58*log_alpha - 0.73*log_xb_norm",
         help=(
             "A string expression in terms of the raw feature names "
             "(f, xb_norm, alpha, xb_prev_norm, T_prev, log_f, log_xb_norm, "
@@ -1039,6 +1124,10 @@ def main():
         help="Regression target: 'y' for raw mode_T (default), 'y_log' for log(mode_T)."
     )
     args = parser.parse_args()
+    
+    run_regression(args.csv, args.outdir + '/log_xb_log_alpha_regression.json')
+    run_regression_log_modeT(args.csv, args.outdir + '/log_mode_T_regression.json')
+    
 
     # ---------- Load data ----------
     df = pd.read_csv(args.csv)
