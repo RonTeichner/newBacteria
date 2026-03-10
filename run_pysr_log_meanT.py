@@ -1105,7 +1105,7 @@ def main():
     parser.add_argument(
         "--validate_equation",
         type=str,
-        default="0.2945 + -0.58*log_alpha - 0.73*log_xb_norm",
+        default="(1/alpha) * log(1/(2*xb_norm) + 1)",
         help=(
             "A string expression in terms of the raw feature names "
             "(f, xb_norm, alpha, xb_prev_norm, T_prev, log_f, log_xb_norm, "
