@@ -1157,11 +1157,10 @@ def main():
         eqs_existing = pd.read_csv(equations_out_path)
         for _, eq_row in eqs_existing.iterrows():
             raw_eq = str(eq_row["equation"])
-            readable_eq = _rename_equation(raw_eq, feature_names)
             try:
-                simplified_title = _compute_simplified_title(raw_eq, scaler_params_df, feature_names)
-                plot_two_variable_contours(readable_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_title)
-                plot_two_variable_scatter(readable_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_title)
+                simplified_eq = _compute_simplified_title(raw_eq, scaler_params_df, feature_names)
+                plot_two_variable_contours(simplified_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_eq)
+                plot_two_variable_scatter(simplified_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_eq)
             except Exception as e:
                 print(f"[plotting] Warning: could not generate contour/scatter plots: {e}")
     else:
@@ -1256,13 +1255,12 @@ def main():
             eqs_sorted.to_csv(os.path.join(args.outdir, "equations_sorted_by_loss.csv"), index=False)
             for _, eq_row in eqs_sorted.iterrows():
                 raw_eq = str(eq_row["equation"])
-                readable_eq = _rename_equation(raw_eq, feature_names)
                 try:
-                    simplified_title = _compute_simplified_title(raw_eq, scaler_params_df, feature_names)
-                    plot_two_variable_contours(readable_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_title)
-                    plot_two_variable_scatter(readable_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_title)
+                    simplified_eq = _compute_simplified_title(raw_eq, scaler_params_df, feature_names)
+                    plot_two_variable_contours(simplified_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_eq)
+                    plot_two_variable_scatter(simplified_eq, feature_names, X, args.outdir, target=args.target, title_str=simplified_eq)
                 except Exception as e:
-                    print(f"[plotting] Warning: could not generate contour/scatter plots for equation '{readable_eq[:60]}': {e}")
+                    print(f"[plotting] Warning: could not generate contour/scatter plots for equation '{raw_eq[:60]}': {e}")
         except Exception as e:
             print(f"Could not print equations_ nicely: {e}")
             print("Model object:", model)
