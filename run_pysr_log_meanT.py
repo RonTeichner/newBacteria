@@ -1082,6 +1082,133 @@ def run_regression_log_modeT(input_csv_path: str, output_json_path: str):
 
     return results
 
+import json
+import numpy as np
+import pandas as pd
+from scipy.stats import gengamma
+from scipy.optimize import minimize_scalar
+import math
+from scipy.stats import gengamma
+
+
+#!/usr/bin/env python3
+"""Fit SciPy generalized-gamma (gengamma) to CSV column mode_T with loc fixed to 0.
+
+What it does
+------------
+1) Loads a CSV and extracts the target column (default: mode_T)
+2) Fits ONLY (a, c, scale) using MLE while fixing loc=0 via floc=0
+3) Computes the analytical mode and analytical logpdf at the mode
+4) Evaluates logpdf on ALL observed values and reports mean log-likelihood (mean logpdf)
+5) Writes results to a JSON file
+
+Usage
+-----
+python fit_modeT_gengamma_loc0_meanLL.py --csv fptd_cells_mu_dataset.csv --out result.json --col mode_T
+"""
+
+import argparse
+import json
+import math
+
+import numpy as np
+import pandas as pd
+from scipy.stats import gengamma
+
+
+def gengamma_mode_and_logpdf_at_mode(a: float, c: float, scale: float) -> tuple[float, float]:
+    """Analytical mode and logpdf at the mode for SciPy's gengamma with loc=0.
+
+    Standardized (loc=0, scale=1) SciPy gengamma pdf:
+        f(x; a, c) = |c|/Gamma(a) * x**(a*c - 1) * exp(-x**c),  x >= 0
+
+    With loc=0 and scale>0:
+        f(x; a, c, scale) = (1/scale) * f(x/scale; a, c)
+
+    Interior mode exists when rhs=(a*c-1)/c > 0.
+    Otherwise, the maximizing point is at the boundary x=0.
+    """
+    if scale <= 0:
+        raise ValueError('scale must be > 0')
+    if c == 0:
+        raise ValueError('c must be != 0')
+
+    rhs = (a * c - 1.0) / c
+    if rhs <= 0:
+        # Mode at boundary. logpdf may be infinite; return -inf for a finite JSON value.
+        return 0.0, float('-inf')
+
+    mode = scale * (rhs ** (1.0 / c))
+
+    # log f(mode) in closed form
+    logpdf_at_mode = (
+        math.log(abs(c))
+        - math.log(scale)
+        - math.lgamma(a)
+        + rhs * math.log(rhs)
+        - rhs
+    )
+
+    return float(mode), float(logpdf_at_mode)
+
+
+def fit_and_evaluate(csv_path: str, out_json_path: str, col: str = 'mode_T') -> dict:
+    df = pd.read_csv(csv_path)
+    if col not in df.columns:
+        raise KeyError(f"Column '{col}' not found. Columns: {list(df.columns)}")
+
+    x = pd.to_numeric(df[col], errors='coerce').to_numpy()
+    x = x[np.isfinite(x)]
+    if x.size < 5:
+        raise ValueError(f"Not enough finite values in '{col}' (got {x.size}).")
+    if np.any(x < 0):
+        raise ValueError('gengamma support is x>=0. Found negative values.')
+
+    # Fit with loc fixed at 0 (fits only a, c, scale)
+    a, c, loc, scale = gengamma.fit(x, floc=0)
+
+    # Analytical mode and logpdf at mode
+    mode, logpdf_at_mode = gengamma_mode_and_logpdf_at_mode(a, c, scale)
+
+    # Evaluate log-likelihoods for ALL observations
+    rv = gengamma(a, c, loc=0, scale=scale)
+    logpdf_values = rv.logpdf(x)
+
+    total_loglik = float(np.sum(logpdf_values))
+    mean_loglik = float(np.mean(logpdf_values))
+
+    result = {
+        'distribution': 'scipy.stats.gengamma (generalized gamma)',
+        'column': col,
+        'n_samples': int(x.size),
+        'constraints': {'loc_fixed': 0.0},
+        'fitted_parameters': {
+            'a': float(a),
+            'c': float(c),
+            'scale': float(scale),
+            'loc': 0.0
+        },
+        'mode': float(mode),
+        'logpdf_at_mode': float(logpdf_at_mode),
+        'log_likelihood': {
+            'total': total_loglik,
+            'mean': mean_loglik
+        },
+        'data_summary': {
+            'min': float(np.min(x)),
+            'max': float(np.max(x)),
+            'mean': float(np.mean(x)),
+            'std': float(np.std(x, ddof=1))
+        }
+    }
+
+    with open(out_json_path, 'w') as f:
+        json.dump(result, f, indent=2)
+
+    return result
+
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--csv", type=str, default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_cells_mu_dataset.csv",
@@ -1127,6 +1254,7 @@ def main():
     
     run_regression(args.csv, args.outdir + '/log_xb_log_alpha_regression.json')
     run_regression_log_modeT(args.csv, args.outdir + '/log_mode_T_regression.json')
+    fit_and_evaluate(args.csv, args.outdir + '/mode_T_fitted_genGamma.json')
     
 
     # ---------- Load data ----------
