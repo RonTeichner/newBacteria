@@ -1283,6 +1283,66 @@ def main():
     )
     validate_equation(args.validate_equation, X_df, y_target, feature_names, var_target, args.outdir, target=args.target)
 
+    # Generate plots for the validate_equation if it's not empty
+    if args.validate_equation and args.validate_equation.strip():
+        try:
+            plot_two_variable_contours(
+                args.validate_equation, feature_names, X, args.outdir,
+                target=args.target, title_str=args.validate_equation,
+            )
+            plot_two_variable_scatter(
+                args.validate_equation, feature_names, X, args.outdir,
+                target=args.target, title_str=args.validate_equation,
+            )
+        except Exception as e:
+            print(f"[plotting] Warning: could not generate contour/scatter plots for validate_equation: {e}")
+
+        # Pred-vs-truth scatter for the validate equation
+        try:
+            namespace = {name: X_df[name].to_numpy() for name in feature_names}
+            namespace["exp"] = np.exp
+            namespace["log"] = np.log
+            namespace["sqrt"] = np.sqrt
+            namespace["abs"] = np.abs
+            pred = eval(args.validate_equation, {"__builtins__": {}}, namespace)
+            pred = np.asarray(pred, dtype=float)
+
+            eq_hash = hashlib.md5(args.validate_equation.encode()).hexdigest()[:8]
+            target_label = "log(mode(T))" if args.target == "y_log" else "mode(T)"
+
+            # Compute metrics
+            ss_res = np.sum((y_target - pred) ** 2)
+            ss_tot = np.sum((y_target - np.mean(y_target)) ** 2)
+            r2 = 1.0 - ss_res / ss_tot if ss_tot != 0 else float("nan")
+            rmse = np.sqrt(np.mean((y_target - pred) ** 2))
+
+            fig, ax = plt.subplots(1, 1, figsize=(8, 8))
+            ax.scatter(y_target, pred, s=5, alpha=0.3, c="steelblue", edgecolors="none")
+
+            # Diagonal reference line
+            lo = min(np.min(y_target), np.min(pred))
+            hi = max(np.max(y_target), np.max(pred))
+            ax.plot([lo, hi], [lo, hi], "r--", lw=1.5, label="y = x")
+
+            ax.set_xlabel(f"Ground truth {target_label}", fontsize=12)
+            ax.set_ylabel(f"Predicted {target_label}", fontsize=12)
+            ax.set_title(f"Validate eq [{eq_hash}]", fontsize=11)
+            ax.text(
+                0.05, 0.95, f"RMSE={rmse:.4g}\nR\u00b2={r2:.4g}\nN={len(y_target)}",
+                transform=ax.transAxes, fontsize=10, va="top",
+                bbox=dict(boxstyle="round,pad=0.3", facecolor="wheat", alpha=0.5),
+            )
+            ax.legend(fontsize=10)
+            ax.set_aspect("equal", adjustable="datalim")
+            plt.tight_layout()
+
+            fpath = os.path.join(args.outdir, f"pred_vs_truth_validate_{eq_hash}.png")
+            fig.savefig(fpath, dpi=150)
+            plt.close(fig)
+            print(f"[pred_vs_truth] Saved validate equation scatter -> {fpath}")
+        except Exception as e:
+            print(f"[pred_vs_truth] Warning: could not generate pred-vs-truth plot for validate_equation: {e}")
+
 
 if __name__ == "__main__":
     main()
