@@ -3419,7 +3419,7 @@ def plot_pooled_dataset_overview(
 
     fig.suptitle(
         "Pooled Dataset Overview — all values in dimensionless (normalized) units\n"
-        f"GT panels: Adder shown as 2·μ_u and 2·σu{title_suffix}",
+        f"GT panels: Adder shown as 2·μ_u and 2·σ_u{title_suffix}",
         fontsize=15, fontweight="bold", y=0.995
     )
     plt.tight_layout()
