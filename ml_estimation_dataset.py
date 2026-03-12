@@ -247,6 +247,15 @@ def main():
         ),
     )
     ap.add_argument(
+        "--fix-mu-to-one",
+        action="store_true",
+        help=(
+            "When set, the MLE optimization for sizer and adder fixes mu=1.0 "
+            "and optimizes only over tau and sigma (2-parameter grid search). "
+            "Default: False (optimize over all three: mu, tau, sigma)."
+        ),
+    )
+    ap.add_argument(
         "--out-cell-ll-sizer",
         default=None,
         help=(
@@ -667,7 +676,8 @@ def main():
                                 lineages, "sizer", sur_sizer, bounds_all["sizer"],
                                 steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
                                 restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
+                                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile,
+                                fix_mu_to_one=args.fix_mu_to_one,
                             )
                         else:
                             ll_s, th_s = np.nan, None
@@ -703,7 +713,8 @@ def main():
                                 lineages, "adder", sur_adder, bounds_all["adder"],
                                 steps=args.steps, lr=args.lr, lbfgs_steps=args.lbfgs_steps,
                                 restarts=args.restarts, presample=args.presample, presample_topk=args.presample_topk,
-                                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile
+                                rng=rng, verbose=args.verbose, batch_size=int(args.batch_size), percentile=args.ll_percentile,
+                                fix_mu_to_one=args.fix_mu_to_one,
                             )
                         else:
                             ll_a, th_a = np.nan, None
@@ -1839,6 +1850,7 @@ def main():
                             presample_topk=args.presample_topk,
                             rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
                             percentile=args.ll_percentile,
+                            fix_mu_to_one=args.fix_mu_to_one,
                         )
                     else:
                         ll_s, th_s = np.nan, None
@@ -1850,6 +1862,7 @@ def main():
                             presample_topk=args.presample_topk,
                             rng=rng_pl, verbose=args.verbose, batch_size=int(args.batch_size),
                             percentile=args.ll_percentile,
+                            fix_mu_to_one=args.fix_mu_to_one,
                         )
                     else:
                         ll_a, th_a = np.nan, None
