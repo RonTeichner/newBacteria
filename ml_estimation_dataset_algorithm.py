@@ -1115,20 +1115,20 @@ def presample_seeds_dataset(
     topk: int = 10,
     batch_size: int = 200000,
     percentile: float = 85.0,
-    fix_mu_to_one: bool = False,
+    fix_mu: Optional[float] = None,
 ) -> List[Tuple[float, float, float]]:
     """
     Sample theta candidates on a deterministic two-stage coarse-to-fine grid and return top-k
     feasible seeds by dataset loglik.  Uses no_grad for speed (seed screening only).
 
-    When fix_mu_to_one=False (default):
+    When fix_mu is None (default):
     Stage 1: coarse 25³ = 15,625 grid points over the full parameter bounds.
     Stage 2: fine 25³ = 15,625 grid points in a ±1-coarse-step neighbourhood around the
              Stage-1 peak, clipped to the original bounds.
     Total: 31,250 evaluations (vs. the previous 1,000,000).
 
-    When fix_mu_to_one=True:
-    mu is fixed to 1.0 and the search is 2D (tau × sigma only).
+    When fix_mu is not None:
+    mu is fixed to the given value and the search is 2D (tau × sigma only).
     Stage 1: coarse 25² = 625 grid points.
     Stage 2: fine 25² = 625 grid points around the Stage-1 peak.
     Total: 1,250 evaluations.
@@ -1149,11 +1149,11 @@ def presample_seeds_dataset(
     dtype = torch.get_default_dtype()
     cands = []
 
-    if fix_mu_to_one:
-        mu_fixed = 1.0
+    if fix_mu is not None:
+        mu_fixed = fix_mu
 
-        # ---- Stage 1: coarse 25² grid (mu fixed to 1.0) -------------------------
-        print(f"  [{hyp}] Stage 1: coarse grid 25² = 625 points (mu fixed to 1.0)...")
+        # ---- Stage 1: coarse 25² grid (mu fixed) -------------------------
+        print(f"  [{hyp}] Stage 1: coarse grid 25² = 625 points (mu fixed to {mu_fixed})...")
         tau_grid = np.logspace(np.log10(tau_lo), np.log10(tau_hi), 25)
         sig_grid = np.logspace(np.log10(sig_lo), np.log10(sig_hi), 25)
 
@@ -1177,8 +1177,8 @@ def presample_seeds_dataset(
             best_ll = float("-inf")
         print(f"  [{hyp}] Stage 1 best: mu={mu_star:.4g} (fixed), tau={tau_star:.4g}, sig={sig_star:.4g}, ll={best_ll:.4f}")
 
-        # ---- Stage 2: fine 25² grid around the coarse peak (mu fixed to 1.0) ----
-        print(f"  [{hyp}] Stage 2: fine grid 25² = 625 points around coarse peak (mu fixed to 1.0)...")
+        # ---- Stage 2: fine 25² grid around the coarse peak (mu fixed) ----
+        print(f"  [{hyp}] Stage 2: fine grid 25² = 625 points around coarse peak (mu fixed to {mu_fixed})...")
         d_log_tau = (np.log10(tau_hi) - np.log10(tau_lo)) / (25 - 1)
         d_log_sig = (np.log10(sig_hi) - np.log10(sig_lo)) / (25 - 1)
 
@@ -1299,13 +1299,13 @@ def fit_theta_mle_dataset(
     verbose: bool = False,
     batch_size: int = 200000,
     percentile: float = 85.0,
-    fix_mu_to_one: bool = False,
+    fix_mu: Optional[float] = None,
 ) -> Tuple[float, Optional[Tuple[float, float, float]]]:
     """
     Maximize dataset log-likelihood for one dataset and hypothesis.
     The MLE is the best point found by the two-stage 25³ + 25³ deterministic grid search
     (coarse sweep over the full bounds followed by a fine sweep around the coarse peak).
-    When fix_mu_to_one=True, the grid search is 2D (tau × sigma) with mu fixed to 1.0.
+    When fix_mu is not None, the grid search is 2D (tau × sigma) with mu fixed to the given value.
     steps, lr, lbfgs_steps, and restarts are retained for backward compatibility but are not used.
     """
     rng = rng if rng is not None else np.random.default_rng()
@@ -1320,7 +1320,7 @@ def fit_theta_mle_dataset(
     seeds = presample_seeds_dataset(
         lineages, hyp, surrogate, bounds, rng=rng,
         n_samples=presample, topk=presample_topk, batch_size=batch_size, percentile=percentile,
-        fix_mu_to_one=fix_mu_to_one,
+        fix_mu=fix_mu,
     )
 
     mu0, tau0, sig0 = seeds[0]
