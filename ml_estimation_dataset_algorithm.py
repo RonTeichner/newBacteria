@@ -1115,15 +1115,23 @@ def presample_seeds_dataset(
     topk: int = 10,
     batch_size: int = 200000,
     percentile: float = 85.0,
+    fix_mu_to_one: bool = False,
 ) -> List[Tuple[float, float, float]]:
     """
     Sample theta candidates on a deterministic two-stage coarse-to-fine grid and return top-k
     feasible seeds by dataset loglik.  Uses no_grad for speed (seed screening only).
 
+    When fix_mu_to_one=False (default):
     Stage 1: coarse 25³ = 15,625 grid points over the full parameter bounds.
     Stage 2: fine 25³ = 15,625 grid points in a ±1-coarse-step neighbourhood around the
              Stage-1 peak, clipped to the original bounds.
     Total: 31,250 evaluations (vs. the previous 1,000,000).
+
+    When fix_mu_to_one=True:
+    mu is fixed to 1.0 and the search is 2D (tau × sigma only).
+    Stage 1: coarse 25² = 625 grid points.
+    Stage 2: fine 25² = 625 grid points around the Stage-1 peak.
+    Total: 1,250 evaluations.
 
     n_samples and rng are retained for backward compatibility but are not used.
     """
@@ -1140,6 +1148,71 @@ def presample_seeds_dataset(
     device = lineages[0]["xb"].device
     dtype = torch.get_default_dtype()
     cands = []
+
+    if fix_mu_to_one:
+        mu_fixed = 1.0
+
+        # ---- Stage 1: coarse 25² grid (mu fixed to 1.0) -------------------------
+        print(f"  [{hyp}] Stage 1: coarse grid 25² = 625 points (mu fixed to 1.0)...")
+        tau_grid = np.logspace(np.log10(tau_lo), np.log10(tau_hi), 25)
+        sig_grid = np.logspace(np.log10(sig_lo), np.log10(sig_hi), 25)
+
+        for tau, sig in itertools.product(tau_grid, sig_grid):
+            mu_t = torch.tensor(mu_fixed, device=device, dtype=dtype)
+            tau_t = torch.tensor(float(tau), device=device, dtype=dtype)
+            sig_t = torch.tensor(float(sig), device=device, dtype=dtype)
+
+            with torch.no_grad():
+                ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
+                llv = float(ll.detach().cpu())
+            if np.isfinite(llv) and llv > -1e20:
+                cands.append((llv, mu_fixed, tau, sig))
+
+        if cands:
+            best_ll, mu_star, tau_star, sig_star = max(cands, key=lambda t: t[0])
+        else:
+            mu_star = mu_fixed
+            tau_star = float(np.sqrt(tau_lo * tau_hi))
+            sig_star = float(np.sqrt(sig_lo * sig_hi))
+            best_ll = float("-inf")
+        print(f"  [{hyp}] Stage 1 best: mu={mu_star:.4g} (fixed), tau={tau_star:.4g}, sig={sig_star:.4g}, ll={best_ll:.4f}")
+
+        # ---- Stage 2: fine 25² grid around the coarse peak (mu fixed to 1.0) ----
+        print(f"  [{hyp}] Stage 2: fine grid 25² = 625 points around coarse peak (mu fixed to 1.0)...")
+        d_log_tau = (np.log10(tau_hi) - np.log10(tau_lo)) / (25 - 1)
+        d_log_sig = (np.log10(sig_hi) - np.log10(sig_lo)) / (25 - 1)
+
+        tau_fine_lo = max(tau_star * 10 ** (-d_log_tau), tau_lo)
+        tau_fine_hi = min(tau_star * 10 ** d_log_tau, tau_hi)
+        tau_fine_hi = max(tau_fine_hi, tau_fine_lo * (1 + 1e-10))
+        tau_fine = np.logspace(np.log10(tau_fine_lo), np.log10(tau_fine_hi), 25)
+
+        sig_fine_lo = max(sig_star * 10 ** (-d_log_sig), sig_lo)
+        sig_fine_hi = min(sig_star * 10 ** d_log_sig, sig_hi)
+        sig_fine_hi = max(sig_fine_hi, sig_fine_lo * (1 + 1e-10))
+        sig_fine = np.logspace(np.log10(sig_fine_lo), np.log10(sig_fine_hi), 25)
+
+        for tau, sig in itertools.product(tau_fine, sig_fine):
+            mu_t = torch.tensor(mu_fixed, device=device, dtype=dtype)
+            tau_t = torch.tensor(float(tau), device=device, dtype=dtype)
+            sig_t = torch.tensor(float(sig), device=device, dtype=dtype)
+
+            with torch.no_grad():
+                ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
+                llv = float(ll.detach().cpu())
+            if np.isfinite(llv) and llv > -1e20:
+                cands.append((llv, mu_fixed, tau, sig))
+
+        if not cands:
+            tau0 = float(np.sqrt(tau_lo * tau_hi))
+            sig0 = float(np.sqrt(sig_lo * sig_hi))
+            return [(mu_fixed, tau0, sig0)]
+
+        cands.sort(key=lambda t: t[0], reverse=True)
+        final_ll, final_mu, final_tau, final_sig = cands[0]
+        print(f"  [{hyp}] Stage 2 best: mu={final_mu:.4g} (fixed), tau={final_tau:.4g}, sig={final_sig:.4g}, ll={final_ll:.4f}")
+        seeds = [(mu, tau, sig) for _, mu, tau, sig in cands[:max(1, int(topk))]]
+        return seeds
 
     # ---- Stage 1: coarse 25³ grid ------------------------------------------------
     print(f"  [{hyp}] Stage 1: coarse grid 25³ = 15,625 points...")
@@ -1226,11 +1299,13 @@ def fit_theta_mle_dataset(
     verbose: bool = False,
     batch_size: int = 200000,
     percentile: float = 85.0,
+    fix_mu_to_one: bool = False,
 ) -> Tuple[float, Optional[Tuple[float, float, float]]]:
     """
     Maximize dataset log-likelihood for one dataset and hypothesis.
     The MLE is the best point found by the two-stage 25³ + 25³ deterministic grid search
     (coarse sweep over the full bounds followed by a fine sweep around the coarse peak).
+    When fix_mu_to_one=True, the grid search is 2D (tau × sigma) with mu fixed to 1.0.
     steps, lr, lbfgs_steps, and restarts are retained for backward compatibility but are not used.
     """
     rng = rng if rng is not None else np.random.default_rng()
@@ -1244,7 +1319,8 @@ def fit_theta_mle_dataset(
 
     seeds = presample_seeds_dataset(
         lineages, hyp, surrogate, bounds, rng=rng,
-        n_samples=presample, topk=presample_topk, batch_size=batch_size, percentile=percentile
+        n_samples=presample, topk=presample_topk, batch_size=batch_size, percentile=percentile,
+        fix_mu_to_one=fix_mu_to_one,
     )
 
     mu0, tau0, sig0 = seeds[0]
