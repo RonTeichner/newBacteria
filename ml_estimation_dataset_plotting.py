@@ -51,6 +51,23 @@ from ml_estimation_dataset_algorithm import (
 
 
 # -----------------------------
+# Shared plotting helpers
+# -----------------------------
+def _finite(x):
+    x = np.asarray(x, dtype=float)
+    return x[np.isfinite(x)]
+
+
+def _ecdf(x: np.ndarray):
+    x = _finite(x)
+    if x.size == 0:
+        return np.array([]), np.array([])
+    xs = np.sort(x)
+    ys = np.arange(1, xs.size + 1, dtype=float) / float(xs.size)
+    return xs, ys
+
+
+# -----------------------------
 # Plotting utilities (summary)
 # -----------------------------
 def _xlim_from_pooled(x: np.ndarray, q=(0.005, 0.995), pad_frac=0.03):
@@ -97,22 +114,6 @@ def plot_ml_summary_from_csv(
 
     df["truth"] = df["truth"].astype(str).str.lower()
     df["pred"] = df["pred"].astype(str).str.lower()
-
-    def _safe_name(s: str) -> str:
-        return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
-
-    def _finite(x):
-        x = np.asarray(x, dtype=float)
-        return x[np.isfinite(x)]
-
-    def _ecdf(x: np.ndarray):
-        x = np.asarray(x, dtype=float)
-        x = x[np.isfinite(x)]
-        if x.size == 0:
-            return np.array([]), np.array([])
-        xs = np.sort(x)
-        ys = np.arange(1, xs.size + 1, dtype=float) / float(xs.size)
-        return xs, ys
 
     # label ordering
     labels = sorted(set(df["truth"].unique()) | set(df["pred"].unique()))
@@ -596,18 +597,6 @@ def _plot_gt_vs_mle_lineage(
 # Dataset-level: per-cell (per-cycle) LL contributions & plots
 # ============================================================
 
-def _finite(x):
-    x = np.asarray(x, dtype=float)
-    return x[np.isfinite(x)]
-
-def _ecdf(x: np.ndarray):
-    x = _finite(x)
-    if x.size == 0:
-        return np.array([]), np.array([])
-    xs = np.sort(x)
-    ys = np.arange(1, xs.size + 1, dtype=float) / float(xs.size)
-    return xs, ys
-
 def _xlim_from_data_union(arrs: list[np.ndarray], q=(0.005, 0.995), pad_frac=0.03):
     xs = []
     for a in arrs:
@@ -708,8 +697,6 @@ def plot_per_cell_ll_distributions_dataset_level(
     pooled_lognormal_red = []
     pooled_gengamma_ols = []
 
-    def _safe_name(s: str) -> str:
-        return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
 
     dev = torch.device(device)
 
@@ -1218,8 +1205,6 @@ def plot_per_cell_ll_overlay_dataset_level(
     pooled_lognormal_red = []
     pooled_gengamma_ols = []
 
-    def _safe_name(s: str) -> str:
-        return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
 
     dev = torch.device(device)
 
@@ -1851,8 +1836,6 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
     rng = np.random.default_rng(0)
     pooled_ratios = []
 
-    def _safe_name(s: str) -> str:
-        return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
 
     dev = torch.device(device)
 
@@ -4134,8 +4117,6 @@ def plot_loglik_contours_around_mle_per_dataset(
             continue
 
         # Output folder per dataset (NOT pooled)
-        def _safe_name(s: str) -> str:
-            return "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in str(s))
         out_dir = os.path.join(save_dir, _safe_name(ds_name))
         os.makedirs(out_dir, exist_ok=True)
 
