@@ -4510,7 +4510,7 @@ Examples:
     for mechanism in mechanisms:
         dirs = create_output_directories(mechanism)
         all_csv_file = os.path.join(dirs['mechanism'], 'all_samples_all_distributions.csv')
-        if args.forceRecomputeAll or os.path.exists(all_csv_file):
+        if not(args.forceRecomputeAll) and os.path.exists(all_csv_file):
             print(f'{all_csv_file} already exists')
             results[mechanism] = None
         else:
