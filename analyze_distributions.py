@@ -4482,7 +4482,7 @@ Examples:
     parser.add_argument("--onlyGenGamma", action="store_true",
                     help="Enable fitting only generalized gamma distribution.")
     parser.add_argument("--forceRecomputeAll", action="store_true",
-                    help="Enable fitting only generalized gamma distribution.")
+                    help="Enable fitting all distributions.")
     parser.add_argument("--forceMLPtrain", action="store_true",
                     help="Enable fitting only generalized gamma distribution.")
     parser.add_argument("--mlp_train_mode", type=str, default="nll",
