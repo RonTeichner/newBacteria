@@ -984,6 +984,9 @@ def main():
             print(f"Saved dataset-level summary to: {args.summary}")
             print("Summary:", summary)
 
+        else:
+            print(f"[dataset-level] Skipping MLE (summary exists): {args.summary}")
+
         # Plots (saved to a different folder name than lineage-level)
         plot_dir = plot_ml_summary_from_csv(args.out, save_dir=plot_save_dir, show=False, dpi=160)
         # Existing basic summary plots

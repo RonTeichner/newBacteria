@@ -1755,6 +1755,58 @@ def plot_per_cell_ll_overlay_dataset_level(
         fig.savefig(os.path.join(pooled_dir, "per_cell_ll_pdf_cdf_overlay_POOLED.png"), dpi=dpi)
         plt.close(fig)
 
+    # core-4 POOLED overlay: sizer, adder, lfc, fptd only
+    core4_union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size) else np.array([], dtype=float)
+
+    if core4_union.size:
+        core4_xlim = _xlim_from_pooled(core4_union, q=q_xlim)
+        if core4_xlim is not None:
+            core4_xlim = (max(core4_xlim[0], -2.5), core4_xlim[1])
+        else:
+            core4_xlim = (-2.5, 1.0)
+        fig4, (ax4_pdf, ax4_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
+
+        _hist_range4 = tuple(core4_xlim) if core4_xlim is not None else None
+        ax4_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={pooled_s.size})", range=_hist_range4)
+        ax4_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={pooled_a.size})", range=_hist_range4)
+        if pooled_lfc.size:
+            ax4_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})", range=_hist_range4)
+        if pooled_fptd_arr.size:
+            ax4_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={pooled_fptd_arr.size})", range=_hist_range4)
+        ax4_pdf.set_title("POOLED per-cell LL PDF (overlay) — sizer / adder / lfc / fptd")
+        ax4_pdf.set_xlabel("per-cycle log-likelihood contribution")
+        ax4_pdf.set_ylabel("density")
+        ax4_pdf.grid(alpha=0.25, linestyle="--")
+        ax4_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+        ax4_pdf.legend(frameon=False)
+
+        xs, ys = _ecdf(pooled_s)
+        ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer")
+        xs, ys = _ecdf(pooled_a)
+        ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="adder")
+        if pooled_lfc.size:
+            xs, ys = _ecdf(pooled_lfc)
+            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
+        if pooled_fptd_arr.size:
+            xs, ys = _ecdf(pooled_fptd_arr)
+            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
+        ax4_cdf.set_title("POOLED per-cell LL CDF (overlay) — sizer / adder / lfc / fptd")
+        ax4_cdf.set_xlabel("per-cycle log-likelihood contribution")
+        ax4_cdf.set_ylabel("CDF")
+        ax4_cdf.set_ylim(-0.02, 1.02)
+        ax4_cdf.grid(alpha=0.25, linestyle="--")
+        ax4_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+        ax4_cdf.legend(frameon=False)
+
+        if core4_xlim is not None:
+            ax4_pdf.set_xlim(*core4_xlim)
+            ax4_cdf.set_xlim(*core4_xlim)
+
+        fig4.suptitle(f"POOLED — per-cycle LL overlay [core 4] (include_initial={include_initial})", fontsize=13)
+        fig4.tight_layout(rect=[0, 0.02, 1, 0.92])
+        fig4.savefig(os.path.join(pooled_dir, "per_cell_ll_pdf_cdf_overlay_core4_POOLED.png"), dpi=dpi)
+        plt.close(fig4)
+
     return save_dir
 
 
