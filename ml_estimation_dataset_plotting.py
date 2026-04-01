@@ -1764,6 +1764,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             core4_xlim = (max(core4_xlim[0], -2.5), core4_xlim[1])
         else:
             core4_xlim = (-2.5, 1.0)
+        core4_xlim = (-1.0, 1.5)
         fig4, (ax4_pdf, ax4_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
         _hist_range4 = tuple(core4_xlim) if core4_xlim is not None else None
