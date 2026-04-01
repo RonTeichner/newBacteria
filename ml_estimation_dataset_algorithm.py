@@ -2323,6 +2323,125 @@ def gengamma_ols_ll_dataset(
     return float(np.mean(_above)) if len(_above) > 0 else float("nan")
 
 
+def fit_baseline_gengamma(
+    lineages: List[Dict[str, torch.Tensor]],
+) -> Optional[Tuple[float, float, float]]:
+    """Fit a generalized gamma distribution (loc=0) to all finite positive T values
+    across the given lineages.
+
+    Parameters
+    ----------
+    lineages : list of lineage dicts (from lineage_tensors), each must have a 'T' key.
+
+    Returns
+    -------
+    (a, c, scale) scipy gengamma parameters, or None if fitting fails.
+    """
+    from scipy.stats import gengamma as _scipy_gengamma
+    T_all = []
+    for lin in lineages:
+        T_np = lin["T"].cpu().numpy()
+        fin = T_np[np.isfinite(T_np) & (T_np > 0)]
+        if fin.size > 0:
+            T_all.append(fin)
+    if not T_all:
+        return None
+    T_pool = np.concatenate(T_all)
+    if T_pool.size < 5:
+        return None
+    try:
+        a, c, loc, scale = _scipy_gengamma.fit(T_pool, floc=0)
+        if not (np.isfinite(a) and np.isfinite(c) and np.isfinite(scale) and a > 0 and c > 0 and scale > 0):
+            return None
+        return (float(a), float(c), float(scale))
+    except Exception:
+        return None
+
+
+def baseline_loglik_per_cell(
+    lin: Dict[str, torch.Tensor],
+    baseline_params: Tuple[float, float, float],
+) -> np.ndarray:
+    """Per-cell baseline log-likelihood: log q_bench(T^k) for all cells in a lineage.
+
+    Parameters
+    ----------
+    lin             : lineage dict from lineage_tensors (must have 'T')
+    baseline_params : (a, c, scale) from fit_baseline_gengamma
+
+    Returns
+    -------
+    ll : 1-D numpy array of per-cell log-pdf values (NaN for invalid cells).
+    """
+    from scipy.special import gammaln as _gammaln
+    T_np = lin["T"].cpu().numpy()
+    n = len(T_np)
+    ll = np.full(n, np.nan, dtype=float)
+
+    a, c, scale = baseline_params
+    eps = 1e-12
+    valid = np.isfinite(T_np) & (T_np > 0)
+    if not np.any(valid):
+        return ll
+
+    T_v = T_np[valid]
+    T_v = np.clip(T_v, eps, None)
+    scale_c = max(scale, eps)
+    a_c = max(a, eps)
+    c_c = max(c, eps)
+
+    x_over_s = np.clip(T_v / scale_c, eps, 1e12)
+    log_x_over_s = np.log(x_over_s)
+    pow_term = np.clip(x_over_s ** c_c, 0.0, 1e12)
+
+    ll_v = (
+        np.log(c_c)
+        - np.log(scale_c)
+        - _gammaln(a_c)
+        + (a_c * c_c - 1.0) * log_x_over_s
+        - pow_term
+    )
+    ll[valid] = ll_v
+    return ll
+
+
+def baseline_ll_dataset(
+    lineages: List[Dict[str, torch.Tensor]],
+    baseline_params: Tuple[float, float, float],
+    percentile: float = 5.0,
+) -> float:
+    """Dataset-level trimmed-mean per-cell log-likelihood under the baseline model.
+
+    Parameters
+    ----------
+    lineages        : list of lineage dicts
+    baseline_params : (a, c, scale) from fit_baseline_gengamma
+    percentile      : bottom percentile to discard before computing mean
+
+    Returns
+    -------
+    float : trimmed mean per-cell log-likelihood, or np.nan if none valid
+    """
+    all_ll = []
+    for lin in lineages:
+        ll = baseline_loglik_per_cell(lin, baseline_params)
+        fin = ll[np.isfinite(ll)]
+        if fin.size > 0:
+            all_ll.append(fin)
+    if not all_ll:
+        return np.nan
+    all_fin = np.concatenate(all_ll)
+    if all_fin.size == 0:
+        return np.nan
+    if percentile > 0.0:
+        min_ll = np.percentile(all_fin, percentile)
+        above = all_fin[all_fin > min_ll]
+        if above.size == 0:
+            return np.nan
+        return float(np.mean(above))
+    return float(np.mean(all_fin))
+
+
 def lognormal_lasso_C_ll_dataset(
     lineages: List[Dict[str, torch.Tensor]],
     sur_lasso: "SurrogateLassoLogNormal",
@@ -2607,4 +2726,4 @@ def _try_dataset_gt(gt_theta_u_list, U0, T0):
 # -----------------------------
 # Main driver
 # -----------------------------
-ALL_MECHANISMS = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C", "lognormal_ols_C", "lognormal_reduced", "gengamma_ols"]
+ALL_MECHANISMS = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C", "lognormal_ols_C", "lognormal_reduced", "gengamma_ols", "baseline"]
