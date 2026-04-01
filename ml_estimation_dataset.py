@@ -330,6 +330,19 @@ def main():
             "optimization runs normally as a fallback."
         ),
     )
+    ap.add_argument(
+        "--synth-stats-csv",
+        default="ml_per_dataset_results_level_synth.csv",
+        help=(
+            "Path to the CSV file to compute ll_* column statistics from. "
+            "Can be absolute or relative to --outdirName if the file is not found at the given path."
+        ),
+    )
+    ap.add_argument(
+        "--ll-stats-json",
+        default="ml_ll_statistics.json",
+        help="Output filename for the ll_* column statistical summary JSON. Placed inside --outdirName.",
+    )
     args = ap.parse_args()
 
     active_mechanisms = set(args.mechanisms) if args.mechanisms is not None else set(ALL_MECHANISMS)
@@ -983,6 +996,25 @@ def main():
             print(f"\nSaved dataset-level results to: {args.out}")
             print(f"Saved dataset-level summary to: {args.summary}")
             print("Summary:", summary)
+
+            # Compute ll_* statistics from the synth-stats CSV
+            _synth_csv = args.synth_stats_csv
+            if not os.path.isabs(_synth_csv) and not os.path.exists(_synth_csv):
+                _synth_csv_candidate = os.path.join(plot_save_dir, _synth_csv)
+                if os.path.exists(_synth_csv_candidate):
+                    _synth_csv = _synth_csv_candidate
+            if os.path.exists(_synth_csv):
+                try:
+                    _ll_stats = compute_ll_statistics(_synth_csv)
+                    # Always place the JSON inside plot_save_dir (basename strips any user-supplied directory)
+                    _ll_stats_path = os.path.join(plot_save_dir, os.path.basename(args.ll_stats_json))
+                    with open(_ll_stats_path, "w") as _f_ll:
+                        json.dump(_ll_stats, _f_ll, indent=2)
+                    print(f"Saved ll_* statistics to: {_ll_stats_path}")
+                except Exception as _e_ll:
+                    print(f"Warning: could not compute ll_* statistics from '{_synth_csv}': {_e_ll}")
+            else:
+                print(f"[ll-stats] CSV not found, skipping ll_* statistics: {_synth_csv}")
 
         else:
             print(f"[dataset-level] Skipping MLE (summary exists): {args.summary}")
@@ -2952,6 +2984,74 @@ def main():
                     lfc_cell_csv=args.out_cell_ll_lfc,
                     fptd_cell_csv=args.out_cell_ll_fptd if sur_fptd_main is not None else None,
                 )
+
+
+def compute_ll_statistics(csv_path: str) -> dict:
+    """Read a CSV and return statistical summaries for all ll_* columns.
+
+    Parameters
+    ----------
+    csv_path:
+        Path to the CSV file to read.
+
+    Returns
+    -------
+    dict with keys:
+        - ``source_csv``: the CSV path as a string
+        - ``n_rows_total``: total number of rows in the CSV
+        - ``ll_columns_found``: list of column names that start with ``ll_``
+        - ``statistics``: dict mapping each column name to a statistics dict
+    """
+    df = pd.read_csv(csv_path)
+    n_rows_total = int(len(df))
+    ll_cols = [c for c in df.columns if c.startswith("ll_")]
+
+    statistics = {}
+    for col in ll_cols:
+        values = df[col].to_numpy(dtype=float)
+        finite_mask = np.isfinite(values)
+        finite_vals = values[finite_mask]
+        count_finite = int(finite_mask.sum())
+        count_nan_or_inf = n_rows_total - count_finite
+
+        if count_finite == 0:
+            statistics[col] = {
+                "count_total": n_rows_total,
+                "count_finite": 0,
+                "count_nan_or_inf": count_nan_or_inf,
+                "mean": None,
+                "std": None,
+                "median": None,
+                "min": None,
+                "max": None,
+                "q05": None,
+                "q25": None,
+                "q75": None,
+                "q95": None,
+            }
+        else:
+            ddof = 1 if count_finite > 1 else 0  # delta degrees of freedom for np.std
+            statistics[col] = {
+                "count_total": n_rows_total,
+                "count_finite": count_finite,
+                "count_nan_or_inf": count_nan_or_inf,
+                "mean": float(np.mean(finite_vals)),
+                "std": float(np.std(finite_vals, ddof=ddof)),
+                "median": float(np.median(finite_vals)),
+                "min": float(np.min(finite_vals)),
+                "max": float(np.max(finite_vals)),
+                "q05": float(np.percentile(finite_vals, 5)),
+                "q25": float(np.percentile(finite_vals, 25)),
+                "q75": float(np.percentile(finite_vals, 75)),
+                "q95": float(np.percentile(finite_vals, 95)),
+            }
+
+    return {
+        "source_csv": str(csv_path),
+        "n_rows_total": n_rows_total,
+        "ll_columns_found": ll_cols,
+        "statistics": statistics,
+    }
 
 
 if __name__ == "__main__":
