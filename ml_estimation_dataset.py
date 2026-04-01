@@ -121,6 +121,9 @@ from ml_estimation_dataset_algorithm import (
     lognormal_loglik_per_cell,
     lognormal_lasso_C_loglik_per_cell,
     lognormal_reduced_loglik_per_cell,
+    fit_baseline_gengamma,
+    baseline_loglik_per_cell,
+    baseline_ll_dataset,
 )
 
 from ml_estimation_dataset_plotting import (
@@ -315,6 +318,15 @@ def main():
         ),
     )
     ap.add_argument(
+        "--out-cell-ll-baseline",
+        default=None,
+        help=(
+            "Output CSV for per-cell log-likelihood under the baseline model "
+            "(default: <outdirName>/ml_per_lineage_cell_ll_baseline.csv). "
+            "Only written when --perLineage is active and 'baseline' is in active mechanisms."
+        ),
+    )
+    ap.add_argument(
         "--precomputed_csv",
         type=str,
         default=None,
@@ -394,6 +406,8 @@ def main():
         args.out_cell_ll_dataset = os.path.join(plot_save_dir, "ml_dataset_level_cell_ll.csv")
     if args.out_cell_ll_fptd is None:
         args.out_cell_ll_fptd = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_fptd.csv")
+    if args.out_cell_ll_baseline is None:
+        args.out_cell_ll_baseline = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_baseline.csv")
 
     # Load FPTD surrogate if paths provided and files exist
     sur_fptd_main = None
@@ -641,6 +655,7 @@ def main():
                         "ll_lognormal_ols_C": np.nan,
                         "ll_lognormal_reduced": np.nan,
                         "ll_gengamma_ols": np.nan,
+                        "ll_baseline": np.nan,
                         "ll_sizer_median": np.nan,
                         "ll_adder_median": np.nan,
                         "score_sizer": np.nan,
@@ -821,6 +836,14 @@ def main():
                 if sur_gengamma_ols_main is not None:
                     ll_gengamma_ols = gengamma_ols_ll_dataset(lineages, sur_gengamma_ols_main, percentile=args.ll_percentile)
 
+                # --- Baseline: fit generalized-gamma to empirical T distribution of this dataset ---
+                ll_baseline = np.nan
+                baseline_params_ds = None
+                if "baseline" in active_mechanisms:
+                    baseline_params_ds = fit_baseline_gengamma(lineages)
+                    if baseline_params_ds is not None:
+                        ll_baseline = baseline_ll_dataset(lineages, baseline_params_ds, percentile=args.ll_percentile)
+
                 ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                 ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
                 ok_lfc = (th_lfc is not None) and np.isfinite(ll_lfc) and (ll_lfc > -1e20)
@@ -892,6 +915,9 @@ def main():
                 ok_gg_ols = (sur_gengamma_ols_main is not None) and np.isfinite(ll_gengamma_ols) and (ll_gengamma_ols > -1e20)
                 if ok_gg_ols:
                     valid_lls["gengamma_ols"] = ll_gengamma_ols
+                ok_baseline = (baseline_params_ds is not None) and np.isfinite(ll_baseline) and (ll_baseline > -1e20)
+                if ok_baseline:
+                    valid_lls["baseline"] = ll_baseline
 
                 if len(valid_lls) == 0:
                     pred = "undetermined"
@@ -929,6 +955,7 @@ def main():
                     "ll_lognormal_ols_C": ll_lognormal_ols_C,
                     "ll_lognormal_reduced": ll_lognormal_reduced,
                     "ll_gengamma_ols": ll_gengamma_ols,
+                    "ll_baseline": ll_baseline,
                     "ll_sizer_median": ll_sizer_median,
                     "ll_adder_median": ll_adder_median,
                     "score_sizer": score_sizer,
@@ -966,7 +993,8 @@ def main():
                 _ll_lognormal_ols_C_str = f"{ll_lognormal_ols_C:.3f}" if np.isfinite(ll_lognormal_ols_C) else str(ll_lognormal_ols_C)
                 _ll_lognormal_reduced_str = f"{ll_lognormal_reduced:.3f}" if np.isfinite(ll_lognormal_reduced) else str(ll_lognormal_reduced)
                 _ll_gengamma_ols_str = f"{ll_gengamma_ols:.3f}" if np.isfinite(ll_gengamma_ols) else str(ll_gengamma_ols)
-                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={_ll_fptd_str}, ll_gamma={_ll_gamma_str}, ll_gaussian={_ll_gaussian_str}, ll_lognormal={_ll_lognormal_str}, ll_lognormal_lasso_C={_ll_lognormal_lasso_C_str}, ll_lognormal_ols_C={_ll_lognormal_ols_C_str}, ll_lognormal_reduced={_ll_lognormal_reduced_str}, ll_gengamma_ols={_ll_gengamma_ols_str}")
+                _ll_baseline_str = f"{ll_baseline:.3f}" if np.isfinite(ll_baseline) else str(ll_baseline)
+                print(f"Dataset prediction: pred={pred}, log_r={log_r}, ll_s={ll_s:.3f}, ll_a={ll_a:.3f}, ll_lfc={ll_lfc:.3f}, ll_fptd={_ll_fptd_str}, ll_gamma={_ll_gamma_str}, ll_gaussian={_ll_gaussian_str}, ll_lognormal={_ll_lognormal_str}, ll_lognormal_lasso_C={_ll_lognormal_lasso_C_str}, ll_lognormal_ols_C={_ll_lognormal_ols_C_str}, ll_lognormal_reduced={_ll_lognormal_reduced_str}, ll_gengamma_ols={_ll_gengamma_ols_str}, ll_baseline={_ll_baseline_str}")
     
             # Write CSV
             out_df = pd.DataFrame(rows)
@@ -1036,6 +1064,98 @@ def main():
             else:
                 print(f"[ll-stats] CSV not found, skipping ll_* statistics: {_synth_csv}")
             print(f"[dataset-level] Skipping MLE (summary exists): {args.summary}")
+
+            # --- Incremental baseline update: add ll_baseline column if missing ---
+            if "baseline" in active_mechanisms and os.path.exists(args.out):
+                _existing_df = pd.read_csv(args.out)
+                if "ll_baseline" not in _existing_df.columns:
+                    print("[baseline] ll_baseline column missing from existing CSV; recomputing...")
+                    _dev_bl = torch.device(args.device)
+                    _bl_ll_list = []
+                    for _ds_path_bl, _ds_display_bl in zip(args.datasets, names):
+                        try:
+                            _obs_bl, _, _ = load_observations_and_gt(_ds_path_bl)
+                            _obs_n_bl, _U0_bl, _T0_bl = normalize_dataset(_obs_bl)
+                        except Exception as _e_bl:
+                            print(f"[baseline] Cannot load {_ds_display_bl}: {_e_bl}")
+                            _bl_ll_list.append(np.nan)
+                            continue
+                        _lineages_bl = []
+                        for _lid_bl in range(min(_obs_n_bl.shape[0], int(args.max_lineages))):
+                            _lin_bl = lineage_tensors(_obs_n_bl[_lid_bl], device=_dev_bl, alpha_cap=float(args.alpha_cap))
+                            if _lin_bl:
+                                _lineages_bl.append(_lin_bl)
+                        if not _lineages_bl:
+                            _bl_ll_list.append(np.nan)
+                            continue
+                        _bp = fit_baseline_gengamma(_lineages_bl)
+                        if _bp is None:
+                            _bl_ll_list.append(np.nan)
+                        else:
+                            _bl_ll_list.append(baseline_ll_dataset(_lineages_bl, _bp, percentile=args.ll_percentile))
+                    _existing_df["ll_baseline"] = _bl_ll_list
+                    _existing_df.to_csv(args.out, index=False)
+                    print(f"[baseline] Patched ll_baseline into {args.out}")
+
+            # --- Incremental baseline update for per-cell LL CSV ---
+            if "baseline" in active_mechanisms and os.path.exists(args.out_cell_ll_dataset):
+                _cell_df_bl = pd.read_csv(args.out_cell_ll_dataset)
+                if "ll_cell_baseline" not in _cell_df_bl.columns:
+                    print("[baseline] ll_cell_baseline column missing from cell LL CSV; recomputing...")
+                    _dev_bl2 = torch.device(args.device)
+                    _cell_bl_vals: List[float] = []
+                    # We need to iterate over every row; the CSV is indexed by (dataset, lineage_idx, cell_idx).
+                    # Strategy: fit baseline per dataset, then evaluate per cell.
+                    _ds_params_cache: Dict[str, Optional[Tuple[float, float, float]]] = {}
+                    for _ds_path_bl2, _ds_display_bl2 in zip(args.datasets, names):
+                        try:
+                            _obs_bl2, _, _ = load_observations_and_gt(_ds_path_bl2)
+                            _obs_n_bl2, _, _ = normalize_dataset(_obs_bl2)
+                        except Exception:
+                            _ds_params_cache[_ds_display_bl2] = None
+                            continue
+                        _lineages_bl2 = []
+                        for _lid_bl2 in range(min(_obs_n_bl2.shape[0], int(args.max_lineages))):
+                            _lin_bl2 = lineage_tensors(_obs_n_bl2[_lid_bl2], device=_dev_bl2, alpha_cap=float(args.alpha_cap))
+                            if _lin_bl2:
+                                _lineages_bl2.append(_lin_bl2)
+                        _ds_params_cache[_ds_display_bl2] = fit_baseline_gengamma(_lineages_bl2) if _lineages_bl2 else None
+                    # Also cache normalized obs arrays for per-cell computation
+                    _obs_n_cache_bl: Dict[str, Optional[np.ndarray]] = {}
+                    for _ds_path_bl2, _ds_display_bl2 in zip(args.datasets, names):
+                        try:
+                            _obs_bl2, _, _ = load_observations_and_gt(_ds_path_bl2)
+                            _obs_n_bl2, _, _ = normalize_dataset(_obs_bl2)
+                            _obs_n_cache_bl[_ds_display_bl2] = _obs_n_bl2
+                        except Exception:
+                            _obs_n_cache_bl[_ds_display_bl2] = None
+                    for _, _crow in _cell_df_bl.iterrows():
+                        _ds_n = str(_crow["dataset"])
+                        _bp2 = _ds_params_cache.get(_ds_n)
+                        if _bp2 is None:
+                            _cell_bl_vals.append(np.nan)
+                            continue
+                        _obs_n_arr = _obs_n_cache_bl.get(_ds_n)
+                        if _obs_n_arr is None:
+                            _cell_bl_vals.append(np.nan)
+                            continue
+                        _lid2 = int(_crow["lineage_idx"])
+                        _cidx2 = int(_crow["cell_idx"])
+                        if _lid2 >= _obs_n_arr.shape[0]:
+                            _cell_bl_vals.append(np.nan)
+                            continue
+                        _lin2 = lineage_tensors(_obs_n_arr[_lid2], device=_dev_bl2, alpha_cap=float(args.alpha_cap))
+                        if not _lin2:
+                            _cell_bl_vals.append(np.nan)
+                            continue
+                        _ll2 = baseline_loglik_per_cell(_lin2, _bp2)
+                        if _cidx2 < len(_ll2):
+                            _cell_bl_vals.append(float(_ll2[_cidx2]))
+                        else:
+                            _cell_bl_vals.append(np.nan)
+                    _cell_df_bl["ll_cell_baseline"] = _cell_bl_vals
+                    _cell_df_bl.to_csv(args.out_cell_ll_dataset, index=False)
+                    print(f"[baseline] Patched ll_cell_baseline into {args.out_cell_ll_dataset}")
 
         # Plots (saved to a different folder name than lineage-level)
         plot_dir = plot_ml_summary_from_csv(args.out, save_dir=plot_save_dir, show=False, dpi=160)
@@ -1239,6 +1359,17 @@ def main():
             _ds_safe = _safe_name(_ds_display)
             _ds_pl_dir = os.path.join(plot_save_dir, _ds_safe, "per_lineage")
 
+            # Fit baseline gengamma once per dataset for per_cell_ll_overlay plots
+            _baseline_params_ds_ovl = None
+            if "baseline" in active_mechanisms:
+                _lineages_ovl_bl = []
+                for _lid_ovl_bl in range(_n_use_ds):
+                    _lin_ovl_bl = lineage_tensors(_obs_n_ds[_lid_ovl_bl], device=_dev_ds, alpha_cap=float(args.alpha_cap))
+                    if _lin_ovl_bl:
+                        _lineages_ovl_bl.append(_lin_ovl_bl)
+                if _lineages_ovl_bl:
+                    _baseline_params_ds_ovl = fit_baseline_gengamma(_lineages_ovl_bl)
+
             for _lid_ds in range(_n_use_ds):
                 _lin_np_ds = _obs_n_ds[_lid_ds]
                 _lin_ds = lineage_tensors(_lin_np_ds, device=_dev_ds, alpha_cap=float(args.alpha_cap))
@@ -1319,6 +1450,12 @@ def main():
                         _ll_gengamma_ols_ds = gengamma_ols_loglik_per_cell(sur_gengamma_ols_main, _lin_ds)
                     except Exception:
                         _ll_gengamma_ols_ds = None
+                _ll_baseline_ds = None
+                if _baseline_params_ds_ovl is not None:
+                    try:
+                        _ll_baseline_ds = baseline_loglik_per_cell(_lin_ds, _baseline_params_ds_ovl)
+                    except Exception:
+                        _ll_baseline_ds = None
 
                 # Build lineage trace t_births
                 _xb_np_ds = _lin_ds["xb"].cpu().numpy()
@@ -1372,6 +1509,8 @@ def main():
                 _fin_lognormal_reduced_ds = np.array([], dtype=float)
                 _pct_ll_gengamma_ols_ds = None
                 _fin_gengamma_ols_ds = np.array([], dtype=float)
+                _pct_ll_baseline_ds = None
+                _fin_baseline_ds = np.array([], dtype=float)
                 if _ll_s_ds is not None:
                     _n_s_ds = min(len(_t_births_ds), len(_ll_s_ds))
                     _lik_s_ds = _ll_s_ds[:_n_s_ds]
@@ -1588,6 +1727,28 @@ def main():
                     if _pct_ll_gengamma_ols_ds is not None:
                         _ax_ds.axhline(_pct_ll_gengamma_ols_ds, color="tab:gray", linestyle="--", linewidth=1.2)
 
+                if _ll_baseline_ds is not None:
+                    _n_baseline_ds = min(len(_t_births_ds), len(_ll_baseline_ds))
+                    _lik_baseline_ds = _ll_baseline_ds[:_n_baseline_ds]
+                    _mask_baseline_ds = np.isfinite(_lik_baseline_ds)
+                    _fin_baseline_ds = _ll_baseline_ds[np.isfinite(_ll_baseline_ds)]
+                    if _fin_baseline_ds.size > 0:
+                        _pct_ll_baseline_ds = float(np.percentile(_fin_baseline_ds, args.ll_percentile))
+                        _lbl_baseline_ds = (
+                            f"baseline  (mean ll={np.mean(_fin_baseline_ds):.2f},"
+                            f" median ll={np.median(_fin_baseline_ds):.2f})"
+                        )
+                    else:
+                        _pct_ll_baseline_ds = None
+                        _lbl_baseline_ds = "baseline"
+                    _ax_ds.plot(
+                        _t_births_ds[:_n_baseline_ds][_mask_baseline_ds],
+                        _lik_baseline_ds[_mask_baseline_ds],
+                        label=_lbl_baseline_ds, marker="d", color="black",
+                    )
+                    if _pct_ll_baseline_ds is not None:
+                        _ax_ds.axhline(_pct_ll_baseline_ds, color="black", linestyle="--", linewidth=1.2)
+
                 _ax_ds.set_xlabel("dimensionless time t")
                 _ax_ds.set_ylabel("log-likelihood (per cell)")
                 _ax_ds.set_title(f"Per-cell LL overlay (lineage_{_lid_ds}) [{_ds_display}]")
@@ -1599,7 +1760,8 @@ def main():
                                             _pct_ll_gaussian_ds, _pct_ll_lognormal_ds,
                                             _pct_ll_lognormal_lasso_C_ds,
                                             _pct_ll_lognormal_reduced_ds,
-                                            _pct_ll_gengamma_ols_ds)
+                                            _pct_ll_gengamma_ols_ds,
+                                            _pct_ll_baseline_ds)
                                 if v is not None]
                 if _all_pcts_ds:
                     if _ll_s_ds is not None:
@@ -1675,12 +1837,21 @@ def main():
                         )
                         if _pct_ll_gengamma_ols_ds is not None:
                             _ax_zoom_ds.axhline(_pct_ll_gengamma_ols_ds, color="tab:gray", linestyle="--", linewidth=1.2)
+                    if _ll_baseline_ds is not None:
+                        _ax_zoom_ds.plot(
+                            _t_births_ds[:_n_baseline_ds][_mask_baseline_ds],
+                            _lik_baseline_ds[_mask_baseline_ds],
+                            label=_lbl_baseline_ds, marker="d", color="black",
+                        )
+                        if _pct_ll_baseline_ds is not None:
+                            _ax_zoom_ds.axhline(_pct_ll_baseline_ds, color="black", linestyle="--", linewidth=1.2)
                     _zoom_bottom_ds = min(_all_pcts_ds)
                     _zoom_fin_parts_ds = [
                         arr for arr in (
                             _fin_s_ds, _fin_a_ds, _fin_lfc_ds,
                             _fin_fptd_ds, _fin_gamma_ds, _fin_gaussian_ds, _fin_lognormal_ds,
                             _fin_lognormal_lasso_C_ds, _fin_lognormal_reduced_ds, _fin_gengamma_ols_ds,
+                            _fin_baseline_ds,
                         ) if arr.size > 0
                     ]
                     if _zoom_fin_parts_ds:
@@ -1739,6 +1910,24 @@ def main():
                             _obs_n_c, _U0_ds_c, _T0_ds_c = normalize_dataset(_obs_c)
                         except ValueError:
                             continue
+
+                    # Fit baseline gengamma once per dataset for the per-cell LL CSV
+                    _baseline_params_c = None
+                    if "baseline" in active_mechanisms:
+                        _lineages_for_bl_c = []
+                        for _lid_bl_c in range(_n_use_c):
+                            if args.normalize_per_lineage:
+                                try:
+                                    _obs_n_lin_bl_c, _, _ = normalize_dataset(_obs_c[_lid_bl_c : _lid_bl_c + 1])
+                                except ValueError:
+                                    continue
+                                _lin_bl_c = lineage_tensors(_obs_n_lin_bl_c[0], device=_dev_ds, alpha_cap=float(args.alpha_cap))
+                            else:
+                                _lin_bl_c = lineage_tensors(_obs_n_c[_lid_bl_c], device=_dev_ds, alpha_cap=float(args.alpha_cap))
+                            if _lin_bl_c:
+                                _lineages_for_bl_c.append(_lin_bl_c)
+                        if _lineages_for_bl_c:
+                            _baseline_params_c = fit_baseline_gengamma(_lineages_for_bl_c)
 
                     for _lid_c in range(_n_use_c):
                         if args.normalize_per_lineage:
@@ -1806,6 +1995,9 @@ def main():
                         _ll_gengamma_ols_c = None
                         if sur_gengamma_ols_main is not None and "f" in _lin_c:
                             _ll_gengamma_ols_c = gengamma_ols_loglik_per_cell(sur_gengamma_ols_main, _lin_c)
+                        _ll_baseline_c = None
+                        if _baseline_params_c is not None:
+                            _ll_baseline_c = baseline_loglik_per_cell(_lin_c, _baseline_params_c)
 
                         _n_cells_c = len(_lin_c["T"])
                         for _cell_idx_c in range(_n_cells_c):
@@ -1838,6 +2030,8 @@ def main():
                                 _row_c["ll_cell_lognormal_reduced"] = float(_ll_lognormal_reduced_c[_cell_idx_c])
                             if _ll_gengamma_ols_c is not None and _cell_idx_c < len(_ll_gengamma_ols_c):
                                 _row_c["ll_cell_gengamma_ols"] = float(_ll_gengamma_ols_c[_cell_idx_c])
+                            if _ll_baseline_c is not None and _cell_idx_c < len(_ll_baseline_c):
+                                _row_c["ll_cell_baseline"] = float(_ll_baseline_c[_cell_idx_c])
                             _cell_rows.append(_row_c)
 
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_dataset)), exist_ok=True)
@@ -1937,6 +2131,14 @@ def main():
                     else:
                         ll_lfc, th_lfc = np.nan, None
 
+                    # Baseline: fit generalized-gamma to this single lineage's T values
+                    ll_baseline_lin = np.nan
+                    baseline_params_lin = None
+                    if "baseline" in active_mechanisms:
+                        baseline_params_lin = fit_baseline_gengamma([lin])
+                        if baseline_params_lin is not None:
+                            ll_baseline_lin = baseline_ll_dataset([lin], baseline_params_lin, percentile=args.ll_percentile)
+
                     ok_s = (th_s is not None) and np.isfinite(ll_s) and (ll_s > -1e20)
                     ok_a = (th_a is not None) and np.isfinite(ll_a) and (ll_a > -1e20)
                     ok_lfc = (th_lfc is not None) and np.isfinite(ll_lfc) and (ll_lfc > -1e20)
@@ -1982,6 +2184,9 @@ def main():
                         _valid_lls["adder"] = ll_a
                     if ok_lfc:
                         _valid_lls["lfc"] = ll_lfc
+                    ok_baseline_lin = (baseline_params_lin is not None) and np.isfinite(ll_baseline_lin) and (ll_baseline_lin > -1e20)
+                    if ok_baseline_lin:
+                        _valid_lls["baseline"] = ll_baseline_lin
 
                     if len(_valid_lls) == 0:
                         pred = "undetermined"
@@ -2030,6 +2235,7 @@ def main():
                         "ll_sizer": ll_s,
                         "ll_adder": ll_a,
                         "ll_lfc": ll_lfc,
+                        "ll_baseline": ll_baseline_lin,
                         "ll_sizer_median": ll_sizer_median,
                         "ll_adder_median": ll_adder_median,
                         "score_sizer": score_sizer,
@@ -2310,6 +2516,12 @@ def main():
                                 _ll_lognormal_reduced_cells = lognormal_reduced_loglik_per_cell(sur_lognormal_red_main, lin)
                             except Exception:
                                 _ll_lognormal_reduced_cells = None
+                        _ll_baseline_cells = None
+                        if baseline_params_lin is not None:
+                            try:
+                                _ll_baseline_cells = baseline_loglik_per_cell(lin, baseline_params_lin)
+                            except Exception:
+                                _ll_baseline_cells = None
 
                         # per_cell_ll_distributions.png
                         _fig, _axes = plt.subplots(1, 2, figsize=(12, 4.5), constrained_layout=True)
@@ -2382,6 +2594,8 @@ def main():
                         _fin_lognormal_lasso_C = np.array([], dtype=float)
                         _pct_ll_lognormal_reduced = None
                         _fin_lognormal_reduced = np.array([], dtype=float)
+                        _pct_ll_baseline = None
+                        _fin_baseline = np.array([], dtype=float)
                         if _ll_s_cells is not None:
                             _n_s = min(len(_t_births), len(_ll_s_cells))
                             _lik_s = _ll_s_cells[:_n_s]
@@ -2578,6 +2792,28 @@ def main():
                             if _pct_ll_lognormal_reduced is not None:
                                 _ax.axhline(_pct_ll_lognormal_reduced, color="teal", linestyle="--", linewidth=1.2)
 
+                        if _ll_baseline_cells is not None:
+                            _n_baseline = min(len(_t_births), len(_ll_baseline_cells))
+                            _lik_baseline = _ll_baseline_cells[:_n_baseline]
+                            _mask_baseline = np.isfinite(_lik_baseline)
+                            _fin_baseline = _ll_baseline_cells[np.isfinite(_ll_baseline_cells)]
+                            if _fin_baseline.size > 0:
+                                _pct_ll_baseline = float(np.percentile(_fin_baseline, args.ll_percentile))
+                                _lbl_baseline = (
+                                    f"baseline  (mean ll={np.mean(_fin_baseline):.2f},"
+                                    f" median ll={np.median(_fin_baseline):.2f})"
+                                )
+                            else:
+                                _pct_ll_baseline = None
+                                _lbl_baseline = "baseline"
+                            _ax.plot(
+                                _t_births[:_n_baseline][_mask_baseline],
+                                _lik_baseline[_mask_baseline],
+                                label=_lbl_baseline, marker="d", color="black",
+                            )
+                            if _pct_ll_baseline is not None:
+                                _ax.axhline(_pct_ll_baseline, color="black", linestyle="--", linewidth=1.2)
+
                         _ax.set_xlabel("dimensionless time t")
                         _ax.set_ylabel("log-likelihood (per cell)")
                         _ax.set_title(f"Per-cell LL overlay (lineage_{lid})")
@@ -2588,7 +2824,8 @@ def main():
                                                   _pct_ll_fptd, _pct_ll_gamma,
                                                   _pct_ll_gaussian, _pct_ll_lognormal,
                                                   _pct_ll_lognormal_lasso_C,
-                                                  _pct_ll_lognormal_reduced)
+                                                  _pct_ll_lognormal_reduced,
+                                                  _pct_ll_baseline)
                                      if v is not None]
                         if _all_pcts:
                             if _ll_s_cells is not None:
@@ -2656,12 +2893,21 @@ def main():
                                 )
                                 if _pct_ll_lognormal_reduced is not None:
                                     _ax_zoom.axhline(_pct_ll_lognormal_reduced, color="teal", linestyle="--", linewidth=1.2)
+                            if _ll_baseline_cells is not None:
+                                _ax_zoom.plot(
+                                    _t_births[:_n_baseline][_mask_baseline],
+                                    _lik_baseline[_mask_baseline],
+                                    label=_lbl_baseline, marker="d", color="black",
+                                )
+                                if _pct_ll_baseline is not None:
+                                    _ax_zoom.axhline(_pct_ll_baseline, color="black", linestyle="--", linewidth=1.2)
                             _zoom_bottom = min(_all_pcts)
                             _zoom_fin_parts = [
                                 arr for arr in (
                                     _fin_s, _fin_a, _fin_lfc,
                                     _fin_fptd, _fin_gamma, _fin_gaussian, _fin_lognormal,
                                     _fin_lognormal_lasso_C, _fin_lognormal_reduced,
+                                    _fin_baseline,
                                 ) if arr.size > 0
                             ]
                             if _zoom_fin_parts:
@@ -2800,6 +3046,40 @@ def main():
             if os.path.exists(pl_out):
                 # Re-generate plots from existing CSV
                 _replot_df = pd.read_csv(pl_out)
+
+                # --- Incremental baseline update for per-lineage CSV ---
+                if "baseline" in active_mechanisms and "ll_baseline" not in _replot_df.columns:
+                    print("[baseline] ll_baseline column missing from per-lineage CSV; recomputing...")
+                    _dev_bl_pl = torch.device(args.device)
+                    _bl_ll_pl_list: List[float] = []
+                    for _, _pl_row in _replot_df.iterrows():
+                        _pl_ds = str(_pl_row["dataset"])
+                        _pl_lid = int(_pl_row["lineage_idx"])
+                        try:
+                            _pl_ds_path = next(
+                                p for p, n in zip(args.datasets, names) if n == _pl_ds
+                            )
+                            _pl_obs, _, _ = load_observations_and_gt(_pl_ds_path)
+                            if args.normalize_per_lineage:
+                                _pl_obs_lin, _, _ = normalize_dataset(_pl_obs[_pl_lid : _pl_lid + 1])
+                                _pl_lin_np = _pl_obs_lin[0]
+                            else:
+                                _pl_obs_n, _, _ = normalize_dataset(_pl_obs)
+                                _pl_lin_np = _pl_obs_n[_pl_lid]
+                            _pl_lin = lineage_tensors(_pl_lin_np, device=_dev_bl_pl, alpha_cap=float(args.alpha_cap))
+                            if not _pl_lin:
+                                _bl_ll_pl_list.append(np.nan)
+                                continue
+                            _pl_bp = fit_baseline_gengamma([_pl_lin])
+                            if _pl_bp is None:
+                                _bl_ll_pl_list.append(np.nan)
+                            else:
+                                _bl_ll_pl_list.append(baseline_ll_dataset([_pl_lin], _pl_bp, percentile=args.ll_percentile))
+                        except Exception as _e_bl_pl:
+                            _bl_ll_pl_list.append(np.nan)
+                    _replot_df["ll_baseline"] = _bl_ll_pl_list
+                    _replot_df.to_csv(pl_out, index=False)
+                    print(f"[baseline] Patched ll_baseline into {pl_out}")
                 plot_ml_summary_from_csv(
                     pl_out, save_dir=pl_global_pooled_dir, show=False, dpi=160,
                     make_pooled=True, make_per_dataset=True,
@@ -2857,6 +3137,9 @@ def main():
                 adder_cell_rows: List[dict] = []
                 lfc_cell_rows: List[dict] = []
                 fptd_cell_rows: List[dict] = []
+                baseline_cell_rows: List[dict] = []
+                # Cache fitted baseline params per dataset for per-lineage CSV
+                _bl_params_cache_pl: Dict[str, Optional[Tuple[float, float, float]]] = {}
 
                 for _, _row in pl_df.iterrows():
                     _ds_display = str(_row["dataset"])
@@ -2976,6 +3259,27 @@ def main():
                                 "ll_cell_fptd": float(_ll_val),
                             })
 
+                    # Baseline per-cell LL (fit per lineage)
+                    if "baseline" in active_mechanisms:
+                        # Fit per-lineage baseline params (cache by dataset+lineage key)
+                        _bl_key = f"{_ds_display}:{_lid}"
+                        if _bl_key not in _bl_params_cache_pl:
+                            _bl_params_cache_pl[_bl_key] = fit_baseline_gengamma([_lin])
+                        _bp_pc = _bl_params_cache_pl[_bl_key]
+                        if _bp_pc is not None:
+                            _ll_bl_pc = baseline_loglik_per_cell(_lin, _bp_pc)
+                            for _cell_idx, _ll_val in enumerate(_ll_bl_pc):
+                                baseline_cell_rows.append({
+                                    "dataset": _ds_display,
+                                    "lineage_id": _lineage_id,
+                                    "lineage_idx": _lid,
+                                    "cell_idx": _cell_idx,
+                                    "truth": _truth,
+                                    "U0": _U0_lin,
+                                    "T0": _T0_lin,
+                                    "ll_cell_baseline": float(_ll_val),
+                                })
+
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_sizer)), exist_ok=True)
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_adder)), exist_ok=True)
                 os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_lfc)), exist_ok=True)
@@ -2989,6 +3293,10 @@ def main():
                     os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_fptd)), exist_ok=True)
                     pd.DataFrame(fptd_cell_rows).to_csv(args.out_cell_ll_fptd, index=False)
                     print(f"[per-cell LL] Saved FPTD CSV: {args.out_cell_ll_fptd} ({len(fptd_cell_rows)} rows)")
+                if "baseline" in active_mechanisms and baseline_cell_rows:
+                    os.makedirs(os.path.dirname(os.path.abspath(args.out_cell_ll_baseline)), exist_ok=True)
+                    pd.DataFrame(baseline_cell_rows).to_csv(args.out_cell_ll_baseline, index=False)
+                    print(f"[per-cell LL] Saved baseline CSV: {args.out_cell_ll_baseline} ({len(baseline_cell_rows)} rows)")
                 # Cell-level LL distribution plots
                 _plot_cell_ll_distributions(
                     args.out_cell_ll_sizer,

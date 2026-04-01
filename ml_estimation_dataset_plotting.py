@@ -46,6 +46,8 @@ from ml_estimation_dataset_algorithm import (
     lognormal_loglik_per_cell,
     lognormal_lasso_C_loglik_per_cell,
     lognormal_reduced_loglik_per_cell,
+    fit_baseline_gengamma,
+    baseline_loglik_per_cell,
 )
 
 
@@ -1204,6 +1206,7 @@ def plot_per_cell_ll_overlay_dataset_level(
     pooled_lognormal_ols_C = []
     pooled_lognormal_red = []
     pooled_gengamma_ols = []
+    pooled_baseline = []
 
 
     dev = torch.device(device)
@@ -1537,6 +1540,42 @@ def plot_per_cell_ll_overlay_dataset_level(
                 print(f"[plot_per_cell_ll_overlay] GengammaOLS error for {ds_name}: {_ef_ov_gg}")
                 per_gengamma_ols_ds = np.array([], dtype=float)
 
+        # Baseline per-cell LL (fit per dataset, no surrogate needed)
+        per_baseline_ds = np.array([], dtype=float)
+        try:
+            _obs_ov_bl, _, _ = load_observations_and_gt(ds_path)
+            if not normalize_per_lineage:
+                _obs_n_ov_bl, _, _ = normalize_dataset(_obs_ov_bl)
+            _lineages_bl_ov = []
+            for _i in range(_obs_ov_bl.shape[0]):
+                if normalize_per_lineage:
+                    try:
+                        _obs_n_lin_ov_bl, _, _ = normalize_dataset(_obs_ov_bl[_i : _i + 1])
+                    except ValueError:
+                        continue
+                    _lin_ov_bl = lineage_tensors(_obs_n_lin_ov_bl[0], device=dev, alpha_cap=float(alpha_cap))
+                else:
+                    _lin_ov_bl = lineage_tensors(_obs_n_ov_bl[_i], device=dev, alpha_cap=float(alpha_cap))
+                if _lin_ov_bl:
+                    _lineages_bl_ov.append(_lin_ov_bl)
+            if _lineages_bl_ov:
+                _bp_ov = fit_baseline_gengamma(_lineages_bl_ov)
+                if _bp_ov is not None:
+                    _bl_ov_parts = []
+                    for _lin_bl_ov in _lineages_bl_ov:
+                        _ll_bl_ov = baseline_loglik_per_cell(_lin_bl_ov, _bp_ov)
+                        _fin_bl_ov = _ll_bl_ov[np.isfinite(_ll_bl_ov)]
+                        if _fin_bl_ov.size > 0:
+                            _bl_ov_parts.append(_fin_bl_ov)
+                    if _bl_ov_parts:
+                        per_baseline_ds = np.concatenate(_bl_ov_parts)
+                        if max_cells_per_dataset is not None and max_cells_per_dataset > 0 and per_baseline_ds.size > max_cells_per_dataset:
+                            _idx_bl_ov = rng.choice(per_baseline_ds.size, size=max_cells_per_dataset, replace=False)
+                            per_baseline_ds = per_baseline_ds[_idx_bl_ov]
+        except Exception as _ef_bl:
+            print(f"[plot_per_cell_ll_overlay] Baseline error for {ds_name}: {_ef_bl}")
+            per_baseline_ds = np.array([], dtype=float)
+
         if per_s.size:
             pooled_s.append(per_s)
         if per_a.size:
@@ -1559,9 +1598,11 @@ def plot_per_cell_ll_overlay_dataset_level(
             pooled_lognormal_red.append(per_lognormal_red_ds)
         if per_gengamma_ols_ds.size:
             pooled_gengamma_ols.append(per_gengamma_ols_ds)
+        if per_baseline_ds.size:
+            pooled_baseline.append(per_baseline_ds)
 
         xlim = _xlim_from_data_union(
-            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) + ([per_fptd_ds] if per_fptd_ds.size > 0 else []) + ([per_gamma_ds] if per_gamma_ds.size > 0 else []) + ([per_gaussian_ds] if per_gaussian_ds.size > 0 else []) + ([per_lognormal_ds] if per_lognormal_ds.size > 0 else []) + ([per_lognormal_lasso_C_ds] if per_lognormal_lasso_C_ds.size > 0 else []) + ([per_lognormal_ols_C_ds] if per_lognormal_ols_C_ds.size > 0 else []) + ([per_lognormal_red_ds] if per_lognormal_red_ds.size > 0 else []) + ([per_gengamma_ols_ds] if per_gengamma_ols_ds.size > 0 else []) if x.size > 0],
+            [x for x in [per_s, per_a] + ([per_lfc] if per_lfc is not None else []) + ([per_fptd_ds] if per_fptd_ds.size > 0 else []) + ([per_gamma_ds] if per_gamma_ds.size > 0 else []) + ([per_gaussian_ds] if per_gaussian_ds.size > 0 else []) + ([per_lognormal_ds] if per_lognormal_ds.size > 0 else []) + ([per_lognormal_lasso_C_ds] if per_lognormal_lasso_C_ds.size > 0 else []) + ([per_lognormal_ols_C_ds] if per_lognormal_ols_C_ds.size > 0 else []) + ([per_lognormal_red_ds] if per_lognormal_red_ds.size > 0 else []) + ([per_gengamma_ols_ds] if per_gengamma_ols_ds.size > 0 else []) + ([per_baseline_ds] if per_baseline_ds.size > 0 else []) if x.size > 0],
             q=q_xlim,
         )
         if xlim is not None:
@@ -1597,6 +1638,8 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_pdf.hist(per_lognormal_red_ds, bins=bins, density=True, alpha=0.45, color="teal", label=f"lognormal_reduced (n={per_lognormal_red_ds.size})", range=_hist_range)
         if per_gengamma_ols_ds.size:
             ax_pdf.hist(per_gengamma_ols_ds, bins=bins, density=True, alpha=0.45, color="tab:gray", label=f"gengamma_ols (n={per_gengamma_ols_ds.size})", range=_hist_range)
+        if per_baseline_ds.size:
+            ax_pdf.hist(per_baseline_ds, bins=bins, density=True, alpha=0.45, color="black", label=f"baseline (n={per_baseline_ds.size})", range=_hist_range)
         ax_pdf.set_title("Per-cell log-likelihood PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1637,6 +1680,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         if per_gengamma_ols_ds.size:
             xs, ys = _ecdf(per_gengamma_ols_ds)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:gray", label="gengamma_ols")
+        if per_baseline_ds.size:
+            xs, ys = _ecdf(per_baseline_ds)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
         ax_cdf.set_title("Per-cell log-likelihood CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1669,7 +1715,8 @@ def plot_per_cell_ll_overlay_dataset_level(
     pooled_lognormal_ols_C_arr = np.concatenate(pooled_lognormal_ols_C) if pooled_lognormal_ols_C else np.array([], dtype=float)
     pooled_lognormal_red_arr = np.concatenate(pooled_lognormal_red) if pooled_lognormal_red else np.array([], dtype=float)
     pooled_gengamma_ols_arr = np.concatenate(pooled_gengamma_ols) if pooled_gengamma_ols else np.array([], dtype=float)
-    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr, pooled_gamma_arr, pooled_gaussian_arr, pooled_lognormal_arr, pooled_lognormal_lasso_C_arr, pooled_lognormal_ols_C_arr, pooled_lognormal_red_arr, pooled_gengamma_ols_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size or pooled_gamma_arr.size or pooled_gaussian_arr.size or pooled_lognormal_arr.size or pooled_lognormal_lasso_C_arr.size or pooled_lognormal_ols_C_arr.size or pooled_lognormal_red_arr.size or pooled_gengamma_ols_arr.size) else np.array([], dtype=float)
+    pooled_baseline_arr = np.concatenate(pooled_baseline) if pooled_baseline else np.array([], dtype=float)
+    union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr, pooled_gamma_arr, pooled_gaussian_arr, pooled_lognormal_arr, pooled_lognormal_lasso_C_arr, pooled_lognormal_ols_C_arr, pooled_lognormal_red_arr, pooled_gengamma_ols_arr, pooled_baseline_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size or pooled_gamma_arr.size or pooled_gaussian_arr.size or pooled_lognormal_arr.size or pooled_lognormal_lasso_C_arr.size or pooled_lognormal_ols_C_arr.size or pooled_lognormal_red_arr.size or pooled_gengamma_ols_arr.size or pooled_baseline_arr.size) else np.array([], dtype=float)
 
     if union.size:
         xlim = _xlim_from_pooled(union, q=q_xlim)
@@ -1700,6 +1747,8 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_pdf.hist(pooled_lognormal_red_arr, bins=bins, density=True, alpha=0.45, color="teal", label=f"lognormal_reduced (n={pooled_lognormal_red_arr.size})", range=_hist_range)
         if pooled_gengamma_ols_arr.size:
             ax_pdf.hist(pooled_gengamma_ols_arr, bins=bins, density=True, alpha=0.45, color="tab:gray", label=f"gengamma_ols (n={pooled_gengamma_ols_arr.size})", range=_hist_range)
+        if pooled_baseline_arr.size:
+            ax_pdf.hist(pooled_baseline_arr, bins=bins, density=True, alpha=0.45, color="black", label=f"baseline (n={pooled_baseline_arr.size})", range=_hist_range)
         ax_pdf.set_title("POOLED per-cell LL PDF (overlay)")
         ax_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_pdf.set_ylabel("density")
@@ -1738,6 +1787,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         if pooled_gengamma_ols_arr.size:
             xs, ys = _ecdf(pooled_gengamma_ols_arr)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:gray", label="gengamma_ols")
+        if pooled_baseline_arr.size:
+            xs, ys = _ecdf(pooled_baseline_arr)
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
         ax_cdf.set_title("POOLED per-cell LL CDF (overlay)")
         ax_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax_cdf.set_ylabel("CDF")
@@ -1755,8 +1807,8 @@ def plot_per_cell_ll_overlay_dataset_level(
         fig.savefig(os.path.join(pooled_dir, "per_cell_ll_pdf_cdf_overlay_POOLED.png"), dpi=dpi)
         plt.close(fig)
 
-    # core-4 POOLED overlay: sizer, adder, lfc, fptd only
-    core4_union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size) else np.array([], dtype=float)
+    # core-4 POOLED overlay: sizer, adder, lfc, fptd, and baseline
+    core4_union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_fptd_arr, pooled_baseline_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_fptd_arr.size or pooled_baseline_arr.size) else np.array([], dtype=float)
 
     if core4_union.size:
         core4_xlim = _xlim_from_pooled(core4_union, q=q_xlim)
@@ -1774,7 +1826,9 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax4_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})", range=_hist_range4)
         if pooled_fptd_arr.size:
             ax4_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={pooled_fptd_arr.size})", range=_hist_range4)
-        ax4_pdf.set_title("POOLED per-cell LL PDF (overlay) — sizer / adder / lfc / fptd")
+        if pooled_baseline_arr.size:
+            ax4_pdf.hist(pooled_baseline_arr, bins=bins, density=True, alpha=0.45, color="black", label=f"baseline (n={pooled_baseline_arr.size})", range=_hist_range4)
+        ax4_pdf.set_title("POOLED per-cell LL PDF (overlay) — sizer / adder / lfc / fptd / baseline")
         ax4_pdf.set_xlabel("per-cycle log-likelihood contribution")
         ax4_pdf.set_ylabel("density")
         ax4_pdf.grid(alpha=0.25, linestyle="--")
@@ -1791,7 +1845,10 @@ def plot_per_cell_ll_overlay_dataset_level(
         if pooled_fptd_arr.size:
             xs, ys = _ecdf(pooled_fptd_arr)
             ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
-        ax4_cdf.set_title("POOLED per-cell LL CDF (overlay) — sizer / adder / lfc / fptd")
+        if pooled_baseline_arr.size:
+            xs, ys = _ecdf(pooled_baseline_arr)
+            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
+        ax4_cdf.set_title("POOLED per-cell LL CDF (overlay) — sizer / adder / lfc / fptd / baseline")
         ax4_cdf.set_xlabel("per-cycle log-likelihood contribution")
         ax4_cdf.set_ylabel("CDF")
         ax4_cdf.set_ylim(-0.02, 1.02)
@@ -1803,7 +1860,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax4_pdf.set_xlim(*core4_xlim)
             ax4_cdf.set_xlim(*core4_xlim)
 
-        fig4.suptitle(f"POOLED — per-cycle LL overlay [core 4] (include_initial={include_initial})", fontsize=13)
+        fig4.suptitle(f"POOLED — per-cycle LL overlay [core 4 + baseline] (include_initial={include_initial})", fontsize=13)
         fig4.tight_layout(rect=[0, 0.02, 1, 0.92])
         fig4.savefig(os.path.join(pooled_dir, "per_cell_ll_pdf_cdf_overlay_core4_POOLED.png"), dpi=dpi)
         plt.close(fig4)
@@ -4206,7 +4263,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, ll_percentile: float 
     dpi : int
         Figure resolution.
     """
-    _models = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C", "lognormal_ols_C", "lognormal_reduced", "gengamma_ols"]
+    _models = ["sizer", "adder", "lfc", "fptd", "gamma", "gaussian", "lognormal", "lognormal_lasso_C", "lognormal_ols_C", "lognormal_reduced", "gengamma_ols", "baseline"]
     _ll_cols = [f"ll_{m}" for m in _models]
 
     # Mapping from model name to candidate per-cell column names (first match wins)
@@ -4222,6 +4279,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, ll_percentile: float 
         "lognormal_ols_C": ["ll_cell_lognormal_ols_C", "ll_cell_lognormal_ols"],
         "lognormal_reduced": ["ll_cell_lognormal_reduced"],
         "gengamma_ols": ["ll_cell_gengamma_ols"],
+        "baseline": ["ll_cell_baseline"],
     }
 
     if "dataset" not in df.columns:
@@ -4277,7 +4335,7 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, ll_percentile: float 
     _palette = [
         "tab:blue", "tab:orange", "tab:green", "tab:red",
         "tab:purple", "tab:brown", "tab:pink", "tab:cyan", "tab:olive", "teal",
-        "tab:gray",
+        "tab:gray", "black",
     ]
     _model_colors = {m: _palette[i % len(_palette)] for i, m in enumerate(_present_models)}
 
