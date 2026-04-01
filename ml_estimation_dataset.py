@@ -1017,6 +1017,24 @@ def main():
                 print(f"[ll-stats] CSV not found, skipping ll_* statistics: {_synth_csv}")
 
         else:
+            # Compute ll_* statistics from the synth-stats CSV
+            _synth_csv = args.synth_stats_csv
+            if not os.path.isabs(_synth_csv) and not os.path.exists(_synth_csv):
+                _synth_csv_candidate = os.path.join(plot_save_dir, _synth_csv)
+                if os.path.exists(_synth_csv_candidate):
+                    _synth_csv = _synth_csv_candidate
+            if os.path.exists(_synth_csv):
+                try:
+                    _ll_stats = compute_ll_statistics(_synth_csv)
+                    # Always place the JSON inside plot_save_dir (basename strips any user-supplied directory)
+                    _ll_stats_path = os.path.join(plot_save_dir, os.path.basename(args.ll_stats_json))
+                    with open(_ll_stats_path, "w") as _f_ll:
+                        json.dump(_ll_stats, _f_ll, indent=2)
+                    print(f"Saved ll_* statistics to: {_ll_stats_path}")
+                except Exception as _e_ll:
+                    print(f"Warning: could not compute ll_* statistics from '{_synth_csv}': {_e_ll}")
+            else:
+                print(f"[ll-stats] CSV not found, skipping ll_* statistics: {_synth_csv}")
             print(f"[dataset-level] Skipping MLE (summary exists): {args.summary}")
 
         # Plots (saved to a different folder name than lineage-level)
