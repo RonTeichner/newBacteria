@@ -4175,7 +4175,7 @@ def plot_loglik_contours_around_mle_per_dataset(
             return
         _pct_int = int(round(percentile))
 
-        def _eval_g(xvals, yvals, mode, mu0f, tau0f, sig0f, hyp, stats, sur, ll0):
+        def _eval_g(xvals, yvals, mode, mu0f, tau0f, sig0f, hyp, stats, sur):
             X, Y = np.meshgrid(xvals, yvals, indexing="xy")
             Z = np.zeros_like(X, dtype=float)
             for _i in range(X.shape[0]):
@@ -4187,8 +4187,7 @@ def plot_loglik_contours_around_mle_per_dataset(
                     else:
                         th = (mu0f, X[_i, _j], Y[_i, _j])
                     Z[_i, _j] = _loglik_from_stats(th, hyp, stats, sur)
-            if plot_delta_ll:
-                Z = Z - ll0
+            # no subtraction — always show raw LL
             return X, Y, Z
 
         mu_s_th, tau_s_th, sig_s_th = theta_hat_s
@@ -4210,50 +4209,78 @@ def plot_loglik_contours_around_mle_per_dataset(
         tau_grid_sh = np.exp(np.linspace(np.log(tau_lim[0]), np.log(tau_lim[1]), _n))
         sig_grid_sh = np.linspace(sig_lim[0], sig_lim[1], _n)
 
-        cbar_label = (f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)"
-                      if plot_delta_ll else f"P{_pct_int} log-likelihood")
+        cbar_label = f"P{_pct_int} log-likelihood"
 
+        # ── Step 1: compute all six (X, Y, Z) grids before plotting ──
+        col0_s = col0_a = col1_s = col1_a = col2_s = col2_a = None
+        mu0_s = tau0_s = sig0_s = mu0_a = tau0_a = sig0_a = None
+        if ok_s:
+            mu0_s, tau0_s, sig0_s = theta_hat_s
+            sur_s = sur_sizer
+            col0_s = _eval_g(mu_grid_sh, tau_grid_sh, "mu_tau", mu0_s, tau0_s, sig0_s, "sizer", stats_s, sur_s)
+            col1_s = _eval_g(mu_grid_sh, sig_grid_sh, "mu_sig", mu0_s, tau0_s, sig0_s, "sizer", stats_s, sur_s)
+            col2_s = _eval_g(tau_grid_sh, sig_grid_sh, "tau_sig", mu0_s, tau0_s, sig0_s, "sizer", stats_s, sur_s)
+        if ok_a:
+            mu0_a, tau0_a, sig0_a = theta_hat_a
+            sur_a = sur_adder
+            col0_a = _eval_g(mu_grid_sh, tau_grid_sh, "mu_tau", mu0_a, tau0_a, sig0_a, "adder", stats_a, sur_a)
+            col1_a = _eval_g(mu_grid_sh, sig_grid_sh, "mu_sig", mu0_a, tau0_a, sig0_a, "adder", stats_a, sur_a)
+            col2_a = _eval_g(tau_grid_sh, sig_grid_sh, "tau_sig", mu0_a, tau0_a, sig0_a, "adder", stats_a, sur_a)
+
+        # ── Step 2: compute joint vmin/vmax per column ──
+        def _col_vminmax(*grids):
+            valid = [g for g in grids if g is not None]
+            if not valid:
+                return None, None
+            vals = np.concatenate([g[2].ravel() for g in valid])
+            fin = vals[np.isfinite(vals)]
+            if fin.size == 0:
+                return None, None
+            return float(np.nanmin(fin)), float(np.nanmax(fin))
+
+        vmin0, vmax0 = _col_vminmax(col0_s, col0_a)
+        vmin1, vmax1 = _col_vminmax(col1_s, col1_a)
+        vmin2, vmax2 = _col_vminmax(col2_s, col2_a)
+
+        # ── Step 3: plot using shared color limits per column ──
         fig, axes = plt.subplots(2, 3, figsize=(17.2, 10.4), constrained_layout=True)
-        for row_idx, (hyp, stats, theta_hat, ok) in enumerate([
-            ("sizer", stats_s, theta_hat_s, ok_s),
-            ("adder", stats_a, theta_hat_a, ok_a),
+        for row_idx, (hyp, stats, theta_hat, ok, grids, vminmax, mu0_r, tau0_r, sig0_r) in enumerate([
+            ("sizer", stats_s, theta_hat_s, ok_s,
+             (col0_s, col1_s, col2_s), ((vmin0, vmax0), (vmin1, vmax1), (vmin2, vmax2)),
+             mu0_s, tau0_s, sig0_s),
+            ("adder", stats_a, theta_hat_a, ok_a,
+             (col0_a, col1_a, col2_a), ((vmin0, vmax0), (vmin1, vmax1), (vmin2, vmax2)),
+             mu0_a, tau0_a, sig0_a),
         ]):
             if not ok:
                 for col in range(3):
                     axes[row_idx, col].set_visible(False)
                 continue
-            mu0, tau0, sig0 = theta_hat
-            sur = sur_sizer if hyp == "sizer" else sur_adder
-            ll0 = _loglik_from_stats(theta_hat, hyp, stats, sur)
 
-            X, Y, Z = _eval_g(mu_grid_sh, tau_grid_sh, "mu_tau", mu0, tau0, sig0, hyp, stats, sur, ll0)
-            cs = axes[row_idx, 0].contourf(X, Y, Z, levels=levels)
-            fig.colorbar(cs, ax=axes[row_idx, 0], label=cbar_label)
+            for col, (grid, (vmin_col, vmax_col)) in enumerate(zip(grids, vminmax)):
+                X, Y, Z = grid
+                cs = axes[row_idx, col].contourf(X, Y, Z, levels=levels, vmin=vmin_col, vmax=vmax_col)
+                fig.colorbar(cs, ax=axes[row_idx, col], label=cbar_label)
+
             axes[row_idx, 0].set_xlim(mu_lim)
             axes[row_idx, 0].set_ylim(tau_lim)
             axes[row_idx, 0].set_xlabel("mu_u (dimensionless)")
             axes[row_idx, 0].set_ylabel("tau_u (dimensionless)")
-            axes[row_idx, 0].set_title(f"{hyp}: (mu, tau) vary; sigma={sig0:.3g}")
+            axes[row_idx, 0].set_title(f"{hyp}: (mu, tau) vary; sigma={sig0_r:.3g} [shared color scale]")
 
-            X, Y, Z = _eval_g(mu_grid_sh, sig_grid_sh, "mu_sig", mu0, tau0, sig0, hyp, stats, sur, ll0)
-            cs = axes[row_idx, 1].contourf(X, Y, Z, levels=levels)
-            fig.colorbar(cs, ax=axes[row_idx, 1], label=cbar_label)
             axes[row_idx, 1].set_xlim(mu_lim)
             axes[row_idx, 1].set_ylim(sig_lim)
             axes[row_idx, 1].set_xlabel("mu_u (dimensionless)")
             axes[row_idx, 1].set_ylabel("sigma_u (dimensionless)")
-            axes[row_idx, 1].set_title(f"{hyp}: (mu, sigma) vary; tau={tau0:.3g}")
+            axes[row_idx, 1].set_title(f"{hyp}: (mu, sigma) vary; tau={tau0_r:.3g} [shared color scale]")
 
-            X, Y, Z = _eval_g(tau_grid_sh, sig_grid_sh, "tau_sig", mu0, tau0, sig0, hyp, stats, sur, ll0)
-            cs = axes[row_idx, 2].contourf(X, Y, Z, levels=levels)
-            fig.colorbar(cs, ax=axes[row_idx, 2], label=cbar_label)
             axes[row_idx, 2].set_xlim(tau_lim)
             axes[row_idx, 2].set_ylim(sig_lim)
             axes[row_idx, 2].set_xlabel("tau_u (dimensionless)")
             axes[row_idx, 2].set_ylabel("sigma_u (dimensionless)")
-            axes[row_idx, 2].set_title(f"{hyp}: (tau, sigma) vary; mu={mu0:.3g}")
+            axes[row_idx, 2].set_title(f"{hyp}: (tau, sigma) vary; mu={mu0_r:.3g} [shared color scale]")
 
-        fig.suptitle(f"{ds_name} — LL contours (sizer vs adder, shared axes)", fontsize=13)
+        fig.suptitle(f"{ds_name} — LL contours (sizer vs adder, shared axes & color scale)", fontsize=13)
         fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
         plt.close(fig)
 
