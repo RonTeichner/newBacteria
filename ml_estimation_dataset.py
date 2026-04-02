@@ -1083,7 +1083,7 @@ def main():
             # --- Baseline update in skip mode: always recompute ll_baseline and write all four columns ---
             if "baseline" in active_mechanisms and os.path.exists(args.out):
                 _existing_df = pd.read_csv(args.out)
-                print("[baseline] Skip mode: recomputing baseline params and ll_baseline...")
+                print("[baseline] Skip mode: updating baseline columns in --out CSV (using precomputed params if available)...")
                 _dev_bl = torch.device(args.device)
                 _bl_a_list: List[float] = []
                 _bl_c_list: List[float] = []
@@ -3163,7 +3163,7 @@ def main():
 
                 # --- Baseline update in per-lineage skip mode: always recompute ll_baseline and all four columns ---
                 if "baseline" in active_mechanisms:
-                    print("[baseline] Per-lineage skip mode: recomputing baseline params and ll_baseline...")
+                    print("[baseline] Per-lineage skip mode: updating baseline columns in CSV (using precomputed params if available)...")
                     _dev_bl_pl = torch.device(args.device)
                     _bl_pl_a_list: List[float] = []
                     _bl_pl_c_list: List[float] = []
