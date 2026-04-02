@@ -4371,6 +4371,34 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, ll_percentile: float 
     fig_a.savefig(os.path.join(plot_dir, "ll_grouped_bar.png"), dpi=dpi, bbox_inches="tight")
     plt.close(fig_a)
 
+    _core_models_list = ["sizer", "adder", "lfc", "fptd", "baseline"]
+    _core_present = [m for m in _core_models_list if m in _present_models]
+    if _core_present:
+        _core_indices = [_present_models.index(m) for m in _core_present]
+        _core_matrix = _ll_matrix[:, _core_indices]
+        _n_core = len(_core_present)
+        _bar_width_core = 0.8 / _n_core
+        fig_a2, ax_a2 = plt.subplots(figsize=(max(10, _n_ds * 1.2), 5))
+        for i, m in enumerate(_core_present):
+            _vals_core = _core_matrix[:, i]
+            _offsets_core = _x - 0.4 + _bar_width_core * (i + 0.5)
+            ax_a2.bar(_offsets_core, _vals_core, width=_bar_width_core * 0.9, label=m, color=_model_colors[m])
+        ax_a2.set_xticks(_x)
+        ax_a2.set_xticklabels(_datasets, rotation=45, ha="right", fontsize=8)
+        ax_a2.set_xlabel("Dataset")
+        ax_a2.set_ylabel(_ll_label)
+        ax_a2.set_title(f"Dataset-level {_ll_label} by model (core models)")
+        ax_a2.legend(
+            bbox_to_anchor=(1.02, 1.0),
+            loc="upper left",
+            borderaxespad=0.0,
+            frameon=False,
+        )
+        ax_a2.grid(alpha=0.25, linestyle="--", axis="y")
+        fig_a2.tight_layout()
+        fig_a2.savefig(os.path.join(plot_dir, "ll_grouped_bar_core.png"), dpi=dpi, bbox_inches="tight")
+        plt.close(fig_a2)
+
     # ------------------------------------------------------------------ #
     # Figure B – ΔLL heatmap                                             #
     # ------------------------------------------------------------------ #
