@@ -4165,6 +4165,98 @@ def plot_loglik_contours_around_mle_per_dataset(
         fig.savefig(out_path, dpi=dpi)
         plt.close(fig)
 
+    def _plot_sizer_adder_shared_axes(
+        ds_name: str,
+        stats_s: dict, theta_hat_s: tuple, ok_s: bool,
+        stats_a: dict, theta_hat_a: tuple, ok_a: bool,
+        out_path: str,
+    ):
+        if not ok_s and not ok_a:
+            return
+        _pct_int = int(round(percentile))
+
+        def _eval_g(xvals, yvals, mode, mu0f, tau0f, sig0f, hyp, stats, sur, ll0):
+            X, Y = np.meshgrid(xvals, yvals, indexing="xy")
+            Z = np.zeros_like(X, dtype=float)
+            for _i in range(X.shape[0]):
+                for _j in range(X.shape[1]):
+                    if mode == "mu_tau":
+                        th = (X[_i, _j], Y[_i, _j], sig0f)
+                    elif mode == "mu_sig":
+                        th = (X[_i, _j], tau0f, Y[_i, _j])
+                    else:
+                        th = (mu0f, X[_i, _j], Y[_i, _j])
+                    Z[_i, _j] = _loglik_from_stats(th, hyp, stats, sur)
+            if plot_delta_ll:
+                Z = Z - ll0
+            return X, Y, Z
+
+        mu_s_th, tau_s_th, sig_s_th = theta_hat_s
+        mu_a_th, tau_a_th, sig_a_th = theta_hat_a
+
+        mu_grid_s = _lin_grid(mu_s_th, frac_mu, floor=1e-6) if ok_s else _lin_grid(mu_a_th, frac_mu, floor=1e-6)
+        tau_grid_s = _tau_grid(tau_s_th, frac_tau_log, floor=1e-6) if ok_s else _tau_grid(tau_a_th, frac_tau_log, floor=1e-6)
+        sig_grid_s = _lin_grid(sig_s_th, frac_sigma, floor=1e-6) if ok_s else _lin_grid(sig_a_th, frac_sigma, floor=1e-6)
+        mu_grid_a = _lin_grid(mu_a_th, frac_mu, floor=1e-6) if ok_a else mu_grid_s
+        tau_grid_a = _tau_grid(tau_a_th, frac_tau_log, floor=1e-6) if ok_a else tau_grid_s
+        sig_grid_a = _lin_grid(sig_a_th, frac_sigma, floor=1e-6) if ok_a else sig_grid_s
+
+        mu_lim = (min(mu_grid_s[0], mu_grid_a[0]), max(mu_grid_s[-1], mu_grid_a[-1]))
+        tau_lim = (min(tau_grid_s[0], tau_grid_a[0]), max(tau_grid_s[-1], tau_grid_a[-1]))
+        sig_lim = (min(sig_grid_s[0], sig_grid_a[0]), max(sig_grid_s[-1], sig_grid_a[-1]))
+
+        _n = len(mu_grid_s)
+        mu_grid_sh = np.linspace(mu_lim[0], mu_lim[1], _n)
+        tau_grid_sh = np.exp(np.linspace(np.log(tau_lim[0]), np.log(tau_lim[1]), _n))
+        sig_grid_sh = np.linspace(sig_lim[0], sig_lim[1], _n)
+
+        cbar_label = (f"Δ P{_pct_int} log-likelihood (LL - LL_MLE)"
+                      if plot_delta_ll else f"P{_pct_int} log-likelihood")
+
+        fig, axes = plt.subplots(2, 3, figsize=(17.2, 10.4), constrained_layout=True)
+        for row_idx, (hyp, stats, theta_hat, ok) in enumerate([
+            ("sizer", stats_s, theta_hat_s, ok_s),
+            ("adder", stats_a, theta_hat_a, ok_a),
+        ]):
+            if not ok:
+                for col in range(3):
+                    axes[row_idx, col].set_visible(False)
+                continue
+            mu0, tau0, sig0 = theta_hat
+            sur = sur_sizer if hyp == "sizer" else sur_adder
+            ll0 = _loglik_from_stats(theta_hat, hyp, stats, sur)
+
+            X, Y, Z = _eval_g(mu_grid_sh, tau_grid_sh, "mu_tau", mu0, tau0, sig0, hyp, stats, sur, ll0)
+            cs = axes[row_idx, 0].contourf(X, Y, Z, levels=levels)
+            fig.colorbar(cs, ax=axes[row_idx, 0], label=cbar_label)
+            axes[row_idx, 0].set_xlim(mu_lim)
+            axes[row_idx, 0].set_ylim(tau_lim)
+            axes[row_idx, 0].set_xlabel("mu_u (dimensionless)")
+            axes[row_idx, 0].set_ylabel("tau_u (dimensionless)")
+            axes[row_idx, 0].set_title(f"{hyp}: (mu, tau) vary; sigma={sig0:.3g}")
+
+            X, Y, Z = _eval_g(mu_grid_sh, sig_grid_sh, "mu_sig", mu0, tau0, sig0, hyp, stats, sur, ll0)
+            cs = axes[row_idx, 1].contourf(X, Y, Z, levels=levels)
+            fig.colorbar(cs, ax=axes[row_idx, 1], label=cbar_label)
+            axes[row_idx, 1].set_xlim(mu_lim)
+            axes[row_idx, 1].set_ylim(sig_lim)
+            axes[row_idx, 1].set_xlabel("mu_u (dimensionless)")
+            axes[row_idx, 1].set_ylabel("sigma_u (dimensionless)")
+            axes[row_idx, 1].set_title(f"{hyp}: (mu, sigma) vary; tau={tau0:.3g}")
+
+            X, Y, Z = _eval_g(tau_grid_sh, sig_grid_sh, "tau_sig", mu0, tau0, sig0, hyp, stats, sur, ll0)
+            cs = axes[row_idx, 2].contourf(X, Y, Z, levels=levels)
+            fig.colorbar(cs, ax=axes[row_idx, 2], label=cbar_label)
+            axes[row_idx, 2].set_xlim(tau_lim)
+            axes[row_idx, 2].set_ylim(sig_lim)
+            axes[row_idx, 2].set_xlabel("tau_u (dimensionless)")
+            axes[row_idx, 2].set_ylabel("sigma_u (dimensionless)")
+            axes[row_idx, 2].set_title(f"{hyp}: (tau, sigma) vary; mu={mu0:.3g}")
+
+        fig.suptitle(f"{ds_name} — LL contours (sizer vs adder, shared axes)", fontsize=13)
+        fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
+        plt.close(fig)
+
     # --------- Iterate datasets (NO pooled output) ---------
     for ds_name in names:
         if ds_name not in path_by_name:
@@ -4237,6 +4329,12 @@ def plot_loglik_contours_around_mle_per_dataset(
             stats_a=stats_a, theta_hat_a=(mu_a, tau_a, sig_a), ok_a=ok_a,
             lfc_data=lfc_data, theta_hat_lfc=((beta_lfc, sigma2_lfc) if ok_lfc else None), ok_lfc=ok_lfc,
             out_path=os.path.join(out_dir, "loglik_contours.png"),
+        )
+        _plot_sizer_adder_shared_axes(
+            ds_name=ds_name,
+            stats_s=stats_s, theta_hat_s=(mu_s, tau_s, sig_s), ok_s=ok_s,
+            stats_a=stats_a, theta_hat_a=(mu_a, tau_a, sig_a), ok_a=ok_a,
+            out_path=os.path.join(out_dir, "loglik_contours_sizer_adder.png"),
         )
 
     return save_dir
