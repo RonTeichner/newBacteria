@@ -342,20 +342,14 @@ def main():
             "optimization runs normally as a fallback."
         ),
     )
-    ap.add_argument(
-        "--synth-stats-csv",
-        default="ml_per_dataset_results_level_synth.csv",
-        help=(
-            "Path to the CSV file to compute ll_* column statistics from. "
-            "Can be absolute or relative to --outdirName if the file is not found at the given path."
-        ),
-    )
+    
     ap.add_argument(
         "--ll-stats-json",
         default="ml_ll_statistics.json",
         help="Output filename for the ll_* column statistical summary JSON. Placed inside --outdirName.",
     )
     args = ap.parse_args()
+    args.synth_stats_csv = args.out
 
     active_mechanisms = set(args.mechanisms) if args.mechanisms is not None else set(ALL_MECHANISMS)
 
