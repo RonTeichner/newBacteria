@@ -1700,6 +1700,61 @@ def plot_per_cell_ll_overlay_dataset_level(
         fig.savefig(os.path.join(out_dir, "per_cell_ll_pdf_cdf_overlay.png"), dpi=dpi)
         plt.close(fig)
 
+        # core-5 per-dataset overlay: sizer, adder, lfc, fptd, and baseline
+        _core5_arrays = [x for x in [per_s, per_a, per_lfc if per_lfc is not None else np.array([], dtype=float), per_fptd_ds, per_baseline_ds] if x.size > 0]
+        if _core5_arrays:
+            core5_xlim = (-1.0, 1.5)
+            fig5, (ax5_pdf, ax5_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
+
+            _hist_range5 = tuple(core5_xlim)
+            if per_s.size:
+                ax5_pdf.hist(per_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={per_s.size})", range=_hist_range5)
+            if per_a.size:
+                ax5_pdf.hist(per_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={per_a.size})", range=_hist_range5)
+            if per_lfc is not None and per_lfc.size:
+                ax5_pdf.hist(per_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={per_lfc.size})", range=_hist_range5)
+            if per_fptd_ds.size:
+                ax5_pdf.hist(per_fptd_ds, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={per_fptd_ds.size})", range=_hist_range5)
+            if per_baseline_ds.size:
+                ax5_pdf.hist(per_baseline_ds, bins=bins, density=True, alpha=0.45, color="black", label=f"baseline (n={per_baseline_ds.size})", range=_hist_range5)
+            ax5_pdf.set_title("Per-cell log-likelihood PDF (overlay) — sizer / adder / lfc / fptd / baseline")
+            ax5_pdf.set_xlabel("per-cycle log-likelihood contribution")
+            ax5_pdf.set_ylabel("density")
+            ax5_pdf.grid(alpha=0.25, linestyle="--")
+            ax5_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+            ax5_pdf.legend(frameon=False)
+
+            if per_s.size:
+                xs, ys = _ecdf(per_s)
+                ax5_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer")
+            if per_a.size:
+                xs, ys = _ecdf(per_a)
+                ax5_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="adder")
+            if per_lfc is not None and per_lfc.size:
+                xs, ys = _ecdf(per_lfc)
+                ax5_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
+            if per_fptd_ds.size:
+                xs, ys = _ecdf(per_fptd_ds)
+                ax5_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
+            if per_baseline_ds.size:
+                xs, ys = _ecdf(per_baseline_ds)
+                ax5_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
+            ax5_cdf.set_title("Per-cell log-likelihood CDF (overlay) — sizer / adder / lfc / fptd / baseline")
+            ax5_cdf.set_xlabel("per-cycle log-likelihood contribution")
+            ax5_cdf.set_ylabel("CDF")
+            ax5_cdf.set_ylim(-0.02, 1.02)
+            ax5_cdf.grid(alpha=0.25, linestyle="--")
+            ax5_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+            ax5_cdf.legend(frameon=False)
+
+            ax5_pdf.set_xlim(*core5_xlim)
+            ax5_cdf.set_xlim(*core5_xlim)
+
+            fig5.suptitle(f"{ds_name} — per-cycle LL overlay [core 5: sizer/adder/lfc/fptd/baseline] (include_initial={include_initial})", fontsize=13)
+            fig5.tight_layout(rect=[0, 0.02, 1, 0.92])
+            fig5.savefig(os.path.join(out_dir, "per_cell_ll_pdf_cdf_overlay_core5.png"), dpi=dpi)
+            plt.close(fig5)
+
     # pooled overlay
     pooled_dir = os.path.join(save_dir, "POOLED")
     os.makedirs(pooled_dir, exist_ok=True)
