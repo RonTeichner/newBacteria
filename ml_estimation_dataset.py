@@ -1097,6 +1097,9 @@ def main():
                     if _skip_precomp_lookup:
                         _skip_key = str(_ds_display_bl).strip()
                         _skip_row = _skip_precomp_lookup.get(_skip_key)
+                        if _skip_row is None and precomputed_first_row is not None:
+                            print(f"[precomputed_csv] Dataset '{_skip_key}' not found in precomputed CSV for baseline; using first row as fallback.")
+                            _skip_row = precomputed_first_row
                         if _skip_row is not None:
                             try:
                                 _sk_a = float(_skip_row.get("baseline_a", np.nan))
@@ -3177,6 +3180,9 @@ def main():
                         if precomputed_lookup:
                             _pl_bl_key = _pl_ds.strip()
                             _pl_bl_pc_row = precomputed_lookup.get(_pl_bl_key)
+                            if _pl_bl_pc_row is None and precomputed_first_row is not None:
+                                print(f"[precomputed_csv] Dataset '{_pl_bl_key}' not found in precomputed CSV for baseline; using first row as fallback.")
+                                _pl_bl_pc_row = precomputed_first_row
                             if _pl_bl_pc_row is not None:
                                 try:
                                     _pl_a = float(_pl_bl_pc_row.get("baseline_a", np.nan))
