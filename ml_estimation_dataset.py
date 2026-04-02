@@ -650,6 +650,9 @@ def main():
                         "ll_lognormal_reduced": np.nan,
                         "ll_gengamma_ols": np.nan,
                         "ll_baseline": np.nan,
+                        "baseline_a": np.nan,
+                        "baseline_c": np.nan,
+                        "baseline_scale": np.nan,
                         "ll_sizer_median": np.nan,
                         "ll_adder_median": np.nan,
                         "score_sizer": np.nan,
@@ -834,7 +837,22 @@ def main():
                 ll_baseline = np.nan
                 baseline_params_ds = None
                 if "baseline" in active_mechanisms:
-                    baseline_params_ds = fit_baseline_gengamma(lineages)
+                    _baseline_loaded = False
+                    if _precomp_row is not None:
+                        try:
+                            _bl_a = float(_precomp_row.get("baseline_a", np.nan))
+                            _bl_c = float(_precomp_row.get("baseline_c", np.nan))
+                            _bl_sc = float(_precomp_row.get("baseline_scale", np.nan))
+                            if np.isfinite(_bl_a) and np.isfinite(_bl_c) and np.isfinite(_bl_sc) and _bl_a > 0 and _bl_c > 0 and _bl_sc > 0:
+                                baseline_params_ds = (_bl_a, _bl_c, _bl_sc)
+                                _baseline_loaded = True
+                                print(f"[precomputed_csv] Using precomputed baseline params for dataset '{_ds_key}': a={_bl_a}, c={_bl_c}, scale={_bl_sc}")
+                            else:
+                                print(f"[precomputed_csv] baseline params not found for dataset '{_ds_key}'; fitting fresh.")
+                        except Exception:
+                            print(f"[precomputed_csv] baseline params not found for dataset '{_ds_key}'; fitting fresh.")
+                    if not _baseline_loaded:
+                        baseline_params_ds = fit_baseline_gengamma(lineages)
                     if baseline_params_ds is not None:
                         ll_baseline = baseline_ll_dataset(lineages, baseline_params_ds, percentile=args.ll_percentile)
 
@@ -950,6 +968,9 @@ def main():
                     "ll_lognormal_reduced": ll_lognormal_reduced,
                     "ll_gengamma_ols": ll_gengamma_ols,
                     "ll_baseline": ll_baseline,
+                    "baseline_a": (baseline_params_ds[0] if baseline_params_ds is not None else np.nan),
+                    "baseline_c": (baseline_params_ds[1] if baseline_params_ds is not None else np.nan),
+                    "baseline_scale": (baseline_params_ds[2] if baseline_params_ds is not None else np.nan),
                     "ll_sizer_median": ll_sizer_median,
                     "ll_adder_median": ll_adder_median,
                     "score_sizer": score_sizer,
@@ -1059,19 +1080,44 @@ def main():
                 print(f"[ll-stats] CSV not found, skipping ll_* statistics: {_synth_csv}")
             print(f"[dataset-level] Skipping MLE (summary exists): {args.summary}")
 
-            # --- Incremental baseline update: add ll_baseline column if missing ---
+            # --- Baseline update in skip mode: always recompute ll_baseline and write all four columns ---
             if "baseline" in active_mechanisms and os.path.exists(args.out):
                 _existing_df = pd.read_csv(args.out)
-                if "ll_baseline" not in _existing_df.columns:
-                    print("[baseline] ll_baseline column missing from existing CSV; recomputing...")
-                    _dev_bl = torch.device(args.device)
-                    _bl_ll_list = []
-                    for _ds_path_bl, _ds_display_bl in zip(args.datasets, names):
+                print("[baseline] Skip mode: recomputing baseline params and ll_baseline...")
+                _dev_bl = torch.device(args.device)
+                _bl_a_list: List[float] = []
+                _bl_c_list: List[float] = []
+                _bl_sc_list: List[float] = []
+                _bl_ll_list: List[float] = []
+                # Build precomputed lookup for baseline params if --precomputed_csv was provided
+                _skip_precomp_lookup = precomputed_lookup  # already built during arg parsing
+                for _ds_path_bl, _ds_display_bl in zip(args.datasets, names):
+                    _skip_bp = None
+                    # Try to load from precomputed_csv first
+                    if _skip_precomp_lookup:
+                        _skip_key = str(_ds_display_bl).strip()
+                        _skip_row = _skip_precomp_lookup.get(_skip_key)
+                        if _skip_row is not None:
+                            try:
+                                _sk_a = float(_skip_row.get("baseline_a", np.nan))
+                                _sk_c = float(_skip_row.get("baseline_c", np.nan))
+                                _sk_sc = float(_skip_row.get("baseline_scale", np.nan))
+                                if np.isfinite(_sk_a) and np.isfinite(_sk_c) and np.isfinite(_sk_sc) and _sk_a > 0 and _sk_c > 0 and _sk_sc > 0:
+                                    _skip_bp = (_sk_a, _sk_c, _sk_sc)
+                                    print(f"[precomputed_csv] Using precomputed baseline params for dataset '{_skip_key}': a={_sk_a}, c={_sk_c}, scale={_sk_sc}")
+                                else:
+                                    print(f"[precomputed_csv] baseline params not found for dataset '{_skip_key}'; fitting fresh.")
+                            except Exception:
+                                print(f"[precomputed_csv] baseline params not found for dataset '{_skip_key}'; fitting fresh.")
+                    if _skip_bp is None:
                         try:
                             _obs_bl, _, _ = load_observations_and_gt(_ds_path_bl)
                             _obs_n_bl, _U0_bl, _T0_bl = normalize_dataset(_obs_bl)
                         except Exception as _e_bl:
                             print(f"[baseline] Cannot load {_ds_display_bl}: {_e_bl}")
+                            _bl_a_list.append(np.nan)
+                            _bl_c_list.append(np.nan)
+                            _bl_sc_list.append(np.nan)
                             _bl_ll_list.append(np.nan)
                             continue
                         _lineages_bl = []
@@ -1080,16 +1126,52 @@ def main():
                             if _lin_bl:
                                 _lineages_bl.append(_lin_bl)
                         if not _lineages_bl:
+                            _bl_a_list.append(np.nan)
+                            _bl_c_list.append(np.nan)
+                            _bl_sc_list.append(np.nan)
                             _bl_ll_list.append(np.nan)
                             continue
-                        _bp = fit_baseline_gengamma(_lineages_bl)
-                        if _bp is None:
+                        _skip_bp = fit_baseline_gengamma(_lineages_bl)
+                        if _skip_bp is None:
+                            _bl_a_list.append(np.nan)
+                            _bl_c_list.append(np.nan)
+                            _bl_sc_list.append(np.nan)
                             _bl_ll_list.append(np.nan)
-                        else:
-                            _bl_ll_list.append(baseline_ll_dataset(_lineages_bl, _bp, percentile=args.ll_percentile))
-                    _existing_df["ll_baseline"] = _bl_ll_list
-                    _existing_df.to_csv(args.out, index=False)
-                    print(f"[baseline] Patched ll_baseline into {args.out}")
+                            continue
+                        _lineages_for_ll = _lineages_bl
+                    else:
+                        # Need lineages for ll computation
+                        try:
+                            _obs_bl, _, _ = load_observations_and_gt(_ds_path_bl)
+                            _obs_n_bl, _U0_bl, _T0_bl = normalize_dataset(_obs_bl)
+                        except Exception as _e_bl:
+                            print(f"[baseline] Cannot load {_ds_display_bl}: {_e_bl}")
+                            _bl_a_list.append(_skip_bp[0])
+                            _bl_c_list.append(_skip_bp[1])
+                            _bl_sc_list.append(_skip_bp[2])
+                            _bl_ll_list.append(np.nan)
+                            continue
+                        _lineages_for_ll = []
+                        for _lid_bl in range(min(_obs_n_bl.shape[0], int(args.max_lineages))):
+                            _lin_bl = lineage_tensors(_obs_n_bl[_lid_bl], device=_dev_bl, alpha_cap=float(args.alpha_cap))
+                            if _lin_bl:
+                                _lineages_for_ll.append(_lin_bl)
+                        if not _lineages_for_ll:
+                            _bl_a_list.append(_skip_bp[0])
+                            _bl_c_list.append(_skip_bp[1])
+                            _bl_sc_list.append(_skip_bp[2])
+                            _bl_ll_list.append(np.nan)
+                            continue
+                    _bl_a_list.append(_skip_bp[0])
+                    _bl_c_list.append(_skip_bp[1])
+                    _bl_sc_list.append(_skip_bp[2])
+                    _bl_ll_list.append(baseline_ll_dataset(_lineages_for_ll, _skip_bp, percentile=args.ll_percentile))
+                _existing_df["baseline_a"] = _bl_a_list
+                _existing_df["baseline_c"] = _bl_c_list
+                _existing_df["baseline_scale"] = _bl_sc_list
+                _existing_df["ll_baseline"] = _bl_ll_list
+                _existing_df.to_csv(args.out, index=False)
+                print(f"[baseline] Updated baseline_a/c/scale/ll_baseline in {args.out}")
 
             # --- Incremental baseline update for per-cell LL CSV ---
             if "baseline" in active_mechanisms and os.path.exists(args.out_cell_ll_dataset):
@@ -1102,6 +1184,23 @@ def main():
                     # Strategy: fit baseline per dataset, then evaluate per cell.
                     _ds_params_cache: Dict[str, Optional[Tuple[float, float, float]]] = {}
                     for _ds_path_bl2, _ds_display_bl2 in zip(args.datasets, names):
+                        # Try precomputed CSV first
+                        _pc2_bp = None
+                        if precomputed_lookup:
+                            _pc2_key = str(_ds_display_bl2).strip()
+                            _pc2_row = precomputed_lookup.get(_pc2_key)
+                            if _pc2_row is not None:
+                                try:
+                                    _pc2_a = float(_pc2_row.get("baseline_a", np.nan))
+                                    _pc2_c = float(_pc2_row.get("baseline_c", np.nan))
+                                    _pc2_sc = float(_pc2_row.get("baseline_scale", np.nan))
+                                    if np.isfinite(_pc2_a) and np.isfinite(_pc2_c) and np.isfinite(_pc2_sc) and _pc2_a > 0 and _pc2_c > 0 and _pc2_sc > 0:
+                                        _pc2_bp = (_pc2_a, _pc2_c, _pc2_sc)
+                                except Exception:
+                                    pass
+                        if _pc2_bp is not None:
+                            _ds_params_cache[_ds_display_bl2] = _pc2_bp
+                            continue
                         try:
                             _obs_bl2, _, _ = load_observations_and_gt(_ds_path_bl2)
                             _obs_n_bl2, _, _ = normalize_dataset(_obs_bl2)
@@ -2129,7 +2228,25 @@ def main():
                     ll_baseline_lin = np.nan
                     baseline_params_lin = None
                     if "baseline" in active_mechanisms:
-                        baseline_params_lin = fit_baseline_gengamma([lin])
+                        _bl_lin_loaded = False
+                        if precomputed_lookup:
+                            _bl_lin_key = str(ds_display).strip()
+                            _bl_lin_precomp_row = precomputed_lookup.get(_bl_lin_key)
+                            if _bl_lin_precomp_row is not None:
+                                try:
+                                    _bl_lin_a = float(_bl_lin_precomp_row.get("baseline_a", np.nan))
+                                    _bl_lin_c = float(_bl_lin_precomp_row.get("baseline_c", np.nan))
+                                    _bl_lin_sc = float(_bl_lin_precomp_row.get("baseline_scale", np.nan))
+                                    if np.isfinite(_bl_lin_a) and np.isfinite(_bl_lin_c) and np.isfinite(_bl_lin_sc) and _bl_lin_a > 0 and _bl_lin_c > 0 and _bl_lin_sc > 0:
+                                        baseline_params_lin = (_bl_lin_a, _bl_lin_c, _bl_lin_sc)
+                                        _bl_lin_loaded = True
+                                        print(f"[precomputed_csv] Using precomputed baseline params for dataset '{_bl_lin_key}': a={_bl_lin_a}, c={_bl_lin_c}, scale={_bl_lin_sc}")
+                                    else:
+                                        print(f"[precomputed_csv] baseline params not found for dataset '{_bl_lin_key}'; fitting fresh.")
+                                except Exception:
+                                    print(f"[precomputed_csv] baseline params not found for dataset '{_bl_lin_key}'; fitting fresh.")
+                        if not _bl_lin_loaded:
+                            baseline_params_lin = fit_baseline_gengamma([lin])
                         if baseline_params_lin is not None:
                             ll_baseline_lin = baseline_ll_dataset([lin], baseline_params_lin, percentile=args.ll_percentile)
 
@@ -2230,6 +2347,9 @@ def main():
                         "ll_adder": ll_a,
                         "ll_lfc": ll_lfc,
                         "ll_baseline": ll_baseline_lin,
+                        "baseline_a": (baseline_params_lin[0] if baseline_params_lin is not None else np.nan),
+                        "baseline_c": (baseline_params_lin[1] if baseline_params_lin is not None else np.nan),
+                        "baseline_scale": (baseline_params_lin[2] if baseline_params_lin is not None else np.nan),
                         "ll_sizer_median": ll_sizer_median,
                         "ll_adder_median": ll_adder_median,
                         "score_sizer": score_sizer,
@@ -3041,14 +3161,34 @@ def main():
                 # Re-generate plots from existing CSV
                 _replot_df = pd.read_csv(pl_out)
 
-                # --- Incremental baseline update for per-lineage CSV ---
-                if "baseline" in active_mechanisms and "ll_baseline" not in _replot_df.columns:
-                    print("[baseline] ll_baseline column missing from per-lineage CSV; recomputing...")
+                # --- Baseline update in per-lineage skip mode: always recompute ll_baseline and all four columns ---
+                if "baseline" in active_mechanisms:
+                    print("[baseline] Per-lineage skip mode: recomputing baseline params and ll_baseline...")
                     _dev_bl_pl = torch.device(args.device)
+                    _bl_pl_a_list: List[float] = []
+                    _bl_pl_c_list: List[float] = []
+                    _bl_pl_sc_list: List[float] = []
                     _bl_ll_pl_list: List[float] = []
                     for _, _pl_row in _replot_df.iterrows():
                         _pl_ds = str(_pl_row["dataset"])
                         _pl_lid = int(_pl_row["lineage_idx"])
+                        _pl_bp = None
+                        # Try precomputed CSV first
+                        if precomputed_lookup:
+                            _pl_bl_key = _pl_ds.strip()
+                            _pl_bl_pc_row = precomputed_lookup.get(_pl_bl_key)
+                            if _pl_bl_pc_row is not None:
+                                try:
+                                    _pl_a = float(_pl_bl_pc_row.get("baseline_a", np.nan))
+                                    _pl_c = float(_pl_bl_pc_row.get("baseline_c", np.nan))
+                                    _pl_sc = float(_pl_bl_pc_row.get("baseline_scale", np.nan))
+                                    if np.isfinite(_pl_a) and np.isfinite(_pl_c) and np.isfinite(_pl_sc) and _pl_a > 0 and _pl_c > 0 and _pl_sc > 0:
+                                        _pl_bp = (_pl_a, _pl_c, _pl_sc)
+                                        print(f"[precomputed_csv] Using precomputed baseline params for dataset '{_pl_bl_key}': a={_pl_a}, c={_pl_c}, scale={_pl_sc}")
+                                    else:
+                                        print(f"[precomputed_csv] baseline params not found for dataset '{_pl_bl_key}'; fitting fresh.")
+                                except Exception:
+                                    print(f"[precomputed_csv] baseline params not found for dataset '{_pl_bl_key}'; fitting fresh.")
                         try:
                             _pl_ds_path = next(
                                 p for p, n in zip(args.datasets, names) if n == _pl_ds
@@ -3062,18 +3202,34 @@ def main():
                                 _pl_lin_np = _pl_obs_n[_pl_lid]
                             _pl_lin = lineage_tensors(_pl_lin_np, device=_dev_bl_pl, alpha_cap=float(args.alpha_cap))
                             if not _pl_lin:
+                                _bl_pl_a_list.append(np.nan)
+                                _bl_pl_c_list.append(np.nan)
+                                _bl_pl_sc_list.append(np.nan)
                                 _bl_ll_pl_list.append(np.nan)
                                 continue
-                            _pl_bp = fit_baseline_gengamma([_pl_lin])
                             if _pl_bp is None:
+                                _pl_bp = fit_baseline_gengamma([_pl_lin])
+                            if _pl_bp is None:  # fitting also failed
+                                _bl_pl_a_list.append(np.nan)
+                                _bl_pl_c_list.append(np.nan)
+                                _bl_pl_sc_list.append(np.nan)
                                 _bl_ll_pl_list.append(np.nan)
                             else:
+                                _bl_pl_a_list.append(_pl_bp[0])
+                                _bl_pl_c_list.append(_pl_bp[1])
+                                _bl_pl_sc_list.append(_pl_bp[2])
                                 _bl_ll_pl_list.append(baseline_ll_dataset([_pl_lin], _pl_bp, percentile=args.ll_percentile))
                         except Exception as _e_bl_pl:
+                            _bl_pl_a_list.append(np.nan if _pl_bp is None else _pl_bp[0])
+                            _bl_pl_c_list.append(np.nan if _pl_bp is None else _pl_bp[1])
+                            _bl_pl_sc_list.append(np.nan if _pl_bp is None else _pl_bp[2])
                             _bl_ll_pl_list.append(np.nan)
+                    _replot_df["baseline_a"] = _bl_pl_a_list
+                    _replot_df["baseline_c"] = _bl_pl_c_list
+                    _replot_df["baseline_scale"] = _bl_pl_sc_list
                     _replot_df["ll_baseline"] = _bl_ll_pl_list
                     _replot_df.to_csv(pl_out, index=False)
-                    print(f"[baseline] Patched ll_baseline into {pl_out}")
+                    print(f"[baseline] Updated baseline_a/c/scale/ll_baseline in {pl_out}")
                 plot_ml_summary_from_csv(
                     pl_out, save_dir=pl_global_pooled_dir, show=False, dpi=160,
                     make_pooled=True, make_per_dataset=True,
@@ -3253,12 +3409,27 @@ def main():
                                 "ll_cell_fptd": float(_ll_val),
                             })
 
-                    # Baseline per-cell LL (fit per lineage)
+                    # Baseline per-cell LL (fit per lineage, or use precomputed params per dataset)
                     if "baseline" in active_mechanisms:
                         # Fit per-lineage baseline params (cache by dataset+lineage key)
                         _bl_key = f"{_ds_display}:{_lid}"
                         if _bl_key not in _bl_params_cache_pl:
-                            _bl_params_cache_pl[_bl_key] = fit_baseline_gengamma([_lin])
+                            # Try precomputed CSV first (keyed by dataset)
+                            _bl_pc_loaded = False
+                            if precomputed_lookup:
+                                _bl_pc_row = precomputed_lookup.get(str(_ds_display).strip())
+                                if _bl_pc_row is not None:
+                                    try:
+                                        _bl_pc_a = float(_bl_pc_row.get("baseline_a", np.nan))
+                                        _bl_pc_c = float(_bl_pc_row.get("baseline_c", np.nan))
+                                        _bl_pc_sc = float(_bl_pc_row.get("baseline_scale", np.nan))
+                                        if np.isfinite(_bl_pc_a) and np.isfinite(_bl_pc_c) and np.isfinite(_bl_pc_sc) and _bl_pc_a > 0 and _bl_pc_c > 0 and _bl_pc_sc > 0:
+                                            _bl_params_cache_pl[_bl_key] = (_bl_pc_a, _bl_pc_c, _bl_pc_sc)
+                                            _bl_pc_loaded = True
+                                    except Exception:
+                                        pass
+                            if not _bl_pc_loaded:
+                                _bl_params_cache_pl[_bl_key] = fit_baseline_gengamma([_lin])
                         _bp_pc = _bl_params_cache_pl[_bl_key]
                         if _bp_pc is not None:
                             _ll_bl_pc = baseline_loglik_per_cell(_lin, _bp_pc)
