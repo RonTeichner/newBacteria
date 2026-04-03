@@ -253,7 +253,7 @@ def run_bootstrap(args: argparse.Namespace) -> None:
     datasets_obs = []
     datasets_gt = []
     for path in args.datasets:
-        obs, gt, _ = _load_obs_and_gt(path)
+        obs, gt, _lineage_ids = _load_obs_and_gt(path)  # lineage_ids not needed here
         datasets_obs.append(obs)
         datasets_gt.append(gt)
         print(f"  {path}: {obs.shape[0]} lineages")
@@ -282,6 +282,11 @@ def run_bootstrap(args: argparse.Namespace) -> None:
         for j, (obs, gt, name) in enumerate(zip(datasets_obs, datasets_gt, names)):
             n_lineages = obs.shape[0]
             n_crop = max(1, int(np.floor(n_lineages * crop_fraction)))
+            if n_crop == n_lineages and crop_fraction < 1.0:
+                warnings.warn(
+                    f"[bootstrap] Dataset '{name}' has only {n_lineages} lineage(s); "
+                    f"cannot subsample to {crop_fraction:.0%} — using all lineages."
+                )
             idx = rng.choice(n_lineages, size=n_crop, replace=False)
             idx.sort()
 
@@ -436,7 +441,7 @@ def _save_figure(summary_df: pd.DataFrame, names: list[str], out_path: str) -> N
     fig, ax = plt.subplots(figsize=(fig_width, 6))
 
     # Assign colors; fall back to tab10 for unknown mechanisms
-    tab10 = plt.cm.tab10.colors  # type: ignore[attr-defined]
+    tab10 = plt.get_cmap("tab10").colors  # type: ignore[attr-defined]
     _extra_idx = 0
 
     def get_color(mech: str) -> str:
