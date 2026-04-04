@@ -49,6 +49,9 @@ ALL_MECHANISMS = [
     "gengamma_ols", "baseline",
 ]
 
+# Core mechanisms used for the secondary summary figure
+CORE_MECHANISMS = ["sizer", "adder", "lfc", "fptd", "baseline"]
+
 # Flags that are bootstrap-only and must NOT be forwarded to the subprocess
 _BOOTSTRAP_ONLY_FLAGS = {
     "--n-bootstrap", "--crop-fraction", "--bootstrap-seed",
@@ -248,6 +251,22 @@ def run_bootstrap(args: argparse.Namespace) -> None:
 
     os.makedirs(outdir, exist_ok=True)
 
+    # ── Early exit: summary CSV already exists ────────────────────────────────
+    csv_out = os.path.join(outdir, args.bootstrap_out_csv)
+    if os.path.isfile(csv_out):
+        print(f"[bootstrap] Summary CSV already exists: {csv_out}")
+        print("[bootstrap] Skipping bootstrap runs. Loading existing summary to generate figure(s).")
+        summary_df = pd.read_csv(csv_out)
+        _print_summary(summary_df)
+        fig_out = os.path.join(outdir, args.bootstrap_figure)
+        _save_figure(summary_df, names, fig_out)
+        print(f"[bootstrap] Summary figure saved to: {fig_out}")
+        fig_base, fig_ext = os.path.splitext(args.bootstrap_figure)
+        fig_core_out = os.path.join(outdir, f"{fig_base}_core{fig_ext}")
+        _save_figure(summary_df, names, fig_core_out, mechanism_filter=CORE_MECHANISMS)
+        print(f"[bootstrap] Core-mechanisms figure saved to: {fig_core_out}")
+        return
+
     # ── 1. Load all original datasets ────────────────────────────────────────
     print("[bootstrap] Loading original datasets …")
     datasets_obs = []
@@ -346,6 +365,10 @@ def run_bootstrap(args: argparse.Namespace) -> None:
     fig_out = os.path.join(outdir, args.bootstrap_figure)
     _save_figure(summary_df, names, fig_out)
     print(f"[bootstrap] Summary figure saved to: {fig_out}")
+    fig_base, fig_ext = os.path.splitext(args.bootstrap_figure)
+    fig_core_out = os.path.join(outdir, f"{fig_base}_core{fig_ext}")
+    _save_figure(summary_df, names, fig_core_out, mechanism_filter=CORE_MECHANISMS)
+    print(f"[bootstrap] Core-mechanisms figure saved to: {fig_core_out}")
 
 
 def _aggregate_results(
@@ -427,12 +450,15 @@ def _print_summary(summary_df: pd.DataFrame) -> None:
 # Figure generation
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _save_figure(summary_df: pd.DataFrame, names: list[str], out_path: str) -> None:
+def _save_figure(summary_df: pd.DataFrame, names: list[str], out_path: str,
+                 mechanism_filter: list[str] | None = None) -> None:
     datasets = [n for n in names if n in summary_df["dataset"].values]
     mechanisms = list(summary_df["mechanism"].unique())
     # Preserve ALL_MECHANISMS order where possible
     mechanisms = [m for m in ALL_MECHANISMS if m in mechanisms] + \
                  [m for m in mechanisms if m not in ALL_MECHANISMS]
+    if mechanism_filter is not None:
+        mechanisms = [m for m in mechanisms if m in mechanism_filter]
 
     n_datasets = len(datasets)
     n_mechs = len(mechanisms)
