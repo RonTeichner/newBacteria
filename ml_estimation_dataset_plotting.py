@@ -1921,7 +1921,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             core4_xlim = (max(core4_xlim[0], -2.5), core4_xlim[1])
         else:
             core4_xlim = (-2.5, 1.0)
-        core4_xlim = (-1.0, 1.5)
+        core4_xlim = (-1.0, float(core4_union.max()))
         fig4, (ax4_pdf, ax4_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
         _hist_range4 = tuple(core4_xlim) if core4_xlim is not None else None
@@ -1974,7 +1974,7 @@ def plot_per_cell_ll_overlay_dataset_level(
     core4nf_union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_baseline_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_baseline_arr.size) else np.array([], dtype=float)
 
     if core4nf_union.size:
-        core4nf_xlim = (-1.0, 1.5)
+        core4nf_xlim = (-1.0, float(core4nf_union.max()))
         fig4nf, (ax4nf_pdf, ax4nf_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
         _hist_range4nf = tuple(core4nf_xlim)
