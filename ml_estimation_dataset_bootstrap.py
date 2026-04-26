@@ -52,6 +52,9 @@ ALL_MECHANISMS = [
 # Core mechanisms used for the secondary summary figure
 CORE_MECHANISMS = ["sizer", "adder", "lfc", "fptd", "baseline"]
 
+# Core mechanisms without fptd (for a third summary figure)
+CORE_NO_FPTD_MECHANISMS = ["sizer", "adder", "lfc", "baseline"]
+
 # Flags that are bootstrap-only and must NOT be forwarded to the subprocess
 _BOOTSTRAP_ONLY_FLAGS = {
     "--n-bootstrap", "--crop-fraction", "--bootstrap-seed",
@@ -265,6 +268,9 @@ def run_bootstrap(args: argparse.Namespace) -> None:
         fig_core_out = os.path.join(outdir, f"{fig_base}_core{fig_ext}")
         _save_figure(summary_df, names, fig_core_out, mechanism_filter=CORE_MECHANISMS)
         print(f"[bootstrap] Core-mechanisms figure saved to: {fig_core_out}")
+        fig_core_no_fptd_out = os.path.join(outdir, f"{fig_base}_core_no_fptd{fig_ext}")
+        _save_figure(summary_df, names, fig_core_no_fptd_out, mechanism_filter=CORE_NO_FPTD_MECHANISMS)
+        print(f"[bootstrap] Core-no-fptd figure saved to: {fig_core_no_fptd_out}")
         return
 
     # ── 1. Load all original datasets ────────────────────────────────────────
@@ -369,6 +375,9 @@ def run_bootstrap(args: argparse.Namespace) -> None:
     fig_core_out = os.path.join(outdir, f"{fig_base}_core{fig_ext}")
     _save_figure(summary_df, names, fig_core_out, mechanism_filter=CORE_MECHANISMS)
     print(f"[bootstrap] Core-mechanisms figure saved to: {fig_core_out}")
+    fig_core_no_fptd_out = os.path.join(outdir, f"{fig_base}_core_no_fptd{fig_ext}")
+    _save_figure(summary_df, names, fig_core_no_fptd_out, mechanism_filter=CORE_NO_FPTD_MECHANISMS)
+    print(f"[bootstrap] Core-no-fptd figure saved to: {fig_core_no_fptd_out}")
 
 
 def _aggregate_results(

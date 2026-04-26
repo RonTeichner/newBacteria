@@ -1703,7 +1703,7 @@ def plot_per_cell_ll_overlay_dataset_level(
         # core-5 per-dataset overlay: sizer, adder, lfc, fptd, and baseline
         _core5_arrays = [x for x in [per_s, per_a, per_lfc if per_lfc is not None else np.array([], dtype=float), per_fptd_ds, per_baseline_ds] if x.size > 0]
         if _core5_arrays:
-            core5_xlim = (-1.0, 1.5)
+            core5_xlim = (-1.0, float(np.max([a.max() for a in _core5_arrays])))
             fig5, (ax5_pdf, ax5_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
             _hist_range5 = tuple(core5_xlim)
@@ -1754,6 +1754,56 @@ def plot_per_cell_ll_overlay_dataset_level(
             fig5.tight_layout(rect=[0, 0.02, 1, 0.92])
             fig5.savefig(os.path.join(out_dir, "per_cell_ll_pdf_cdf_overlay_core5.png"), dpi=dpi)
             plt.close(fig5)
+
+        # core-5 no-fptd per-dataset overlay: adder, sizer, lfc, baseline only
+        _core5nf_arrays = [x for x in [per_s, per_a, per_lfc if per_lfc is not None else np.array([], dtype=float), per_baseline_ds] if x.size > 0]
+        if _core5nf_arrays:
+            core5nf_xlim = (-1.0, float(np.max([a.max() for a in _core5nf_arrays])))
+            fig5nf, (ax5nf_pdf, ax5nf_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
+
+            _hist_range5nf = tuple(core5nf_xlim)
+            if per_s.size:
+                ax5nf_pdf.hist(per_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={per_s.size})", range=_hist_range5nf)
+            if per_a.size:
+                ax5nf_pdf.hist(per_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={per_a.size})", range=_hist_range5nf)
+            if per_lfc is not None and per_lfc.size:
+                ax5nf_pdf.hist(per_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={per_lfc.size})", range=_hist_range5nf)
+            if per_baseline_ds.size:
+                ax5nf_pdf.hist(per_baseline_ds, bins=bins, density=True, alpha=0.45, color="black", label=f"baseline (n={per_baseline_ds.size})", range=_hist_range5nf)
+            ax5nf_pdf.set_title("Per-cell log-likelihood PDF (overlay) — adder / sizer / lfc / baseline")
+            ax5nf_pdf.set_xlabel("per-cycle log-likelihood contribution")
+            ax5nf_pdf.set_ylabel("density")
+            ax5nf_pdf.grid(alpha=0.25, linestyle="--")
+            ax5nf_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+            ax5nf_pdf.legend(frameon=False)
+
+            if per_s.size:
+                xs, ys = _ecdf(per_s)
+                ax5nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer")
+            if per_a.size:
+                xs, ys = _ecdf(per_a)
+                ax5nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="adder")
+            if per_lfc is not None and per_lfc.size:
+                xs, ys = _ecdf(per_lfc)
+                ax5nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
+            if per_baseline_ds.size:
+                xs, ys = _ecdf(per_baseline_ds)
+                ax5nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
+            ax5nf_cdf.set_title("Per-cell log-likelihood CDF (overlay) — adder / sizer / lfc / baseline")
+            ax5nf_cdf.set_xlabel("per-cycle log-likelihood contribution")
+            ax5nf_cdf.set_ylabel("CDF")
+            ax5nf_cdf.set_ylim(-0.02, 1.02)
+            ax5nf_cdf.grid(alpha=0.25, linestyle="--")
+            ax5nf_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+            ax5nf_cdf.legend(frameon=False)
+
+            ax5nf_pdf.set_xlim(*core5nf_xlim)
+            ax5nf_cdf.set_xlim(*core5nf_xlim)
+
+            fig5nf.suptitle(f"{ds_name} — per-cycle LL overlay [adder/sizer/lfc/baseline] (include_initial={include_initial})", fontsize=13)
+            fig5nf.tight_layout(rect=[0, 0.02, 1, 0.92])
+            fig5nf.savefig(os.path.join(out_dir, "per_cell_ll_pdf_cdf_overlay_core5_no_fptd.png"), dpi=dpi)
+            plt.close(fig5nf)
 
     # pooled overlay
     pooled_dir = os.path.join(save_dir, "POOLED")
@@ -1919,6 +1969,53 @@ def plot_per_cell_ll_overlay_dataset_level(
         fig4.tight_layout(rect=[0, 0.02, 1, 0.92])
         fig4.savefig(os.path.join(pooled_dir, "per_cell_ll_pdf_cdf_overlay_core4_POOLED.png"), dpi=dpi)
         plt.close(fig4)
+
+    # core-4 no-fptd POOLED overlay: adder, sizer, lfc, baseline only
+    core4nf_union = np.concatenate([x for x in [pooled_s, pooled_a, pooled_lfc, pooled_baseline_arr] if x.size > 0]) if (pooled_s.size or pooled_a.size or pooled_lfc.size or pooled_baseline_arr.size) else np.array([], dtype=float)
+
+    if core4nf_union.size:
+        core4nf_xlim = (-1.0, 1.5)
+        fig4nf, (ax4nf_pdf, ax4nf_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
+
+        _hist_range4nf = tuple(core4nf_xlim)
+        ax4nf_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={pooled_s.size})", range=_hist_range4nf)
+        ax4nf_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={pooled_a.size})", range=_hist_range4nf)
+        if pooled_lfc.size:
+            ax4nf_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})", range=_hist_range4nf)
+        if pooled_baseline_arr.size:
+            ax4nf_pdf.hist(pooled_baseline_arr, bins=bins, density=True, alpha=0.45, color="black", label=f"baseline (n={pooled_baseline_arr.size})", range=_hist_range4nf)
+        ax4nf_pdf.set_title("POOLED per-cell LL PDF (overlay) — adder / sizer / lfc / baseline")
+        ax4nf_pdf.set_xlabel("per-cycle log-likelihood contribution")
+        ax4nf_pdf.set_ylabel("density")
+        ax4nf_pdf.grid(alpha=0.25, linestyle="--")
+        ax4nf_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+        ax4nf_pdf.legend(frameon=False)
+
+        xs, ys = _ecdf(pooled_s)
+        ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer")
+        xs, ys = _ecdf(pooled_a)
+        ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="adder")
+        if pooled_lfc.size:
+            xs, ys = _ecdf(pooled_lfc)
+            ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
+        if pooled_baseline_arr.size:
+            xs, ys = _ecdf(pooled_baseline_arr)
+            ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
+        ax4nf_cdf.set_title("POOLED per-cell LL CDF (overlay) — adder / sizer / lfc / baseline")
+        ax4nf_cdf.set_xlabel("per-cycle log-likelihood contribution")
+        ax4nf_cdf.set_ylabel("CDF")
+        ax4nf_cdf.set_ylim(-0.02, 1.02)
+        ax4nf_cdf.grid(alpha=0.25, linestyle="--")
+        ax4nf_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
+        ax4nf_cdf.legend(frameon=False)
+
+        ax4nf_pdf.set_xlim(*core4nf_xlim)
+        ax4nf_cdf.set_xlim(*core4nf_xlim)
+
+        fig4nf.suptitle(f"POOLED — per-cycle LL overlay [adder/sizer/lfc/baseline] (include_initial={include_initial})", fontsize=13)
+        fig4nf.tight_layout(rect=[0, 0.02, 1, 0.92])
+        fig4nf.savefig(os.path.join(pooled_dir, "per_cell_ll_pdf_cdf_overlay_core4_POOLED_no_fptd.png"), dpi=dpi)
+        plt.close(fig4nf)
 
     return save_dir
 
@@ -4578,6 +4675,34 @@ def plot_model_comparison(df: pd.DataFrame, plot_dir: str, ll_percentile: float 
         fig_a2.tight_layout()
         fig_a2.savefig(os.path.join(plot_dir, "ll_grouped_bar_core.png"), dpi=dpi, bbox_inches="tight")
         plt.close(fig_a2)
+
+    _core_no_fptd_list = ["sizer", "adder", "lfc", "baseline"]
+    _core_no_fptd_present = [m for m in _core_no_fptd_list if m in _present_models]
+    if _core_no_fptd_present:
+        _cnf_indices = [_present_models.index(m) for m in _core_no_fptd_present]
+        _cnf_matrix = _ll_matrix[:, _cnf_indices]
+        _n_cnf = len(_core_no_fptd_present)
+        _bar_width_cnf = 0.8 / _n_cnf
+        fig_a3, ax_a3 = plt.subplots(figsize=(max(10, _n_ds * 1.2), 5))
+        for i, m in enumerate(_core_no_fptd_present):
+            _vals_cnf = _cnf_matrix[:, i]
+            _offsets_cnf = _x - 0.4 + _bar_width_cnf * (i + 0.5)
+            ax_a3.bar(_offsets_cnf, _vals_cnf, width=_bar_width_cnf * 0.9, label=m, color=_model_colors[m])
+        ax_a3.set_xticks(_x)
+        ax_a3.set_xticklabels(_datasets, rotation=45, ha="right", fontsize=8)
+        ax_a3.set_xlabel("Dataset")
+        ax_a3.set_ylabel(_ll_label)
+        ax_a3.set_title(f"Dataset-level {_ll_label} by model (adder / sizer / lfc / baseline)")
+        ax_a3.legend(
+            bbox_to_anchor=(1.02, 1.0),
+            loc="upper left",
+            borderaxespad=0.0,
+            frameon=False,
+        )
+        ax_a3.grid(alpha=0.25, linestyle="--", axis="y")
+        fig_a3.tight_layout()
+        fig_a3.savefig(os.path.join(plot_dir, "ll_grouped_bar_core_no_fptd.png"), dpi=dpi, bbox_inches="tight")
+        plt.close(fig_a3)
 
     # ------------------------------------------------------------------ #
     # Figure B – ΔLL heatmap                                             #
