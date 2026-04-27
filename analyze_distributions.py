@@ -64,6 +64,8 @@ Examples:
     parser.add_argument("--mlp_train_mode", type=str, default="nll",
                     choices=["nll", "w1"],
                     help="MLP training method: 'nll' (negative log-likelihood on FPT samples, default) or 'w1' (W1 distance on gengamma params).")
+    parser.add_argument("--analysisFolderName", type=str, default="distribution_analysis_results")
+    
 
 
     args = parser.parse_args()
@@ -84,13 +86,13 @@ Examples:
 
     results = {}
     for mechanism in mechanisms:
-        dirs = create_output_directories(mechanism)
+        dirs = create_output_directories(mechanism, args.analysisFolderName)
         all_csv_file = os.path.join(dirs['mechanism'], 'all_samples_all_distributions.csv')
         if not(args.forceRecomputeAll) and os.path.exists(all_csv_file):
             print(f'{all_csv_file} already exists')
             results[mechanism] = None
         else:
-            result = analyze_mechanism(mechanism, args.n_samples, args.max_plots, args.onlyGenGamma)
+            result = analyze_mechanism(mechanism, args.n_samples, args.max_plots, args.onlyGenGamma, args.analysisFolderName)
             if result is not None:
                 results[mechanism] = result
 

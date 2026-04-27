@@ -13,13 +13,12 @@ import json
 import warnings
 warnings.filterwarnings('ignore')
 
-from main_func import FPTDDataset, get_FTPD_bins
+from main_func import FPTDDataset
 from distribution_utils import DistributionFitter, compute_summary_statistics
 
 
-def create_output_directories(mechanism):
+def create_output_directories(mechanism, base_dir):
     """Create directory structure for results"""
-    base_dir = 'distribution_analysis_results'
     mechanism_dir = os.path.join(base_dir, mechanism)
     plots_dir = os.path.join(mechanism_dir, 'sample_plots')
 
@@ -151,7 +150,7 @@ def flatten_sample_to_csv_row(sample_idx, theta_dict, fit_results):
     return row
 
 
-def analyze_mechanism(mechanism, n_samples=100, max_plots=10, onlyGenGamma=False):
+def analyze_mechanism(mechanism, n_samples=100, max_plots=10, onlyGenGamma=False, analysisFolderName='distribution_analysis_results'):
     """
     Analyze distribution fits for a single mechanism
 
@@ -168,12 +167,12 @@ def analyze_mechanism(mechanism, n_samples=100, max_plots=10, onlyGenGamma=False
     print(f"{'='*60}\n")
 
     # Create output directories
-    dirs = create_output_directories(mechanism)
+    dirs = create_output_directories(mechanism, analysisFolderName)
 
     # Load training data
     print(f"Loading {mechanism} training data...")
     try:
-        training_data = FPTDDataset(mechanism, 'train')
+        training_data = FPTDDataset(mechanism, 'train', analysisFolderName)
         print(f"✓ Loaded dataset with {len(training_data)} samples")
         print(f"  Each sample contains {training_data.FTPs_list[0].shape[0]} FPTs")
     except Exception as e:

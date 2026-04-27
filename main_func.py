@@ -41,7 +41,7 @@ class FPTDTestDataset(Dataset):
 
     def __getitem__(self, idx):
         
-        params, hist, FTPs = rand_FTPD_wrapper(self.csv_path, self.batch_size, self.mechanismType)
+        params, hist, FTPs = rand_FTPD_wrapper(self.batch_size, self.mechanismType)
         
         return params, torch.tensor(hist, dtype=torch.float)
 
@@ -250,54 +250,20 @@ def compute_dynamic_maxT_from_csv(
     return float(np.quantile(T_row, quantile))
 
 class FPTDDataset(Dataset):
-    def __init__(self, mechanismType, datasetType):
+    def __init__(self, mechanismType, datasetType, analysisFolderName):
         self.mechanismType = mechanismType
         self.batch_size = 100000
-        self.sdeRes = "exact_ou"   # informational only now
+        self.analysisFolderName = analysisFolderName
         
 
         if datasetType == "validation":
-            self.cache_filename = f"{mechanismType}_validationData.pkl"
+            self.cache_filename = self.analysisFolderName + '/' + f"{mechanismType}_validationData.pkl"
             self.datasetSize = 20000
         elif datasetType == "train":
-            self.cache_filename = f"{mechanismType}_trainData.pkl"
+            self.cache_filename = self.analysisFolderName + '/' + f"{mechanismType}_trainData.pkl"
             self.datasetSize = 20000
         else:
             raise ValueError("datasetType must be 'train' or 'validation'")
-
-        self.csv_path_sizer = '/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/datasets_theta_u_estimates_dimensionless_sizer.csv'
-        self.csv_path_adder = '/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/datasets_analysis/datasets_theta_u_estimates_dimensionless_adder.csv'
-        
-        if mechanismType == 'sizer':
-            self.csv_path = self.csv_path_sizer
-        elif mechanismType == 'adder':
-            self.csv_path = self.csv_path_adder
-     
-        self.maxT_sizer = compute_dynamic_maxT_from_csv(
-            self.csv_path_sizer,
-            'sizer',
-            sizer_xb_frac=(0.3, 0.7),    # matches your sampler in draw_param_set_from_csv
-            adder_xb_lim=(0.2, 2.0),     # matches your sampler in draw_param_set_from_csv
-            m_sigma=2.5,                 # 2.5σ target
-            relax_mult=6.0,              # 6τ buffer
-            quantile=0.98,               # 98th percentile across datasets
-            alpha_fallback=1.0           # safe default if gamma params missing
-        )
-        
-        self.maxT_adder = compute_dynamic_maxT_from_csv(
-            self.csv_path_adder,
-            'adder',
-            sizer_xb_frac=(0.3, 0.7),    # matches your sampler in draw_param_set_from_csv
-            adder_xb_lim=(0.2, 2.0),     # matches your sampler in draw_param_set_from_csv
-            m_sigma=2.5,                 # 2.5σ target
-            relax_mult=6.0,              # 6τ buffer
-            quantile=0.98,               # 98th percentile across datasets
-            alpha_fallback=1.0           # safe default if gamma params missing
-        )
-        
-        # NEW:
-        self.maxT = np.max([self.maxT_sizer, self.maxT_adder])
-        self.minT = 0.2
 
         chunk_size = 1024#64  # checkpoint every 64 samples
 
@@ -322,9 +288,7 @@ class FPTDDataset(Dataset):
                     print(f"{datasetType}: generating {i}/{self.datasetSize}")
 
                 params, hist, FTPs = rand_FTPD_wrapper(
-                    self.csv_path,
-                    self.batch_size, self.mechanismType,
-                    sdeRes="exact_ou", maxT=self.maxT, minT=self.minT
+                    self.batch_size, self.mechanismType
                 )
                 params_list.append(params)
                 hist_list.append(torch.tensor(hist, dtype=torch.float))
@@ -386,7 +350,7 @@ class FPTDDataset_torchsde(Dataset):
             for i in range(self.datasetSize):
                 print(datasetType + f': staring {i} out of {self.datasetSize}')
                 
-                params, hist, FTPs = rand_FTPD_wrapper(self.csv_path, self.batch_size, self.mechanismType, sdeRes=self.sdeRes, maxT=self.maxT)
+                params, hist, FTPs = rand_FTPD_wrapper(self.batch_size, self.mechanismType)
                 
                 params_list.append(params)
                 hist_list.append(torch.tensor(hist, dtype=torch.float))
@@ -769,181 +733,59 @@ def get_divisionTime(xb, t_xb, cs, ts, gamma_shape, gamma_scale, mechanismType, 
 
 
 def draw_param_set_from_csv(
-    csv_path: str,
     mechanism_input: str,
     rng: Optional[np.random.Generator] = None,
-    # x_b draw settings
     sizer_xb_frac: Tuple[float, float] = (0.3, 0.7),
-    adder_xb_lim: Tuple[float, float] = (0.2, 2.0),
-    # parameter sampling policy
-    prefer_bootstrap_bounds: bool = True,
 ) -> Dict[str, Any]:
     """
-    Draw a single parameter set (u0, xb, alpha, theta_u) from a dataset-level CSV
-    (e.g., datasets_theta_u_estimates_dimensionless_sizer.csv).
+    Draw a single parameter set (u0, xb, alpha, theta_u).
 
     Mechanics
     ---------
-    1) Filter to rows with hypothesis == mechanism ('sizer'|'adder').
-    2) Uniformly pick one dataset row (you have one row per dataset per mechanism).
-    3) Sample (mu, tau, sigma) using, in order of preference:
-         - bootstrap bounds (mu_boot_*, tau_boot_*, sigma_boot_*) if present,
-         - else profile-likelihood CI (mu_ci_*, tau_ci_*, sigma_ci_*),
-         - else the point estimate (*_hat).
-       We sample mu ~ Uniform, tau ~ LogUniform, sigma ~ LogUniform.
-    4) Sample u0 ~ Normal(mu, sigma^2) (retry to keep u0>0).
-    5) Sample alpha ~ Gamma(gamma_shape_hat, gamma_scale_hat) if available.
-    6) Sample xb by the mechanism-specific uniform rule you specified.
+    1) Sample mu ~ Uniform(0.9, 1.1), tau ~ Uniform(0.1, 8.0),
+       sigma ~ Uniform(0.075, 0.3) from fixed bounds.
+    2) Sample u0 ~ Normal(mu, sigma) with positivity retries.
+    3) Sample alpha ~ Uniform(0.2, 1.2).
+    4) Sample xb by the mechanism-specific uniform rule.
 
     Parameters
     ----------
-    csv_path : str
-        Path to dataset-level estimates CSV.
-    mechanism : {'sizer','adder'}
-        Mechanism to condition on.
+    mechanism_input : {'sizer', 'adder'}
+        Mechanism to condition on (affects u0/xb scaling for adder).
     rng : np.random.Generator or None
         Random generator (np.random.default_rng() used if None).
     sizer_xb_frac : (float, float)
         For 'sizer': draw xb ~ Uniform(f_lo*u0, f_hi*u0).
-    adder_xb_lim : (float, float)
-        For 'adder': interpret u0 as previous added size; set
-          prev_xd_min = xb_lim[0] + u0, prev_xd_max = xb_lim[1] + u0,
-          and draw xb ~ Uniform(prev_xd_min, prev_xd_max).
-    prefer_bootstrap_bounds : bool
-        If True, use *_boot_low/high when present; otherwise use *_ci_low/high.
+        For 'adder': same fractions applied with an additional scale factor.
 
     Returns
     -------
     out : dict with keys
-      - 'dataset', 'mechanism'
+      - 'mechanism'
       - 'theta_u' = (mu, tau, sigma)
       - 'u0', 'xb', 'alpha'
-      - optional passthrough: 'U0','T0','units'
-      - provenance: 'mu_source','tau_source','sigma_source' in {'boot','ci','hat'}.
     """
-    mechanism = 'sizer'#str(mechanism).lower()
+    mechanism = 'sizer'
     if mechanism_input not in ("sizer", "adder"):
         raise ValueError("mechanism must be 'sizer' or 'adder'")
 
     rng = rng if rng is not None else np.random.default_rng()
 
-    # ---------- load and filter ----------
-    df = pd.read_csv(csv_path)
-    required_cols = ["dataset", "hypothesis", "mu_hat", "tau_hat", "sigma_hat"]
-    miss = [c for c in required_cols if c not in df.columns]
-    if miss:
-        raise ValueError(f"CSV missing required columns: {miss}")
-
-    sub = df[df["hypothesis"].astype(str).str.lower() == mechanism].copy()
-    if len(sub) == 0:
-        raise ValueError(f"No rows with hypothesis='{mechanism}' in {csv_path}")
-
-    # Uniformly pick a dataset row (you have one row per dataset per mechanism)
-    row = sub.sample(n=1, random_state=None).iloc[0]
-    
-    # after selecting `row` from the mechanism subset:
-    row_for_tau = row
-    
-    if mechanism == "adder":
-        # try to use the matching dataset's sizer row for tau
-        sizer_candidates = df[
-            (df["hypothesis"].astype(str).str.lower() == "sizer") &
-            (df["dataset"].astype(str) == str(row["dataset"]))
-        ]
-        if len(sizer_candidates) > 0:
-            row_for_tau = sizer_candidates.iloc[0]   # same dataset, sizer hypothesis
-
-    # ---------- helpers for sampling from bounds ----------
-    def _finite_pos(x):  # finite & > 0
-        return np.isfinite(x) and (x > 0)
-
-
-    def _choose_bounds_from_row(r, name: str, pos_only: bool) -> tuple[float, float, str]:
-        # prefer bootstrap bounds
-        if prefer_bootstrap_bounds:
-            lo_key, hi_key = f"{name}_boot_low", f"{name}_boot_high"
-            if lo_key in r and hi_key in r:
-                lo, hi = float(r[lo_key]), float(r[hi_key])
-                ok = np.isfinite(lo) and np.isfinite(hi) and (hi > lo)
-                if pos_only:
-                    ok = ok and (lo > 0) and (hi > 0)
-                if ok:
-                    return lo, hi, "boot"
-    
-        # then CI bounds
-        lo_key, hi_key = f"{name}_ci_low", f"{name}_ci_high"
-        if lo_key in r and hi_key in r:
-            lo, hi = float(r[lo_key]), float(r[hi_key])
-            ok = np.isfinite(lo) and np.isfinite(hi) and (hi > lo)
-            if pos_only:
-                ok = ok and (lo > 0) and (hi > 0)
-            if ok:
-                return lo, hi, "ci"
-    
-        # fallback to hat
-        hat = float(r[f"{name}_hat"])
-        if pos_only and not (np.isfinite(hat) and hat > 0):
-            hat = abs(hat) if np.isfinite(hat) else 1.0
-        return hat, hat, "hat"
-
-
-    # Compute (mu_lo, mu_hi, mu_src) for every row in `sub`
-    mu_bounds = sub.apply(
-        lambda r: _choose_bounds_from_row(r, "mu", pos_only=False),
-        axis=1,
-        result_type="expand"
-    )
-    mu_bounds.columns = ["mu_lo", "mu_hi", "mu_src"]
-    
-    # Attach bounds back to sub if you want to inspect later
-    sub = sub.join(mu_bounds)
-    
-    # Global min/max across all rows
-    mu_lo_global = 0.9#sub["mu_lo"].min()
-    mu_hi_global = 1.1#sub["mu_hi"].max()
-    
-    mu_diff = np.max([np.abs(1-mu_lo_global), np.abs(1-mu_hi_global)])
-    mu_lo_global, mu_hi_global = 1-mu_diff, 1+mu_diff
-
-    # mu from original mechanism row
-    #mu_lo, mu_hi, mu_src = _choose_bounds_from_row(row, "mu", pos_only=False)
+    # ---------- sample (mu, tau, sigma) from fixed bounds ----------
+    mu_lo_global, mu_hi_global = 0.9, 1.1
+    mu_diff = np.max([np.abs(1 - mu_lo_global), np.abs(1 - mu_hi_global)])
+    mu_lo_global, mu_hi_global = 1 - mu_diff, 1 + mu_diff
     mu = mu_lo_global if mu_lo_global == mu_hi_global else float(rng.uniform(mu_lo_global, mu_hi_global))
-    
-    # tau from row_for_tau (sizer row if mechanism==adder)
-    tau_bounds = sub.apply(
-        lambda r: _choose_bounds_from_row(r, "tau", pos_only=True),
-        axis=1,
-        result_type="expand"
-    )
-    tau_bounds.columns = ["tau_lo", "tau_hi", "tau_src"]
-    
-    # Attach bounds back to sub if you want to inspect later
-    sub = sub.join(tau_bounds)
-    
-    # Global min/max across all rows
-    tau_lo_global = 0.1#sub["tau_lo"].min()
-    tau_hi_global = 8.0#sub["tau_hi"].max()
+
+    tau_lo_global, tau_hi_global = 0.1, 8.0
     tau = tau_lo_global if tau_lo_global == tau_hi_global else float(rng.uniform(tau_lo_global, tau_hi_global))
-    
-    # sigma from original mechanism row (or also from sizer if you want)
-    sigma_bounds = sub.apply(
-        lambda r: _choose_bounds_from_row(r, "sigma", pos_only=True),
-        axis=1,
-        result_type="expand"
-    )
-    sigma_bounds.columns = ["sigma_lo", "sigma_hi", "sigma_src"]
-    
-    # Attach bounds back to sub if you want to inspect later
-    sub = sub.join(sigma_bounds)
-    
-    # Global min/max across all rows
-    sigma_lo_global = 0.075#sub["sigma_lo"].min()
-    sigma_hi_global = 0.3#sub["sigma_hi"].max()
+
+    sigma_lo_global, sigma_hi_global = 0.075, 0.3
     sigma = sigma_lo_global if sigma_lo_global == sigma_hi_global else float(rng.uniform(sigma_lo_global, sigma_hi_global))
 
     theta_u = (mu, tau, sigma)
 
-    # ---------- sample u0 ~ N(mu, sigma^2) with positivity retries ----------
+    # ---------- sample u0 ~ N(mu, sigma) with positivity retries ----------
     u0 = float(rng.normal(loc=mu, scale=max(sigma, 1e-12)))
     tries = 0
     if mechanism == "sizer":
@@ -956,16 +798,8 @@ def draw_param_set_from_csv(
     if u0 <= 0:
         u0 = abs(u0) if u0 != 0 else abs(mu) if mu != 0 else abs(sigma)
 
-    # ---------- sample alpha ~ Gamma(shape, scale) if available ----------
-    if {"gamma_shape_hat", "gamma_scale_hat"} <= set(sub.columns):
-        k_hat = float(row["gamma_shape_hat"])
-        th_hat = float(row["gamma_scale_hat"])
-        if np.isfinite(k_hat) and np.isfinite(th_hat) and k_hat > 0 and th_hat > 0:
-            alpha = float(rng.gamma(shape=k_hat, scale=th_hat))
-        else:
-            alpha = float("nan")
-    else:
-        alpha = float("nan")
+    # ---------- sample alpha ~ Uniform(0.2, 1.2) ----------
+    alpha = float(rng.uniform(0.2, 1.2))
 
     # ---------- sample x_b by mechanism ----------
     if mechanism == "sizer":
@@ -974,49 +808,41 @@ def draw_param_set_from_csv(
         xb = float(rng.uniform(lo, hi))
     else:
         tries = 0
-        xb = 0.5*u0_min_thr - 1e-9
-        while xb < 0.5*u0_min_thr and tries < 100:
+        xb = 0.5 * u0_min_thr - 1e-9
+        while xb < 0.5 * u0_min_thr and tries < 100:
             tries += 1
             f_lo, f_hi = sizer_xb_frac
-            lo, hi = min(f_lo, f_hi) * 1.9*u0, max(f_lo, f_hi) * 2.1*u0
-            xb = 0.5*float(rng.uniform(lo, hi))
+            lo, hi = min(f_lo, f_hi) * 1.9 * u0, max(f_lo, f_hi) * 2.1 * u0
+            xb = 0.5 * float(rng.uniform(lo, hi))
             if tries > 95:
                 print(f'tries = {tries}: mu = {mu}, tau = {tau}, sigma = {sigma}, alpha = {alpha}, u0 = {u0}, xb = {xb}')
             if tries == 100:
                 xb = u0
                 print('adder mechanism: setting xb = u0')
-        
+
     if mechanism_input == 'adder':
-        #print(f'mu = {mu}, sigma = {sigma}, u0 = {u0}, mu_src = {mu_src}, sig_src = {sig_src}')
-        mu = 0.5*mu
-        sigma = 0.5*sigma
-        u0 = 0.5*u0
-        #mu_src = 0.5*mu_src
-        #sig_src = 0.5*sig_src
+        mu = 0.5 * mu
+        sigma = 0.5 * sigma
+        u0 = 0.5 * u0
 
     out = {
-        "dataset": str(row["dataset"]),
         "mechanism": mechanism,
         "theta_u": (mu, tau, sigma),
         "u0": u0,
         "xb": xb,
         "alpha": alpha,
-        "gamma_shape": k_hat,
-        "gamma_scale": th_hat
     }
-    for k in ("U0", "T0", "units"):
-        if k in row.index:
-            out[k] = row[k]
+
     return out
 
-def calc_FTPD_wrapper(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=None, mechanismType=None, sdeRes='adaptive', generator=None, return_u=False, track_indices=None):
+def calc_FTPD_wrapper(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=None, mechanismType=None, generator=None, return_u=False, track_indices=None):
     
     
-    outputList = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=query_T, mechanismType=mechanismType, sdeRes=sdeRes, generator=generator, return_u=return_u, track_indices=track_indices)
+    outputList = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=query_T, mechanismType=mechanismType, generator=generator, return_u=return_u, track_indices=track_indices)
     
     while len(outputList) == 1:
         currentGenTime = outputList[0]
-        outputList = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=query_T, mechanismType=mechanismType, sdeRes=sdeRes, nMinPerGeneration=currentGenTime*1.5, noRecursion=True, generator=generator, return_u=return_u, track_indices=track_indices)
+        outputList = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=query_T, mechanismType=mechanismType, nMinPerGeneration=currentGenTime*1.5, noRecursion=True, generator=generator, return_u=return_u, track_indices=track_indices)
         if len(outputList) > 1:
             break
         
@@ -1029,7 +855,7 @@ def calc_FTPD_wrapper(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=N
 def calc_FTPD_torchsde(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=None, mechanismType=None, sdeRes='adaptive', nMinPerGeneration=360, noRecursion=False):
     
     if not noRecursion:
-        r_observations_sizer, r_observations_adder, _, _, _, _, _, _, _, _, _ = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, 250, query_T=query_T, mechanismType=mechanismType, sdeRes=sdeRes, nMinPerGeneration=360, noRecursion=True)
+        r_observations_sizer, r_observations_adder, _, _, _, _, _, _, _, _, _ = calc_FTPD(u0, xb, alpha, mu_u, sigma_u, tau_u, 250, query_T=query_T, mechanismType=mechanismType, nMinPerGeneration=360, noRecursion=True)
         if mechanismType == 'sizer':
             T_max = r_observations_sizer[:,0,3].max()
         elif mechanismType == 'adder':
@@ -1133,7 +959,7 @@ def calc_FTPD_torchsde(u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size, query_T=
 
 def calc_FTPD(
     u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size,
-    query_T=None, mechanismType=None, sdeRes='adaptive',
+    query_T=None, mechanismType=None, 
     nMinPerGeneration=360, noRecursion=False, generator=None, return_u=False, track_indices=None
 ):
     # Keep your recursion logic (to extend the horizon if some paths don't cross)
@@ -1141,7 +967,7 @@ def calc_FTPD(
         r_obs_sizer, r_obs_adder, *_ = calc_FTPD(
             u0, xb, alpha, mu_u, sigma_u, tau_u, 250,
             query_T=query_T, mechanismType=mechanismType,
-            sdeRes=sdeRes, nMinPerGeneration=360, noRecursion=True, generator=None, return_u=False, track_indices=None
+            nMinPerGeneration=360, noRecursion=True, generator=None, return_u=False, track_indices=None
         )
         if mechanismType == 'sizer':
             T_max = r_obs_sizer[:, 0, 3].max()
@@ -1240,16 +1066,19 @@ def get_FTPD_bins():
     #return np.arange(0, 360 + 0.5, 0.5)
     return np.linspace(0, 2.5, 250)
 
-def rand_FTPD_wrapper(csv_path, batch_size, mechanismType, sdeRes='adaptive', maxT=np.inf, minT=0):
+def rand_FTPD_wrapper(batch_size, mechanismType):
+    
+    minT = 0.2
+    maxT = 3.0
     obtained_minT = maxT
     while np.logical_or(obtained_minT >= maxT, obtained_minT <= minT):
-        params, hist, obtained_minT, FTPs = rand_FTPD(csv_path, batch_size, mechanismType, sdeRes)
+        params, hist, obtained_minT, FTPs = rand_FTPD(batch_size, mechanismType)
     
     return params, hist, FTPs
 
-def rand_FTPD(csv_path, batch_size, mechanismType, sdeRes):
-    
-    sampled_params = draw_param_set_from_csv(csv_path, mechanismType)
+def rand_FTPD(batch_size, mechanismType):
+
+    sampled_params = draw_param_set_from_csv(mechanismType)
     
     
     # 1) Build a params dict (if you need it elsewhere)
@@ -1281,7 +1110,7 @@ def rand_FTPD(csv_path, batch_size, mechanismType, sdeRes):
     hist_sizer, bin_edges_sizer, hist_adder, bin_edges_adder, \
     f_T_sizer, f_T_adder = calc_FTPD_wrapper(
         u0, xb, alpha, mu_u, sigma_u, tau_u, batch_size,
-        mechanismType=mechanismType, sdeRes=sdeRes
+        mechanismType=mechanismType
     )
     
     if mechanismType == 'sizer':
