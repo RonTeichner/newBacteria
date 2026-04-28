@@ -3570,6 +3570,14 @@ def plot_pooled_dataset_overview(
             else:
                 pooled[mech][key] = np.array([], dtype=float)
 
+    # Determine whether the third row (GT parameters) has any data
+    row3_has_data = any(
+        pooled[mech][key].size > 0 and np.any(np.isfinite(pooled[mech][key]))
+        for mech in pooled
+        for key in ("gt_mu_u", "gt_sigma_u", "gt_tau_u")
+    )
+    show_legend = row3_has_data
+
     def _clip(arr, q=clip_quantiles):
         arr = arr[np.isfinite(arr)]
         if arr.size < 2:
@@ -3599,21 +3607,22 @@ def plot_pooled_dataset_overview(
                     label=mech.capitalize())
         if not has_data:
             ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        ax.set_xlabel(xlabel, fontsize=10)
-        ax.set_ylabel("Density", fontsize=10)
+        ax.set_title(title, fontsize=14, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=13)
+        ax.set_ylabel("Density", fontsize=13)
         ax.grid(True, alpha=0.3)
-        ax.legend(loc="best", fontsize=8)
-        # Stats annotations
-        text_y = 0.97
-        for mech in mechs:
-            raw = pooled[mech][key]
-            raw = raw[np.isfinite(raw)]
-            lbl = _stats_label(raw, mech.capitalize())
-            ax.text(0.02, text_y, lbl, transform=ax.transAxes, fontsize=7,
-                    verticalalignment="top",
-                    bbox=dict(boxstyle="round", facecolor=colors[mech], alpha=0.2))
-            text_y -= 0.12
+        if show_legend:
+            ax.legend(loc="best", fontsize=11)
+            # Stats annotations
+            text_y = 0.97
+            for mech in mechs:
+                raw = pooled[mech][key]
+                raw = raw[np.isfinite(raw)]
+                lbl = _stats_label(raw, mech.capitalize())
+                ax.text(0.02, text_y, lbl, transform=ax.transAxes, fontsize=10,
+                        verticalalignment="top",
+                        bbox=dict(boxstyle="round", facecolor=colors[mech], alpha=0.2))
+                text_y -= 0.12
 
     def _cdf_panel(ax, key, title, xlabel, *, mechs=("sizer", "adder", "unknown")):
         for mech in mechs:
@@ -3624,12 +3633,13 @@ def plot_pooled_dataset_overview(
             x = np.sort(_clip(raw))
             y = np.arange(1, x.size + 1) / x.size
             ax.plot(x, y, label=mech.capitalize(), color=colors[mech], linewidth=2)
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        ax.set_xlabel(xlabel, fontsize=10)
-        ax.set_ylabel("Cumulative Probability", fontsize=10)
+        ax.set_title(title, fontsize=14, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=13)
+        ax.set_ylabel("Cumulative Probability", fontsize=13)
         ax.set_ylim([0, 1.02])
         ax.grid(True, alpha=0.3)
-        ax.legend(loc="lower right", fontsize=8)
+        if show_legend:
+            ax.legend(loc="lower right", fontsize=11)
 
     def _scatter2d_panel(ax, key_x, key_y, title, xlabel, ylabel, *, mechs=("sizer", "adder", "unknown")):
         """2-D density panel: hexbin per mechanism, overlaid with transparency."""
@@ -3652,13 +3662,16 @@ def plot_pooled_dataset_overview(
             ), label=mech.capitalize(), mincnt=1)
         if not has_data:
             ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        ax.set_xlabel(xlabel, fontsize=10)
-        ax.set_ylabel(ylabel, fontsize=10)
+        ax.set_title(title, fontsize=14, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=13)
+        ax.set_ylabel(ylabel, fontsize=13)
         ax.grid(True, alpha=0.3)
-        ax.legend(loc="best", fontsize=8)
+        if show_legend:
+            ax.legend(loc="best", fontsize=11)
 
-    fig, axes = plt.subplots(3, 3, figsize=(21, 15))
+    n_rows = 3 if row3_has_data else 2
+    fig_height = 15 if row3_has_data else 10
+    fig, axes = plt.subplots(n_rows, 3, figsize=(21, fig_height))
 
     _panel(axes[0, 0], "T", "T (FPT) — PDF", "T (dimensionless)")
     _cdf_panel(axes[0, 1], "T", "T (FPT) — CDF", "T (dimensionless)")
@@ -3672,18 +3685,20 @@ def plot_pooled_dataset_overview(
         r"$x_b$ (dimensionless)",
     )
 
-    mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"
-    sig_title = r"$\sigma_u$ GT distribution (Adder shown as $2\sigma_u$)"
-    tau_title = r"$\tau_u$ GT distribution"
-    _panel(axes[2, 0], "gt_mu_u", mu_title, r"$\mu_u$ / $2\mu_u$ (dimensionless)", is_gt=True)
-    _panel(axes[2, 1], "gt_sigma_u", sig_title, r"$\sigma_u$ / $2\sigma_u$ (dimensionless)", is_gt=True)
-    _panel(axes[2, 2], "gt_tau_u", tau_title, r"$\tau_u$ (dimensionless)", is_gt=True)
+    if row3_has_data:
+        mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"
+        sig_title = r"$\sigma_u$ GT distribution (Adder shown as $2\sigma_u$)"
+        tau_title = r"$\tau_u$ GT distribution"
+        _panel(axes[2, 0], "gt_mu_u", mu_title, r"$\mu_u$ / $2\mu_u$ (dimensionless)", is_gt=True)
+        _panel(axes[2, 1], "gt_sigma_u", sig_title, r"$\sigma_u$ / $2\sigma_u$ (dimensionless)", is_gt=True)
+        _panel(axes[2, 2], "gt_tau_u", tau_title, r"$\tau_u$ (dimensionless)", is_gt=True)
 
-    fig.suptitle(
-        "Pooled Dataset Overview — all values in dimensionless (normalized) units\n"
-        f"GT panels: Adder shown as 2·μ_u and 2·σ_u{title_suffix}",
-        fontsize=15, fontweight="bold", y=0.995
-    )
+    _suptitle = "Pooled Dataset Overview — all values in dimensionless (normalized) units"
+    if row3_has_data:
+        _suptitle += f"\nGT panels: Adder shown as 2·μ_u and 2·σ_u{title_suffix}"
+    elif title_suffix:
+        _suptitle += title_suffix
+    fig.suptitle(_suptitle, fontsize=18, fontweight="bold", y=0.995)
     plt.tight_layout()
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
@@ -3800,6 +3815,14 @@ def plot_pooled_dataset_overview_physical(
             else:
                 pooled[mech][key] = np.array([], dtype=float)
 
+    # Determine whether the third row (GT parameters) has any data
+    row3_has_data = any(
+        pooled[mech][key].size > 0 and np.any(np.isfinite(pooled[mech][key]))
+        for mech in pooled
+        for key in ("gt_mu_u", "gt_sigma_u", "gt_tau_u")
+    )
+    show_legend = row3_has_data
+
     def _clip(arr, q=clip_quantiles):
         arr = arr[np.isfinite(arr)]
         if arr.size < 2:
@@ -3829,21 +3852,22 @@ def plot_pooled_dataset_overview_physical(
                     label=mech.capitalize())
         if not has_data:
             ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        ax.set_xlabel(xlabel, fontsize=10)
-        ax.set_ylabel("Density", fontsize=10)
+        ax.set_title(title, fontsize=14, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=13)
+        ax.set_ylabel("Density", fontsize=13)
         ax.grid(True, alpha=0.3)
-        ax.legend(loc="best", fontsize=8)
-        # Stats annotations
-        text_y = 0.97
-        for mech in mechs:
-            raw = pooled[mech][key]
-            raw = raw[np.isfinite(raw)]
-            lbl = _stats_label(raw, mech.capitalize())
-            ax.text(0.02, text_y, lbl, transform=ax.transAxes, fontsize=7,
-                    verticalalignment="top",
-                    bbox=dict(boxstyle="round", facecolor=colors[mech], alpha=0.2))
-            text_y -= 0.12
+        if show_legend:
+            ax.legend(loc="best", fontsize=11)
+            # Stats annotations
+            text_y = 0.97
+            for mech in mechs:
+                raw = pooled[mech][key]
+                raw = raw[np.isfinite(raw)]
+                lbl = _stats_label(raw, mech.capitalize())
+                ax.text(0.02, text_y, lbl, transform=ax.transAxes, fontsize=10,
+                        verticalalignment="top",
+                        bbox=dict(boxstyle="round", facecolor=colors[mech], alpha=0.2))
+                text_y -= 0.12
 
     def _cdf_panel(ax, key, title, xlabel, *, mechs=("sizer", "adder", "unknown")):
         for mech in mechs:
@@ -3854,12 +3878,13 @@ def plot_pooled_dataset_overview_physical(
             x = np.sort(_clip(raw))
             y = np.arange(1, x.size + 1) / x.size
             ax.plot(x, y, label=mech.capitalize(), color=colors[mech], linewidth=2)
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        ax.set_xlabel(xlabel, fontsize=10)
-        ax.set_ylabel("Cumulative Probability", fontsize=10)
+        ax.set_title(title, fontsize=14, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=13)
+        ax.set_ylabel("Cumulative Probability", fontsize=13)
         ax.set_ylim([0, 1.02])
         ax.grid(True, alpha=0.3)
-        ax.legend(loc="lower right", fontsize=8)
+        if show_legend:
+            ax.legend(loc="lower right", fontsize=11)
 
     def _scatter2d_panel(ax, key_x, key_y, title, xlabel, ylabel, *, mechs=("sizer", "adder", "unknown")):
         """2-D density panel: hexbin per mechanism, overlaid with transparency."""
@@ -3882,38 +3907,43 @@ def plot_pooled_dataset_overview_physical(
             ), label=mech.capitalize(), mincnt=1)
         if not has_data:
             ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        ax.set_xlabel(xlabel, fontsize=10)
-        ax.set_ylabel(ylabel, fontsize=10)
+        ax.set_title(title, fontsize=14, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=13)
+        ax.set_ylabel(ylabel, fontsize=13)
         ax.grid(True, alpha=0.3)
-        ax.legend(loc="best", fontsize=8)
+        if show_legend:
+            ax.legend(loc="best", fontsize=11)
 
-    fig, axes = plt.subplots(3, 3, figsize=(21, 15))
+    n_rows = 3 if row3_has_data else 2
+    fig_height = 15 if row3_has_data else 10
+    fig, axes = plt.subplots(n_rows, 3, figsize=(21, fig_height))
 
-    _panel(axes[0, 0], "T", "T (FPT) — PDF", "T (physical units)")
-    _cdf_panel(axes[0, 1], "T", "T (FPT) — CDF", "T (physical units)")
-    _panel(axes[0, 2], "xd", r"$x_d$ distribution", r"$x_d$ (physical units)")
-    _panel(axes[1, 0], "xb", r"$x_b$ distribution", r"$x_b$ (physical units)")
-    _panel(axes[1, 1], "alpha", r"$\alpha$ distribution", r"$\alpha$ (physical units)")
+    _panel(axes[0, 0], "T", "T (FPT) — PDF", r"$T$ [min]")
+    _cdf_panel(axes[0, 1], "T", "T (FPT) — CDF", r"$T$ [min]")
+    _panel(axes[0, 2], "xd", r"$x_d$ distribution", r"$x_d$ [$\mu$m]")
+    _panel(axes[1, 0], "xb", r"$x_b$ distribution", r"$x_b$ [$\mu$m]")
+    _panel(axes[1, 1], "alpha", r"$\alpha$ distribution", r"$\alpha$ [min$^{-1}$]")
     _scatter2d_panel(
         axes[1, 2], "alpha_T", "xb",
         r"$\alpha \cdot T$ vs $x_b$",
-        r"$\alpha \cdot T$ (physical units)",
-        r"$x_b$ (physical units)",
+        r"$\alpha \cdot T$",
+        r"$x_b$ [$\mu$m]",
     )
 
-    mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"
-    sig_title = r"$\sigma_u$ GT distribution (Adder shown as $2\sigma_u$)"
-    tau_title = r"$\tau_u$ GT distribution"
-    _panel(axes[2, 0], "gt_mu_u", mu_title, r"$\mu_u$ / $2\mu_u$ (physical units)", is_gt=True)
-    _panel(axes[2, 1], "gt_sigma_u", sig_title, r"$\sigma_u$ / $2\sigma_u$ (physical units)", is_gt=True)
-    _panel(axes[2, 2], "gt_tau_u", tau_title, r"$\tau_u$ (physical units)", is_gt=True)
+    if row3_has_data:
+        mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"
+        sig_title = r"$\sigma_u$ GT distribution (Adder shown as $2\sigma_u$)"
+        tau_title = r"$\tau_u$ GT distribution"
+        _panel(axes[2, 0], "gt_mu_u", mu_title, r"$\mu_u$ / $2\mu_u$ (physical units)", is_gt=True)
+        _panel(axes[2, 1], "gt_sigma_u", sig_title, r"$\sigma_u$ / $2\sigma_u$ (physical units)", is_gt=True)
+        _panel(axes[2, 2], "gt_tau_u", tau_title, r"$\tau_u$ (physical units)", is_gt=True)
 
-    fig.suptitle(
-        "Pooled Dataset Overview — all values in physical units\n"
-        f"GT panels: Adder shown as 2·μ_u and 2·σ_u{title_suffix}",
-        fontsize=15, fontweight="bold", y=0.995
-    )
+    _suptitle = "Pooled Dataset Overview — all values in physical units"
+    if row3_has_data:
+        _suptitle += f"\nGT panels: Adder shown as 2·μ_u and 2·σ_u{title_suffix}"
+    elif title_suffix:
+        _suptitle += title_suffix
+    fig.suptitle(_suptitle, fontsize=18, fontweight="bold", y=0.995)
     plt.tight_layout()
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
