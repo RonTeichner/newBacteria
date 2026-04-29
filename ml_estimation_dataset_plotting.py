@@ -3486,10 +3486,10 @@ def plot_pooled_dataset_overview(
 
     # Collect pooled data per mechanism
     pooled = {
-        "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
-        "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
-        "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
-        "lfc": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "delta": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "delta": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "delta": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "lfc": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "delta": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
     }
 
     n_cells_per_mech = {"sizer": 0, "adder": 0, "unknown": 0, "lfc": 0}
@@ -3530,11 +3530,13 @@ def plot_pooled_dataset_overview(
         alpha_v = np.clip(alpha_v, 1e-8, alpha_cap)
 
         alpha_T_v = alpha_v * T_v
+        delta_v = xd_v - xb_v
         pooled[mech]["T"].append(T_v)
         pooled[mech]["xb"].append(xb_v)
         pooled[mech]["xd"].append(xd_v)
         pooled[mech]["alpha"].append(alpha_v)
         pooled[mech]["alpha_T"].append(alpha_T_v)
+        pooled[mech]["delta"].append(delta_v)
         n_cells_per_mech[mech] += int(T_v.size)
 
         # GT parameters (per lineage, dimensionless)
@@ -3678,12 +3680,7 @@ def plot_pooled_dataset_overview(
     _panel(axes[0, 2], "xd", r"$x_d$ distribution", r"$x_d$ (dimensionless)")
     _panel(axes[1, 0], "xb", r"$x_b$ distribution", r"$x_b$ (dimensionless)")
     _panel(axes[1, 1], "alpha", r"$\alpha$ distribution", r"$\alpha$ (dimensionless)")
-    _scatter2d_panel(
-        axes[1, 2], "alpha_T", "xb",
-        r"$\alpha \cdot T$ vs $x_b$",
-        r"$\alpha \cdot T$ (dimensionless)",
-        r"$x_b$ (dimensionless)",
-    )
+    _panel(axes[1, 2], "delta", r"$\Delta = x_d - x_b$ distribution", r"$\Delta$ (dimensionless)")
 
     if row3_has_data:
         mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"
@@ -3729,10 +3726,10 @@ def plot_pooled_dataset_overview_physical(
 
     # Collect pooled data per mechanism
     pooled = {
-        "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
-        "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
-        "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
-        "lfc": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "sizer": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "delta": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "adder": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "delta": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "unknown": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "delta": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
+        "lfc": {"T": [], "xb": [], "xd": [], "alpha": [], "alpha_T": [], "delta": [], "gt_mu_u": [], "gt_sigma_u": [], "gt_tau_u": []},
     }
 
     n_cells_per_mech = {"sizer": 0, "adder": 0, "unknown": 0, "lfc": 0}
@@ -3772,11 +3769,13 @@ def plot_pooled_dataset_overview_physical(
         alpha_v = np.clip(alpha_v, 1e-8, alpha_cap)
 
         alpha_T_v = alpha_v * T_v
+        delta_v = xd_v - xb_v
         pooled[mech]["T"].append(T_v)
         pooled[mech]["xb"].append(xb_v)
         pooled[mech]["xd"].append(xd_v)
         pooled[mech]["alpha"].append(alpha_v)
         pooled[mech]["alpha_T"].append(alpha_T_v)
+        pooled[mech]["delta"].append(delta_v)
         n_cells_per_mech[mech] += int(T_v.size)
 
         # GT parameters (per lineage, physical units)
@@ -3923,12 +3922,7 @@ def plot_pooled_dataset_overview_physical(
     _panel(axes[0, 2], "xd", r"$x_d$ distribution", r"$x_d$ [$\mu$m]")
     _panel(axes[1, 0], "xb", r"$x_b$ distribution", r"$x_b$ [$\mu$m]")
     _panel(axes[1, 1], "alpha", r"$\alpha$ distribution", r"$\alpha$ [min$^{-1}$]")
-    _scatter2d_panel(
-        axes[1, 2], "alpha_T", "xb",
-        r"$\alpha \cdot T$ vs $x_b$",
-        r"$\alpha \cdot T$",
-        r"$x_b$ [$\mu$m]",
-    )
+    _panel(axes[1, 2], "delta", r"$\Delta = x_d - x_b$ distribution", r"$\Delta$ [$\mu$m]")
 
     if row3_has_data:
         mu_title = r"$\mu_u$ GT distribution (Adder shown as $2\mu_u$)"

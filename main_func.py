@@ -250,7 +250,7 @@ def compute_dynamic_maxT_from_csv(
     return float(np.quantile(T_row, quantile))
 
 class FPTDDataset(Dataset):
-    def __init__(self, mechanismType, datasetType, analysisFolderName):
+    def __init__(self, mechanismType, datasetType="train", analysisFolderName="workspace"):
         self.mechanismType = mechanismType
         self.batch_size = 100000
         self.analysisFolderName = analysisFolderName
@@ -285,7 +285,7 @@ class FPTDDataset(Dataset):
         if start_i < self.datasetSize:
             for i in range(start_i, self.datasetSize):
                 if i % 25 == 0:
-                    print(f"{datasetType}: generating {i}/{self.datasetSize}")
+                    print(f"{mechanismType}: generating {i}/{self.datasetSize}")
 
                 params, hist, FTPs = rand_FTPD_wrapper(
                     self.batch_size, self.mechanismType
@@ -735,18 +735,20 @@ def get_divisionTime(xb, t_xb, cs, ts, gamma_shape, gamma_scale, mechanismType, 
 def draw_param_set_from_csv(
     mechanism_input: str,
     rng: Optional[np.random.Generator] = None,
-    sizer_xb_frac: Tuple[float, float] = (0.3, 0.7),
 ) -> Dict[str, Any]:
     """
     Draw a single parameter set (u0, xb, alpha, theta_u).
 
     Mechanics
     ---------
-    1) Sample mu ~ Uniform(0.9, 1.1), tau ~ Uniform(0.1, 8.0),
-       sigma ~ Uniform(0.075, 0.3) from fixed bounds.
+    1) Sample mu, tau, sigma from mechanism-specific bounds:
+       sizer:  mu ~ U(0.9, 1.1),  tau ~ U(0.05, 8.0), sigma ~ U(0.05, 0.5)
+       adder:  mu ~ U(0.4, 0.65), tau ~ U(0.05, 8.0), sigma ~ U(0.05, 0.5)
     2) Sample u0 ~ Normal(mu, sigma) with positivity retries.
     3) Sample alpha ~ Uniform(0.2, 1.2).
-    4) Sample xb by the mechanism-specific uniform rule.
+    4) Sample xb by the mechanism-specific uniform rule:
+       sizer: xb ~ U(0.3*u0, 0.7*u0)
+       adder: xb ~ U(0.5*u0, 1.5*u0)
 
     Parameters
     ----------
@@ -765,33 +767,35 @@ def draw_param_set_from_csv(
       - 'theta_u' = (mu, tau, sigma)
       - 'u0', 'xb', 'alpha'
     """
-    mechanism = 'sizer'
+    
+    sizer_xb_frac = (0.3, 0.7)
+    
     if mechanism_input not in ("sizer", "adder"):
         raise ValueError("mechanism must be 'sizer' or 'adder'")
+    mechanism = mechanism_input
 
     rng = rng if rng is not None else np.random.default_rng()
 
-    # ---------- sample (mu, tau, sigma) from fixed bounds ----------
-    mu_lo_global, mu_hi_global = 0.9, 1.1
-    mu_diff = np.max([np.abs(1 - mu_lo_global), np.abs(1 - mu_hi_global)])
-    mu_lo_global, mu_hi_global = 1 - mu_diff, 1 + mu_diff
-    mu = mu_lo_global if mu_lo_global == mu_hi_global else float(rng.uniform(mu_lo_global, mu_hi_global))
+    # ---------- sample (mu, tau, sigma) with mechanism-specific bounds ----------
+    if mechanism == 'sizer':
+        mu_lo, mu_hi = 0.9, 1.1
+        sigma_lo, sigma_hi = 0.05, 0.5
+    else:  # adder
+        mu_lo, mu_hi = 0.4, 0.65
+        sigma_lo, sigma_hi = 0.05, 0.5
 
-    tau_lo_global, tau_hi_global = 0.1, 8.0
-    tau = tau_lo_global if tau_lo_global == tau_hi_global else float(rng.uniform(tau_lo_global, tau_hi_global))
-
-    sigma_lo_global, sigma_hi_global = 0.075, 0.3
-    sigma = sigma_lo_global if sigma_lo_global == sigma_hi_global else float(rng.uniform(sigma_lo_global, sigma_hi_global))
+    mu = float(rng.uniform(mu_lo, mu_hi))
+    tau = float(rng.uniform(0.05, 8.0))
+    sigma = float(rng.uniform(sigma_lo, sigma_hi))
 
     theta_u = (mu, tau, sigma)
 
     # ---------- sample u0 ~ N(mu, sigma) with positivity retries ----------
     u0 = float(rng.normal(loc=mu, scale=max(sigma, 1e-12)))
     tries = 0
-    if mechanism == "sizer":
-        u0_min_thr = 0.4
-    else:
-        u0_min_thr = 0.2
+    
+    u0_min_thr = 0.1
+    
     while u0 <= u0_min_thr and tries < 1000:
         u0 = float(rng.normal(loc=mu, scale=max(sigma, 1e-12)))
         tries += 1
@@ -806,24 +810,9 @@ def draw_param_set_from_csv(
         f_lo, f_hi = sizer_xb_frac
         lo, hi = min(f_lo, f_hi) * u0, max(f_lo, f_hi) * u0
         xb = float(rng.uniform(lo, hi))
-    else:
-        tries = 0
-        xb = 0.5 * u0_min_thr - 1e-9
-        while xb < 0.5 * u0_min_thr and tries < 100:
-            tries += 1
-            f_lo, f_hi = sizer_xb_frac
-            lo, hi = min(f_lo, f_hi) * 1.9 * u0, max(f_lo, f_hi) * 2.1 * u0
-            xb = 0.5 * float(rng.uniform(lo, hi))
-            if tries > 95:
-                print(f'tries = {tries}: mu = {mu}, tau = {tau}, sigma = {sigma}, alpha = {alpha}, u0 = {u0}, xb = {xb}')
-            if tries == 100:
-                xb = u0
-                print('adder mechanism: setting xb = u0')
-
-    if mechanism_input == 'adder':
-        mu = 0.5 * mu
-        sigma = 0.5 * sigma
-        u0 = 0.5 * u0
+    else:  # adder: xb ~ Uniform(0.5*u0, 1.5*u0)
+        lo, hi = 0.5 * u0, 1.5 * u0
+        xb = float(rng.uniform(lo, hi))
 
     out = {
         "mechanism": mechanism,
