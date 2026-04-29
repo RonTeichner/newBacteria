@@ -150,7 +150,32 @@ def flatten_sample_to_csv_row(sample_idx, theta_dict, fit_results):
     return row
 
 
-def analyze_mechanism(mechanism, n_samples=100, max_plots=10, onlyGenGamma=False, analysisFolderName='distribution_analysis_results'):
+def _fit_one_sample(args):
+    """
+    Module-level worker for parallel distribution fitting.
+    Must be at module level (not nested) to be picklable by multiprocessing.
+
+    Args:
+        args: (i, FPTs, theta_dict, onlyGenGamma)
+
+    Returns:
+        (i, results, summary_stats, csv_row)  or  None on failure.
+    """
+    i, FPTs, theta_dict, onlyGenGamma = args
+    try:
+        fitter = DistributionFitter(onlyGenGamma=onlyGenGamma)
+        results = fitter.fit_all_distributions(FPTs, include_gmm=False)
+        if not results:
+            return None
+        summary_stats = compute_summary_statistics(FPTs)
+        csv_row = flatten_sample_to_csv_row(i, theta_dict, results)
+        return (i, results, summary_stats, csv_row)
+    except Exception as e:
+        return None
+
+
+def analyze_mechanism(mechanism, n_samples=100, max_plots=10, onlyGenGamma=False,
+                      analysisFolderName='distribution_analysis_results', n_workers=None):
     """
     Analyze distribution fits for a single mechanism
 
@@ -182,51 +207,49 @@ def analyze_mechanism(mechanism, n_samples=100, max_plots=10, onlyGenGamma=False
 
     # Limit number of samples to analyze
     n_samples = min(n_samples, len(training_data))
-    print(f"\nAnalyzing {n_samples} samples...")
+    import multiprocessing, os as _os
+    if n_workers is None:
+        n_workers = _os.cpu_count() or 1
+    print(f"\nAnalyzing {n_samples} samples using {n_workers} workers...")
 
-    # Initialize fitter
-    fitter = DistributionFitter(onlyGenGamma=onlyGenGamma)
-
-    # Storage for results
-    all_results = []
-    csv_rows = []
-    # Analyze each sample
-    from tqdm import tqdm
-    for i in tqdm(range(n_samples), desc="Fitting distributions"):
-        # Get FPTs for this sample
+    # Build work items (filter invalid FPTs upfront)
+    work_items = []
+    for i in range(n_samples):
         FPTs = training_data.FTPs_list[i]
-
-        # Skip if data is invalid
         if FPTs is None or len(FPTs) == 0:
             continue
+        theta_dict = extract_theta_from_params_list(training_data, i)
+        work_items.append((i, FPTs, theta_dict, onlyGenGamma))
 
-        # Fit all distributions
-        try:
-            results = fitter.fit_all_distributions(FPTs, include_gmm=False)
+    # ---- Parallel fitting ----
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from tqdm import tqdm
 
-            if len(results) > 0:
-                all_results.append({
-                    'sample_idx': i,
-                    'results': results,
-                    'summary_stats': compute_summary_statistics(FPTs)
-                })
+    raw_results = {}   # i -> (results, summary_stats, csv_row)
+    with ProcessPoolExecutor(max_workers=n_workers) as executor:
+        futures = {executor.submit(_fit_one_sample, item): item[0]
+                   for item in work_items}
+        for future in tqdm(as_completed(futures), total=len(futures),
+                           desc="Fitting distributions"):
+            idx = futures[future]
+            outcome = future.result()   # returns None on internal failure
+            if outcome is not None:
+                raw_results[idx] = outcome[1:]  # (results, summary_stats, csv_row)
 
-
-
-                theta_dict = extract_theta_from_params_list(training_data, i)
-                csv_rows.append(flatten_sample_to_csv_row(i, theta_dict, results))
-
-
-
-                # Generate plot for first few samples
-                if i < max_plots:
-                    plot_path = os.path.join(dirs['plots'], f'sample_{i}_fit.png')
-                    #print("keys per dist:", {k: list(v.keys()) for k, v in results.items()})
-                    fitter.plot_fit_comparison(FPTs, results, save_path=plot_path, show_title=True)
-
-        except Exception as e:
-            print(f"\n  Warning: Failed to analyze sample {i}: {e}")
-            continue
+    # ---- Sequential plotting + result collection (matplotlib not fork-safe) ----
+    all_results = []
+    csv_rows = []
+    fitter = DistributionFitter(onlyGenGamma=onlyGenGamma)
+    for i in sorted(raw_results.keys()):
+        results, summary_stats, csv_row = raw_results[i]
+        all_results.append({'sample_idx': i, 'results': results,
+                            'summary_stats': summary_stats})
+        csv_rows.append(csv_row)
+        if i < max_plots:
+            FPTs = training_data.FTPs_list[i]
+            plot_path = os.path.join(dirs['plots'], f'sample_{i}_fit.png')
+            fitter.plot_fit_comparison(FPTs, results, save_path=plot_path,
+                                       show_title=True)
 
     print(f"\n✓ Successfully analyzed {len(all_results)} samples")
 
