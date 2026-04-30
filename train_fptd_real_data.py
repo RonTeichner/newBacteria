@@ -771,13 +771,11 @@ class MLP(nn.Module):
             return nn.Sequential(
                 nn.Linear(d, head_hidden),
                 nn.LeakyReLU(),
-                nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
-                nn.Linear(head_hidden, head_hidden),
-                nn.LeakyReLU(),
                 nn.Linear(head_hidden, 1),
             )
 
         self.heads = nn.ModuleList([head() for _ in range(out_dim)])
+        self.float()  # ensure float32 regardless of global default dtype
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         z = self.trunk(x)
@@ -1261,17 +1259,19 @@ def train(args):
             else:
                 patience_wait += 1
                 if patience_wait >= args.patience:
-                    print(f"Early stopping at epoch {epoch} (patience={args.patience}).")
+                    print(f"\nEarly stopping at epoch {epoch} (patience={args.patience}).")
                     break
 
             current_lr = optimizer.param_groups[0]["lr"]
             print(
-                f"Epoch {epoch}/{args.epochs}: "
+                f"\r[Stage 2 - NLL] Epoch {epoch}/{args.epochs}: "
                 f"train_nll={train_nll:.6g}, val_nll={val_nll:.6g}, "
                 f"best_val_nll={best_val:.6g}, lr={current_lr:.3e}, "
-                f"patience={patience_wait}/{args.patience}"
+                f"patience={patience_wait}/{args.patience}",
+                end="", flush=True,
             )
 
+        print()  # newline after the overwriting epoch line
         if best_state is not None:
             net.load_state_dict(best_state)
         return net, train_hist, val_hist, best_val
@@ -1279,7 +1279,8 @@ def train(args):
     # ------------------------------------------------------------------
     # Helper: save training curve
     # ------------------------------------------------------------------
-    def _save_curve(train_hist, val_hist, csv_path, png_path, title, ylabel="NLL"):
+    def _save_curve(train_hist, val_hist, csv_path, png_path, title, ylabel="NLL",
+                    best_epoch=None):
         col = ylabel.lower().replace(" ", "_")
         df_dict = {
             "epoch": np.arange(1, len(train_hist) + 1),
@@ -1295,6 +1296,13 @@ def train(args):
         ax.plot(epochs_x, train_hist, label=f"train {ylabel}")
         if val_hist:
             ax.plot(epochs_x, val_hist, label=f"val {ylabel}")
+        # Mark the saved (best-val) epoch if it differs from the last epoch
+        if best_epoch is not None and best_epoch != len(train_hist):
+            ax.axvline(best_epoch, color="red", linestyle="--", linewidth=1.2,
+                       label=f"saved (epoch {best_epoch})")
+            if val_hist and best_epoch <= len(val_hist):
+                ax.scatter([best_epoch], [val_hist[best_epoch - 1]],
+                           color="red", zorder=5)
         ax.set_xlabel("Epoch")
         ax.set_ylabel(ylabel)
         ax.set_title(title)
@@ -1600,8 +1608,10 @@ def train(args):
 
             avg_loss = epoch_loss / max(1, n_batches)
             warmup_hist.append(avg_loss)
-            print(f"[Stage 1 - Warmup] Epoch {epoch}/{n_epochs}: loss={avg_loss:.6g}")
+            print(f"\r[Stage 1 - Warmup] Epoch {epoch}/{n_epochs}: loss={avg_loss:.6g}",
+                  end="", flush=True)
 
+        print()  # newline after the overwriting epoch line
         return warmup_hist
 
     # ==================================================================
@@ -1703,11 +1713,13 @@ def train(args):
         )
         print(f"Scalers saved to {scaler_path}")
 
+        _best_epoch_gg = int(np.argmin(val_hist_gg)) + 1 if val_hist_gg else None
         _save_curve(
             train_hist_gg, val_hist_gg,
             os.path.join(args.outdir, "training_curve.csv"),
             os.path.join(args.outdir, "training_curve.png"),
             "Training curve — gengamma NLL on real data",
+            best_epoch=_best_epoch_gg,
         )
 
         x_mean_gg  = x_mean
@@ -1720,6 +1732,30 @@ def train(args):
     x_std_t_gg   = torch.tensor(x_std_gg,   dtype=torch.float32, device=device)
     y_mean_t_gg  = torch.tensor(y_mean_gg,  dtype=torch.float32, device=device)
     y_scale_t_gg = torch.tensor(y_scale_gg, dtype=torch.float32, device=device)
+
+    # ==================================================================
+    # 4a (cont.)  Early exit when only the gengamma model is requested
+    # ==================================================================
+    if getattr(args, "gengamma_only", False):
+        print("\n[gengamma_only] Skipping gamma / gaussian / lognormal training.")
+        cell_ll_rows_gg = []
+        for i, path in enumerate(args.datasets):
+            ds_display = ds_names[i]
+            try:
+                obs, _gt, _ids = load_observations_and_gt(path)
+                obs_n, _U0, _T0 = normalize_dataset(obs)
+                cell_ll_rows_gg.extend(compute_per_cell_ll(
+                    obs_n, ds_display, model_gg,
+                    x_mean_t_gg, x_std_t_gg, y_mean_t_gg, y_scale_t_gg,
+                    device, alpha_cap=args.alpha_cap,
+                ))
+            except Exception as e:
+                print(f"[WARN] Skipping dataset {ds_display} ({path}) for per-cell LL: {e}")
+                continue
+        cell_ll_csv = os.path.join(args.outdir, "cell_ll_fptd.csv")
+        pd.DataFrame(cell_ll_rows_gg).to_csv(cell_ll_csv, index=False)
+        print(f"Per-cell LL CSV saved to {cell_ll_csv} ({len(cell_ll_rows_gg)} rows)")
+        return best_val_nll_gg
 
     # ==================================================================
     # 4b.  Gamma model

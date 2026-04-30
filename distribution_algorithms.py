@@ -150,6 +150,17 @@ def flatten_sample_to_csv_row(sample_idx, theta_dict, fit_results):
     return row
 
 
+def _worker_init():
+    """
+    ProcessPoolExecutor initializer: redirect fd 2 to /dev/null in each worker.
+    This silences low-level OS messages (e.g. macOS MallocStackLogging) that
+    are written directly to the file descriptor and cannot be caught via sys.stderr.
+    """
+    import os
+    devnull = open(os.devnull, 'w')
+    os.dup2(devnull.fileno(), 2)
+
+
 def _fit_one_sample(args):
     """
     Module-level worker for parallel distribution fitting.
@@ -226,7 +237,8 @@ def analyze_mechanism(mechanism, n_samples=100, max_plots=10, onlyGenGamma=False
     from tqdm import tqdm
 
     raw_results = {}   # i -> (results, summary_stats, csv_row)
-    with ProcessPoolExecutor(max_workers=n_workers) as executor:
+    with ProcessPoolExecutor(max_workers=n_workers,
+                             initializer=_worker_init) as executor:
         futures = {executor.submit(_fit_one_sample, item): item[0]
                    for item in work_items}
         for future in tqdm(as_completed(futures), total=len(futures),
@@ -1716,6 +1728,10 @@ def train_mlp_NLL(
     phase2_epochs: int = 200,
     phase2_lr: float = 1e-4,
     phase2_patience: int = 50,
+    # Multi-run
+    n_runs: int = 5,
+    # Trimmed NLL loss
+    ll_percentile: float = 15,
     # Numerical safety
     eps: float = 1e-12,
     # Outputs
@@ -1728,6 +1744,11 @@ def train_mlp_NLL(
     Trains a 3-head MLP to predict generalized gamma parameters (a, c, scale) using:
     - Phase 1: MSE warm-start on log-space gengamma parameters from the CSV.
     - Phase 2: NLL fine-tuning directly on FPT samples from the PKL file.
+
+    Repeats training n_runs times with different random initialisations (the
+    train/val split is fixed across runs so comparisons are fair) and saves
+    only the run that achieved the best Phase 2 val NLL (or Phase 1 val MSE
+    when phase2_epochs == 0).
 
     Saves model checkpoint, scalers, and validation/training predictions CSVs with
     the same format as train_mlp_and_plot_gengamma_w1, so SurrogateGengamma can load
@@ -1751,19 +1772,8 @@ def train_mlp_NLL(
     except Exception as e:
         raise RuntimeError("PyTorch is required for this function.") from e
 
-    def gengamma_logpdf(T, a, c, scale, _eps=1e-12):
-        T = torch.clamp(T, min=_eps)
-        a = torch.clamp(a, min=_eps)
-        c = torch.clamp(c, min=_eps)
-        scale = torch.clamp(scale, min=_eps)
-        x_over_s = torch.clamp(T / scale, min=_eps, max=1e12)
-        log_x_over_s = torch.log(x_over_s)
-        pow_term = torch.clamp(torch.pow(x_over_s, c), max=1e12)
-        logpdf = torch.log(c) - torch.log(scale) - torch.lgamma(a)
-        logpdf = logpdf + (a * c - 1.0) * log_x_over_s - pow_term
-        return logpdf
-
-    seed = int.from_bytes(os.urandom(4), "little")
+    # Master seed — fixes the train/val split; each run gets seed + run_idx
+    master_seed = int.from_bytes(os.urandom(4), "little")
     out_dir = dirs["mechanism"]
     os.makedirs(out_dir, exist_ok=True)
 
@@ -1772,7 +1782,7 @@ def train_mlp_NLL(
         raise FileNotFoundError(f"Missing input CSV: {in_csv}")
 
     if pkl_name is None:
-        pkl_name = f"{mechanism}_trainData.pkl"
+        pkl_name = os.path.join(dirs['base'], f"{mechanism}_trainData.pkl")
     pkl_path = pkl_name if os.path.isabs(pkl_name) else os.path.join(os.getcwd(), pkl_name)
     if not os.path.exists(pkl_path):
         raise FileNotFoundError(f"Missing training PKL: {pkl_path}")
@@ -1833,9 +1843,9 @@ def train_mlp_NLL(
     # Targets in log-space
     Y = np.stack([np.log(a_true), np.log(c_true), np.log(s_true)], axis=1)
 
-    # ------------------------ Train/Val split ------------------------
+    # ------------------------ Train/Val split (fixed across all runs) ------------------------
     idx_all = np.arange(X.shape[0])
-    idx_tr, idx_va = train_test_split(idx_all, test_size=val_frac, random_state=seed, shuffle=True)
+    idx_tr, idx_va = train_test_split(idx_all, test_size=val_frac, random_state=master_seed, shuffle=True)
 
     x_scaler = StandardScaler()
     y_scaler = StandardScaler()
@@ -1851,7 +1861,12 @@ def train_mlp_NLL(
     Xva_t = torch.tensor(Xva, dtype=torch.float32)
     Yva_t = torch.tensor(Yva, dtype=torch.float32)
 
-    # ------------------------ Model ------------------------
+    # ------------------------ Model factory ------------------------
+    # Each head is a single hidden layer (trunk_out -> head_hidden -> 1).
+    # Capacity is concentrated in the shared trunk where cross-feature
+    # interactions are learned; the heads are lightweight projections.
+    head_hidden = 32
+
     class MLP3HeadDeep(nn.Module):
         def __init__(self, in_dim=12, hidden=(64, 64), head_hidden=32, dropout=0.0, out_dim=3):
             super().__init__()
@@ -1868,9 +1883,6 @@ def train_mlp_NLL(
                 return nn.Sequential(
                     nn.Linear(d, head_hidden),
                     nn.LeakyReLU(),
-                    nn.Dropout(dropout) if dropout and dropout > 0 else nn.Identity(),
-                    nn.Linear(head_hidden, head_hidden),
-                    nn.LeakyReLU(),
                     nn.Linear(head_hidden, 1),
                 )
 
@@ -1882,7 +1894,6 @@ def train_mlp_NLL(
             z = self.trunk(x)
             return torch.cat([self.head_a(z), self.head_c(z), self.head_s(z)], dim=-1)
 
-    # ------------------------ Phase 1: MSE warm-start ------------------------
     train_loader = DataLoader(
         TensorDataset(Xtr_t, Ytr_t),
         batch_size=batch_size, shuffle=True, drop_last=False,
@@ -1891,177 +1902,262 @@ def train_mlp_NLL(
         TensorDataset(Xva_t, Yva_t),
         batch_size=batch_size, shuffle=False, drop_last=False,
     )
-
-    head_hidden = 64
-    model = MLP3HeadDeep(in_dim=X.shape[1], hidden=hidden_sizes, head_hidden=head_hidden, dropout=dropout, out_dim=3).to(device)
-    opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
     loss_fn = nn.MSELoss()
 
-    best_val = float("inf")
-    best_state = None
-    best_epoch = -1
-    wait = 0
+    # ======================== Multi-run loop ========================
+    global_best_score = float("inf")   # lower is better (val NLL or val MSE)
+    global_best_state = None
+    global_best_run_info = {}
 
-    for epoch in range(1, max_epochs + 1):
-        model.train()
-        for xb, yb in train_loader:
-            xb, yb = xb.to(device), yb.to(device)
-            opt.zero_grad()
-            loss = loss_fn(model(xb), yb)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
+    for run in range(1, n_runs + 1):
+        run_seed = (master_seed + run) & 0xFFFFFFFF
+        torch.manual_seed(run_seed)
+        np.random.seed(run_seed & 0x7FFFFFFF)
 
-        model.eval()
-        va_sum = 0.0
-        va_n = 0
-        with torch.no_grad():
-            for xb, yb in val_loader:
-                xb, yb = xb.to(device), yb.to(device)
-                va_sum += float(loss_fn(model(xb), yb).item()) * xb.shape[0]
-                va_n += xb.shape[0]
+        print(f"\n--- Run {run}/{n_runs} (seed={run_seed}) ---")
 
-        val_loss = va_sum / max(1, va_n)
+        # ---- Phase 1: MSE warm-start ----
+        model = MLP3HeadDeep(
+            in_dim=X.shape[1], hidden=hidden_sizes,
+            head_hidden=head_hidden, dropout=dropout, out_dim=3,
+        ).float().to(device)
+        opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 
-        if val_loss < best_val - 1e-6:
-            best_val = val_loss
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            best_epoch = epoch
-            wait = 0
-        else:
-            wait += 1
-            if wait >= patience:
-                break
+        p1_best_val = float("inf")
+        p1_best_state = None
+        p1_best_epoch = -1
+        wait = 0
 
-    if best_state is not None:
-        model.load_state_dict(best_state)
-
-    print(
-        f"Phase 1 complete (best_epoch={best_epoch}, best_val_mse={best_val:.6g}). "
-        f"Starting Phase 2 (NLL loss)..."
-    )
-
-    # ------------------------ Phase 2: NLL fine-tuning ------------------------
-    phase2_best_epoch = None
-    phase2_best_val_loss = None
-
-    if phase2_epochs > 0:
-        print(f"Phase 2 (NLL loss): starting {phase2_epochs} epochs with lr={phase2_lr} (cosine annealing to 0)")
-
-        y_mean_t = torch.tensor(y_scaler.mean_, dtype=torch.float32).to(device)
-        y_scale_t = torch.tensor(y_scaler.scale_, dtype=torch.float32).to(device)
-
-        opt2 = torch.optim.Adam(model.parameters(), lr=phase2_lr, weight_decay=weight_decay)
-        scheduler2 = torch.optim.lr_scheduler.CosineAnnealingLR(opt2, T_max=phase2_epochs, eta_min=0)
-        p2_best_val = float("inf")
-        p2_best_state = None
-        p2_wait = 0
-
-        rng = np.random.default_rng(seed)
-
-        for epoch2 in range(1, phase2_epochs + 1):
+        for epoch in range(1, max_epochs + 1):
             model.train()
-            # Shuffle training indices each epoch
-            epoch_order = rng.permutation(len(idx_tr))
-            batch_start = 0
-            tr_nll_sum = 0.0
-            tr_nll_n = 0
-            while batch_start < len(epoch_order):
-                batch_idx = epoch_order[batch_start: batch_start + batch_size]
-                batch_start += batch_size
-
-                xb_np = Xtr[batch_idx]
-                xb = torch.tensor(xb_np, dtype=torch.float32).to(device)
-
-                opt2.zero_grad()
-                yhat_scaled = model(xb)
-                yhat = yhat_scaled * y_scale_t + y_mean_t
-                a_p = torch.exp(yhat[:, 0])
-                c_p = torch.exp(yhat[:, 1])
-                s_p = torch.exp(yhat[:, 2])
-
-                # Collect subsampled FPTs for each entry in the batch
-                all_T = []
-                all_a = []
-                all_c = []
-                all_s = []
-                for local_j, global_j in enumerate(idx_tr[batch_idx]):
-                    arr = fpts_list[global_j]
-                    if len(arr) == 0:
-                        continue
-                    n_sub = min(n_fpt_per_entry, len(arr))
-                    chosen = rng.choice(len(arr), size=n_sub, replace=False)
-                    T_sub = torch.tensor(arr[chosen], dtype=torch.float32).to(device)
-                    all_T.append(T_sub)
-                    all_a.append(a_p[local_j].expand(n_sub))
-                    all_c.append(c_p[local_j].expand(n_sub))
-                    all_s.append(s_p[local_j].expand(n_sub))
-
-                if not all_T:
-                    continue
-
-                T_cat = torch.cat(all_T)
-                a_cat = torch.cat(all_a)
-                c_cat = torch.cat(all_c)
-                s_cat = torch.cat(all_s)
-
-                nll = -gengamma_logpdf(T_cat, a_cat, c_cat, s_cat, _eps=eps).mean()
-                tr_nll_sum += float(nll.item()) * len(T_cat)
-                tr_nll_n += len(T_cat)
-                nll.backward()
+            for xb, yb in train_loader:
+                xb, yb = xb.to(device), yb.to(device)
+                opt.zero_grad()
+                loss = loss_fn(model(xb), yb)
+                loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                opt2.step()
+                opt.step()
 
-            # Validation NLL
             model.eval()
-            va_nll_sum = 0.0
-            va_nll_n = 0
+            va_sum = 0.0
+            va_n = 0
             with torch.no_grad():
-                for local_j, global_j in enumerate(idx_va):
-                    arr = fpts_list[global_j]
-                    if len(arr) == 0:
-                        continue
-                    xv = torch.tensor(Xva[local_j: local_j + 1], dtype=torch.float32).to(device)
-                    yhat_scaled_v = model(xv)
-                    yhat_v = yhat_scaled_v * y_scale_t + y_mean_t
-                    a_v = torch.exp(yhat_v[0, 0])
-                    c_v = torch.exp(yhat_v[0, 1])
-                    s_v = torch.exp(yhat_v[0, 2])
-                    n_sub = min(n_fpt_per_entry, len(arr))
-                    chosen = rng.choice(len(arr), size=n_sub, replace=False)
-                    T_sub = torch.tensor(arr[chosen], dtype=torch.float32).to(device)
-                    nll_v = -gengamma_logpdf(T_sub, a_v.expand(n_sub), c_v.expand(n_sub), s_v.expand(n_sub), _eps=eps).mean()
-                    va_nll_sum += float(nll_v.item()) * n_sub
-                    va_nll_n += n_sub
+                for xb, yb in val_loader:
+                    xb, yb = xb.to(device), yb.to(device)
+                    va_sum += float(loss_fn(model(xb), yb).item()) * xb.shape[0]
+                    va_n += xb.shape[0]
 
-            val_nll = va_nll_sum / max(1, va_nll_n)
-            train_nll = tr_nll_sum / max(1, tr_nll_n)
-            scheduler2.step()
+            val_loss = va_sum / max(1, va_n)
 
-            if val_nll < p2_best_val - 1e-6:
-                p2_best_val = val_nll
-                p2_best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-                phase2_best_epoch = epoch2
-                phase2_best_val_loss = p2_best_val
-                p2_wait = 0
+            if val_loss < p1_best_val - 1e-6:
+                p1_best_val = val_loss
+                p1_best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                p1_best_epoch = epoch
+                wait = 0
             else:
-                p2_wait += 1
-                if p2_wait >= phase2_patience:
+                wait += 1
+                if wait >= patience:
                     break
 
-            current_lr = opt2.param_groups[0]['lr']
-            print(
-                f"Phase 2 epoch {epoch2}/{phase2_epochs}: "
-                f"train_nll={train_nll:.6g}, val_nll={val_nll:.6g}, "
-                f"best_val_nll={p2_best_val:.6g}, lr={current_lr:.3e}, "
-                f"patience={p2_wait}/{phase2_patience}"
-            )
+        if p1_best_state is not None:
+            model.load_state_dict(p1_best_state)
 
-        if p2_best_state is not None:
-            model.load_state_dict(p2_best_state)
-            phase2_best_val_loss = p2_best_val
+        print(
+            f"Phase 1 complete (best_epoch={p1_best_epoch}, best_val_mse={p1_best_val:.6g}). "
+            f"Starting Phase 2 (NLL loss)..."
+        )
 
-        print(f"Phase 2 complete (best_epoch={phase2_best_epoch}, best_val_nll={phase2_best_val_loss:.6g}).")
+        # ---- Phase 2: NLL fine-tuning ----
+        p2_best_epoch = None
+        p2_best_val_loss = None
+        run_score = p1_best_val  # fallback if phase2_epochs == 0
+
+        if phase2_epochs > 0:
+            print(f"Phase 2 (W1 loss): starting {phase2_epochs} epochs with lr={phase2_lr} (cosine annealing to 0)")
+
+            # Freeze BatchNorm layers: keep running stats from Phase 1 fixed
+            # throughout Phase 2 to avoid instability from train/eval switching.
+            for m in model.modules():
+                if isinstance(m, nn.BatchNorm1d):
+                    m.eval()
+                    m.weight.requires_grad_(False)
+                    m.bias.requires_grad_(False)
+
+            y_mean_t = torch.tensor(y_scaler.mean_, dtype=torch.float32).to(device)
+            y_scale_t = torch.tensor(y_scaler.scale_, dtype=torch.float32).to(device)
+
+            opt2 = torch.optim.Adam(model.parameters(), lr=phase2_lr, weight_decay=weight_decay)
+            scheduler2 = torch.optim.lr_scheduler.CosineAnnealingLR(opt2, T_max=phase2_epochs, eta_min=0)
+            p2_best_w1 = float("inf")
+            p2_best_state = None
+            p2_wait = 0
+
+            rng = np.random.default_rng(run_seed)
+
+            for epoch2 in range(1, phase2_epochs + 1):
+                model.train()
+                epoch_order = rng.permutation(len(idx_tr))
+                batch_start = 0
+                tr_w1_sum = 0.0
+                tr_w1_n = 0
+                while batch_start < len(epoch_order):
+                    batch_idx = epoch_order[batch_start: batch_start + batch_size]
+                    batch_start += batch_size
+
+                    xb_np = Xtr[batch_idx]
+                    xb = torch.tensor(xb_np, dtype=torch.float32).to(device)
+
+                    opt2.zero_grad()
+                    yhat_scaled = model(xb)
+                    yhat = yhat_scaled * y_scale_t + y_mean_t
+                    a_p = torch.exp(yhat[:, 0]).clamp(min=1e-6)
+                    c_p = torch.exp(yhat[:, 1]).clamp(min=1e-6)
+                    s_p = torch.exp(yhat[:, 2]).clamp(min=1e-6)
+
+                    # Per-group W1: reparameterized GenGamma samples vs FPT samples
+                    group_w1 = []
+                    for local_j, global_j in enumerate(idx_tr[batch_idx]):
+                        arr = fpts_list[global_j]
+                        if len(arr) == 0:
+                            continue
+                        n_sub = min(n_fpt_per_entry, len(arr))
+                        chosen = rng.choice(len(arr), size=n_sub, replace=False)
+                        # True: sorted FPT subsample (no gradient)
+                        true_sorted = torch.tensor(
+                            np.sort(arr[chosen]), dtype=torch.float32, device=device
+                        )
+                        # Predicted: reparameterized GenGamma samples
+                        # GenGamma(a,c,scale) = scale * Gamma(a,1)^(1/c)
+                        a_j = a_p[local_j]
+                        c_j = c_p[local_j]
+                        s_j = s_p[local_j]
+                        g = torch.distributions.Gamma(
+                            a_j, torch.ones(1, device=device)
+                        ).rsample((n_sub,)).squeeze(-1)
+                        pred_sorted = torch.sort(
+                            s_j * g.clamp(min=1e-12) ** (1.0 / c_j)
+                        ).values
+                        group_w1.append((true_sorted - pred_sorted).abs().mean())
+
+                    if not group_w1:
+                        continue
+
+                    # Rank groups by W1; drop top ll_percentile% groups
+                    if ll_percentile > 0:
+                        n_groups = len(group_w1)
+                        k_groups = max(1, int(round((1.0 - ll_percentile / 100.0) * n_groups)))
+                        group_scores = torch.stack([w.detach() for w in group_w1])
+                        kept_idx = torch.argsort(group_scores)[:k_groups].tolist()
+                    else:
+                        kept_idx = list(range(len(group_w1)))
+
+                    w1_loss = torch.stack([group_w1[i] for i in kept_idx]).mean()
+                    tr_w1_sum += float(w1_loss.item()) * len(kept_idx)
+                    tr_w1_n += len(kept_idx)
+                    w1_loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                    opt2.step()
+
+                # Validation W1: same reparameterized estimator, group-trimmed
+                model.eval()
+                va_w1_groups = []
+                with torch.no_grad():
+                    for local_j, global_j in enumerate(idx_va):
+                        arr = fpts_list[global_j]
+                        if len(arr) == 0:
+                            continue
+                        n_sub = min(n_fpt_per_entry, len(arr))
+                        chosen = rng.choice(len(arr), size=n_sub, replace=False)
+                        true_sorted = torch.tensor(
+                            np.sort(arr[chosen]), dtype=torch.float32, device=device
+                        )
+                        xv = torch.tensor(
+                            Xva[local_j: local_j + 1], dtype=torch.float32, device=device
+                        )
+                        yhat_scaled_v = model(xv)
+                        yhat_v = yhat_scaled_v * y_scale_t + y_mean_t
+                        a_v = torch.exp(yhat_v[0, 0]).clamp(min=1e-6)
+                        c_v = torch.exp(yhat_v[0, 1]).clamp(min=1e-6)
+                        s_v = torch.exp(yhat_v[0, 2]).clamp(min=1e-6)
+                        g = torch.distributions.Gamma(
+                            a_v, torch.ones(1, device=device)
+                        ).rsample((n_sub,)).squeeze(-1)
+                        pred_sorted = torch.sort(
+                            s_v * g.clamp(min=1e-12) ** (1.0 / c_v)
+                        ).values
+                        va_w1_groups.append((true_sorted - pred_sorted).abs().mean())
+
+                if va_w1_groups:
+                    if ll_percentile > 0:
+                        n_groups = len(va_w1_groups)
+                        k_groups = max(1, int(round((1.0 - ll_percentile / 100.0) * n_groups)))
+                        group_scores = torch.stack(va_w1_groups)
+                        kept_idx = torch.argsort(group_scores)[:k_groups].tolist()
+                    else:
+                        kept_idx = list(range(len(va_w1_groups)))
+                    val_w1 = torch.stack([va_w1_groups[i] for i in kept_idx]).mean().item()
+                else:
+                    val_w1 = 0.0
+
+                train_w1 = tr_w1_sum / max(1, tr_w1_n)
+                scheduler2.step()
+
+                if val_w1 < p2_best_w1 - 1e-8:
+                    p2_best_w1 = val_w1
+                    p2_best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                    p2_best_epoch = epoch2
+                    p2_best_val_loss = p2_best_w1
+                    p2_wait = 0
+                else:
+                    p2_wait += 1
+                    if p2_wait >= phase2_patience:
+                        break
+
+                current_lr = opt2.param_groups[0]['lr']
+                print(
+                    f"\rPhase 2 epoch {epoch2}/{phase2_epochs}: "
+                    f"train_w1={train_w1:.6g}, val_w1={val_w1:.6g}, "
+                    f"best_val_w1={p2_best_w1:.6g}, lr={current_lr:.3e}, "
+                    f"patience={p2_wait}/{phase2_patience}",
+                    end='', flush=True
+                )
+
+            if p2_best_state is not None:
+                model.load_state_dict(p2_best_state)
+
+            print(f"\nPhase 2 complete (best_epoch={p2_best_epoch}, best_val_w1={p2_best_val_loss:.6g}).")
+            run_score = p2_best_w1  # use W1 as the cross-run comparison criterion
+
+        # ---- Update global best ----
+        if run_score < global_best_score:
+            global_best_score = run_score
+            global_best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            global_best_run_info = {
+                "run": run,
+                "run_seed": run_seed,
+                "p1_best_epoch": p1_best_epoch,
+                "p1_best_val_mse": p1_best_val,
+                "p2_best_epoch": p2_best_epoch,
+                "p2_best_val_w1": p2_best_val_loss,
+            }
+            print(f"  ✓ New best run (score={run_score:.6g})")
+        else:
+            print(f"  ✗ Not better than best so far (score={run_score:.6g} vs best={global_best_score:.6g})")
+
+    # ======================== Load global best and save ========================
+    print(
+        f"\n{'='*60}\n"
+        f"Best run: {global_best_run_info['run']}/{n_runs}  "
+        f"(score={global_best_score:.6g})\n"
+        f"{'='*60}"
+    )
+
+    model = MLP3HeadDeep(
+        in_dim=X.shape[1], hidden=hidden_sizes,
+        head_hidden=head_hidden, dropout=dropout, out_dim=3,
+    ).float().to(device)
+    model.load_state_dict(global_best_state)
+    model.eval()
 
     # ------------------------ Save model & scalers ------------------------
     model_path = os.path.join(out_dir, model_out_name)
@@ -2083,7 +2179,6 @@ def train_mlp_NLL(
     )
 
     # ------------------------ Validation predictions CSV ------------------------
-    model.eval()
     with torch.no_grad():
         Yhat_scaled = model(Xva_t.to(device)).cpu().numpy()
     Yhat = y_scaler.inverse_transform(Yhat_scaled)
@@ -2103,7 +2198,6 @@ def train_mlp_NLL(
     val_df.to_csv(val_pred_path, index=False)
 
     # ------------------------ Training predictions CSV ------------------------
-    model.eval()
     with torch.no_grad():
         Yhat_tr_scaled = model(Xtr_t.to(device)).cpu().numpy()
     Yhat_tr = y_scaler.inverse_transform(Yhat_tr_scaled)
@@ -2127,12 +2221,20 @@ def train_mlp_NLL(
     print(f"✓ Saved val predictions:  {val_pred_path}")
     print(f"✓ Saved train predictions: {train_pred_path}")
 
+    best_epoch = global_best_run_info.get("p1_best_epoch", -1)
+    best_val = global_best_run_info.get("p1_best_val_mse", float("nan"))
+    phase2_best_epoch = global_best_run_info.get("p2_best_epoch")
+    phase2_best_val_loss = global_best_run_info.get("p2_best_val_w1")
+
     return {
         "mechanism": mechanism,
         "model_path": model_path,
         "scalers_path": scaler_path,
         "val_predictions_path": val_pred_path,
         "train_predictions_path": train_pred_path,
+        "n_runs": n_runs,
+        "best_run": global_best_run_info.get("run"),
+        "best_run_seed": global_best_run_info.get("run_seed"),
         "best_epoch": int(best_epoch),
         "best_val_loss": float(best_val),
         "phase2_best_epoch": int(phase2_best_epoch) if phase2_best_epoch is not None else None,
