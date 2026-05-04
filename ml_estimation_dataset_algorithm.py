@@ -380,6 +380,83 @@ class MLP(nn.Module):
         return torch.cat([h(z) for h in self.heads], dim=-1)
 
 
+class _MLPNamedFlatHead(nn.Module):
+    """MLP with named heads (head_a, head_c, head_s) and 2-layer head structure.
+    Matches MLP3HeadDeep in distribution_algorithms.py (current sizer/adder checkpoints):
+    head = Linear → LeakyReLU → Linear  (indices 0, 1, 2)."""
+
+    def __init__(
+        self,
+        in_dim: int,
+        hidden_sizes: tuple = (64, 64),
+        head_hidden: int = 32,
+        dropout: float = 0.0,
+        out_dim: int = 3,
+    ):
+        super().__init__()
+        layers: List[nn.Module] = []
+        d = in_dim
+        for h in hidden_sizes:
+            layers += [nn.Linear(d, h), nn.BatchNorm1d(h), nn.LeakyReLU()]
+            if dropout and dropout > 0:
+                layers.append(nn.Dropout(dropout))
+            d = h
+        self.trunk = nn.Sequential(*layers)
+
+        def head():
+            return nn.Sequential(
+                nn.Linear(d, head_hidden),
+                nn.LeakyReLU(),
+                nn.Linear(head_hidden, 1),
+            )
+
+        self.head_a = head()
+        self.head_c = head()
+        self.head_s = head()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        z = self.trunk(x)
+        return torch.cat([self.head_a(z), self.head_c(z), self.head_s(z)], dim=-1)
+
+
+class _MLPFlatHead(nn.Module):
+    """MLP with ModuleList heads and 2-layer head structure.
+    Matches the MLP in train_fptd_real_data.py (current fptd checkpoint):
+    head = Linear → LeakyReLU → Linear  (indices 0, 1, 2)."""
+
+    def __init__(
+        self,
+        in_dim: int,
+        hidden_sizes: tuple = (64, 64),
+        head_hidden: int = 32,
+        dropout: float = 0.0,
+        out_dim: int = 3,
+    ):
+        super().__init__()
+        layers: List[nn.Module] = []
+        d = in_dim
+        for h in hidden_sizes:
+            layers += [nn.Linear(d, h), nn.BatchNorm1d(h), nn.LeakyReLU()]
+            if dropout and dropout > 0:
+                layers.append(nn.Dropout(dropout))
+            d = h
+        self.trunk = nn.Sequential(*layers)
+
+        def head():
+            return nn.Sequential(
+                nn.Linear(d, head_hidden),
+                nn.LeakyReLU(),
+                nn.Linear(head_hidden, 1),
+            )
+
+        self.heads = nn.ModuleList([head() for _ in range(out_dim)])
+        self.float()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        z = self.trunk(x)
+        return torch.cat([h(z) for h in self.heads], dim=-1)
+
+
 class SurrogateGengamma:
     """Wrap a trained MLP predicting (log a, log c, log scale) for gengamma(a,c,scale)."""
 
@@ -395,10 +472,22 @@ class SurrogateGengamma:
         head_hidden = int(ckpt.get("head_hidden", 32))
 
         sd_keys = list(ckpt["state_dict"].keys())
-        if any(k.startswith("head_a.") for k in sd_keys):
+        has_named_heads  = any(k.startswith("head_a.") for k in sd_keys)
+        has_3layer_named = any("head_a.3." in k for k in sd_keys)
+        has_3layer_list  = any("heads.0.3." in k for k in sd_keys)
+
+        if has_named_heads and has_3layer_named:
+            # Very old: named heads, 3-layer (head_a.0/3/5)
             self.model = _MLPLegacy(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=3)
-        else:
+        elif has_named_heads:
+            # Current sizer/adder (MLP3HeadDeep): named heads, 2-layer (head_a.0/2)
+            self.model = _MLPNamedFlatHead(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=3)
+        elif has_3layer_list:
+            # ModuleList heads, 3-layer (heads.N.0/3/5)
             self.model = MLP(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=3)
+        else:
+            # Current fptd: ModuleList heads, 2-layer (heads.N.0/2)
+            self.model = _MLPFlatHead(in_dim=in_dim, hidden_sizes=hidden, head_hidden=head_hidden, dropout=dropout, out_dim=3)
         self.model.load_state_dict(ckpt["state_dict"], strict=True)
         self.model.to(self.device)
         self.model.eval()

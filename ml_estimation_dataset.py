@@ -565,11 +565,9 @@ def main():
             print(f"[WARN] Could not create per-dataset overview figures for '{ds_name}': {exc}")
 
     # Hard-coded dimensionless bounds for theta_u optimization
-    # sizer: mu_u in [0.9, 1.1], tau_u in [0.5, 8.0], sigma_u in [0.075, 0.3]
-    # adder: mu_u in [0.45, 0.55], tau_u in [0.5, 8.0], sigma_u in [0.0375, 0.15]
     bounds_all = {
-        "sizer": {"mu": (0.8, 1.3), "tau": (0.01, 16.0), "sigma": (0.0, 0.3)},
-        "adder": {"mu": (0.40, 0.7), "tau": (0.01, 16.0), "sigma": (0.0, 0.15)},
+        "sizer": {"mu": (0.92, 1.08), "tau": (0.06, 7.9), "sigma": (0.06, 0.49)},
+        "adder": {"mu": (0.42, 0.63), "tau": (0.06, 7.9), "sigma": (0.06, 0.49)},
         "lfc": {"beta": (-0.2, 1.2), "sigma2_zeta": (0.0, 0.1)},
     }
 
