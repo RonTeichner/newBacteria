@@ -1670,12 +1670,12 @@ def fptd_loglik_per_cell(
          T_prev_v, log_T_prev],
         axis=1,
     )  # (M, 14) where M = number of valid cells
-    feats_t = torch.tensor(feats_np, dtype=dtype, device=device)
+    feats_t = torch.tensor(feats_np, dtype=torch.float32, device=device)
 
     with torch.no_grad():
-        Xs = (feats_t - sur_fptd.x_mean) / sur_fptd.x_scale
+        Xs = (feats_t - sur_fptd.x_mean.float()) / sur_fptd.x_scale.float()
         Yhat_s = sur_fptd.model(Xs)
-        Yhat = Yhat_s * sur_fptd.y_scale + sur_fptd.y_mean
+        Yhat = Yhat_s * sur_fptd.y_scale.float() + sur_fptd.y_mean.float()
 
         log_a = torch.clamp(Yhat[:, 0], -12.0, 12.0)
         log_c = torch.clamp(Yhat[:, 1], -12.0, 12.0)

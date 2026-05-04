@@ -348,6 +348,18 @@ def main():
         default="ml_ll_statistics.json",
         help="Output filename for the ll_* column statistical summary JSON. Placed inside --outdirName.",
     )
+    ap.add_argument(
+        "--skip-heavy-plots",
+        action="store_true",
+        default=False,
+        help=(
+            "Skip expensive figure-generation steps that are not needed for core results: "
+            "per-dataset overview plots, per-cell LL distribution plots, LL-ratio plots, "
+            "LL contour plots, and per-lineage overlay figures. "
+            "The POOLED figures (gt_vs_hat_theta_u, per_cell_ll_pdf_cdf_overlay_core4) "
+            "and the scatter-pair / summary plots are still produced."
+        ),
+    )
     args = ap.parse_args()
     args.synth_stats_csv = args.out
 
@@ -542,27 +554,28 @@ def main():
     )
 
     # Per-dataset overview plots (same figures as pooled, but for each dataset individually)
-    for ds_path, ds_name in zip(args.datasets, names):
-        ds_safe = _safe_name(ds_name)
-        ds_dir = os.path.join(plot_save_dir, ds_safe)
-        os.makedirs(ds_dir, exist_ok=True)
-        try:
-            plot_pooled_dataset_overview(
-                dataset_paths=[ds_path],
-                names=[ds_name],
-                out_path=os.path.join(ds_dir, "dataset_overview.png"),
-                alpha_cap=float(args.alpha_cap),
-                title_suffix=f" — {ds_name}",
-            )
-            plot_pooled_dataset_overview_physical(
-                dataset_paths=[ds_path],
-                names=[ds_name],
-                out_path=os.path.join(ds_dir, "dataset_overview_physical.png"),
-                alpha_cap=float(args.alpha_cap),
-                title_suffix=f" — {ds_name}",
-            )
-        except Exception as exc:
-            print(f"[WARN] Could not create per-dataset overview figures for '{ds_name}': {exc}")
+    if not args.skip_heavy_plots:
+        for ds_path, ds_name in zip(args.datasets, names):
+            ds_safe = _safe_name(ds_name)
+            ds_dir = os.path.join(plot_save_dir, ds_safe)
+            os.makedirs(ds_dir, exist_ok=True)
+            try:
+                plot_pooled_dataset_overview(
+                    dataset_paths=[ds_path],
+                    names=[ds_name],
+                    out_path=os.path.join(ds_dir, "dataset_overview.png"),
+                    alpha_cap=float(args.alpha_cap),
+                    title_suffix=f" — {ds_name}",
+                )
+                plot_pooled_dataset_overview_physical(
+                    dataset_paths=[ds_path],
+                    names=[ds_name],
+                    out_path=os.path.join(ds_dir, "dataset_overview_physical.png"),
+                    alpha_cap=float(args.alpha_cap),
+                    title_suffix=f" — {ds_name}",
+                )
+            except Exception as exc:
+                print(f"[WARN] Could not create per-dataset overview figures for '{ds_name}': {exc}")
 
     # Hard-coded dimensionless bounds for theta_u optimization
     bounds_all = {
@@ -1256,37 +1269,38 @@ def main():
         # Existing basic summary plots
     
 
-        # (5) Per-cell LL distributions (2x2)
-        plot_per_cell_ll_distributions_dataset_level(
-            results_csv_path=args.out,
-            datasets=args.datasets,
-            names=args.names,
-            model_sizer=args.model_sizer,
-            scaler_sizer=args.scaler_sizer,
-            model_adder=args.model_adder,
-            scaler_adder=args.scaler_adder,
-            device=args.device,
-            bins=60,
-            include_initial=False,          # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
-            max_cells_per_dataset=None,
-            alpha_cap=float(args.alpha_cap),
-            save_dir=plot_save_dir,
-            normalize_per_lineage=args.normalize_per_lineage,
-            model_fptd=args.model_fptd,
-            scaler_fptd=args.scaler_fptd,
-            model_gamma=args.model_gamma,
-            scaler_gamma=args.scaler_gamma,
-            model_gaussian=args.model_gaussian,
-            scaler_gaussian=args.scaler_gaussian,
-            model_lognormal=args.model_lognormal,
-            scaler_lognormal=args.scaler_lognormal,
-            sur_lasso_ln=sur_lasso_ln_main,
-            sur_ols_ln=sur_ols_ln_main,
-            sur_lognormal_red=sur_lognormal_red_main,
-            sur_gengamma_ols=sur_gengamma_ols_main,
-        )
+        if not args.skip_heavy_plots:
+            # (5) Per-cell LL distributions (2x2)
+            plot_per_cell_ll_distributions_dataset_level(
+                results_csv_path=args.out,
+                datasets=args.datasets,
+                names=args.names,
+                model_sizer=args.model_sizer,
+                scaler_sizer=args.scaler_sizer,
+                model_adder=args.model_adder,
+                scaler_adder=args.scaler_adder,
+                device=args.device,
+                bins=60,
+                include_initial=False,
+                max_cells_per_dataset=None,
+                alpha_cap=float(args.alpha_cap),
+                save_dir=plot_save_dir,
+                normalize_per_lineage=args.normalize_per_lineage,
+                model_fptd=args.model_fptd,
+                scaler_fptd=args.scaler_fptd,
+                model_gamma=args.model_gamma,
+                scaler_gamma=args.scaler_gamma,
+                model_gaussian=args.model_gaussian,
+                scaler_gaussian=args.scaler_gaussian,
+                model_lognormal=args.model_lognormal,
+                scaler_lognormal=args.scaler_lognormal,
+                sur_lasso_ln=sur_lasso_ln_main,
+                sur_ols_ln=sur_ols_ln_main,
+                sur_lognormal_red=sur_lognormal_red_main,
+                sur_gengamma_ols=sur_gengamma_ols_main,
+            )
 
-        # (6) Overlay LL distributions (1x2)
+        # (6) Overlay LL distributions (1x2) — always run: generates POOLED/per_cell_ll_pdf_cdf_overlay_core4_POOLED.png
         plot_per_cell_ll_overlay_dataset_level(
             results_csv_path=args.out,
             datasets=args.datasets,
@@ -1316,57 +1330,58 @@ def main():
             sur_gengamma_ols=sur_gengamma_ols_main,
         )
 
-        # (7) Per-cell ratio distributions (1x2)
-        plot_per_cell_ll_ratio_distributions_dataset_level(
-            results_csv_path=args.out,
-            datasets=args.datasets,
-            names=args.names,
-            model_sizer=args.model_sizer,
-            scaler_sizer=args.scaler_sizer,
-            model_adder=args.model_adder,
-            scaler_adder=args.scaler_adder,
-            device=args.device,
-            bins=80,
-            include_initial=True,           # match lineage-level default call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
-            max_cells_per_dataset=None,
-            alpha_cap=float(args.alpha_cap),
-            save_dir=plot_save_dir,
-            normalize_per_lineage=args.normalize_per_lineage,
-            model_fptd=args.model_fptd,
-            scaler_fptd=args.scaler_fptd,
-            model_gamma=args.model_gamma,
-            scaler_gamma=args.scaler_gamma,
-            model_gaussian=args.model_gaussian,
-            scaler_gaussian=args.scaler_gaussian,
-            model_lognormal=args.model_lognormal,
-            scaler_lognormal=args.scaler_lognormal,
-            sur_lasso_ln=sur_lasso_ln_main,
-            sur_ols_ln=sur_ols_ln_main,
-            sur_lognormal_red=sur_lognormal_red_main,
-            sur_gengamma_ols=sur_gengamma_ols_main,
-        )
+        if not args.skip_heavy_plots:
+            # (7) Per-cell ratio distributions (1x2)
+            plot_per_cell_ll_ratio_distributions_dataset_level(
+                results_csv_path=args.out,
+                datasets=args.datasets,
+                names=args.names,
+                model_sizer=args.model_sizer,
+                scaler_sizer=args.scaler_sizer,
+                model_adder=args.model_adder,
+                scaler_adder=args.scaler_adder,
+                device=args.device,
+                bins=80,
+                include_initial=True,
+                max_cells_per_dataset=None,
+                alpha_cap=float(args.alpha_cap),
+                save_dir=plot_save_dir,
+                normalize_per_lineage=args.normalize_per_lineage,
+                model_fptd=args.model_fptd,
+                scaler_fptd=args.scaler_fptd,
+                model_gamma=args.model_gamma,
+                scaler_gamma=args.scaler_gamma,
+                model_gaussian=args.model_gaussian,
+                scaler_gaussian=args.scaler_gaussian,
+                model_lognormal=args.model_lognormal,
+                scaler_lognormal=args.scaler_lognormal,
+                sur_lasso_ln=sur_lasso_ln_main,
+                sur_ols_ln=sur_ols_ln_main,
+                sur_lognormal_red=sur_lognormal_red_main,
+                sur_gengamma_ols=sur_gengamma_ols_main,
+            )
 
-        # (8) Pooled ratio plot with per-dataset curves
-        plot_per_cell_ll_ratio_with_dataset_curves_dataset_level(
-            results_csv_path=args.out,
-            datasets=args.datasets,
-            names=args.names,
-            model_sizer=args.model_sizer,
-            scaler_sizer=args.scaler_sizer,
-            model_adder=args.model_adder,
-            scaler_adder=args.scaler_adder,
-            device=args.device,
-            bins=80,
-            include_initial=True,           # match lineage-level call style [1](https://technionmail-my.sharepoint.com/personal/ron_teichner_technion_ac_il/Documents/Microsoft%20Copilot%20Chat%20Files/ml_estimation.py)
-            max_cells_per_dataset=None,
-            alpha_cap=float(args.alpha_cap),
-            save_dir=plot_save_dir,
-            normalize_per_lineage=args.normalize_per_lineage,
-            model_gamma=args.model_gamma,
-            scaler_gamma=args.scaler_gamma,
-            model_gaussian=args.model_gaussian,
-            scaler_gaussian=args.scaler_gaussian,
-        )
+            # (8) Pooled ratio plot with per-dataset curves
+            plot_per_cell_ll_ratio_with_dataset_curves_dataset_level(
+                results_csv_path=args.out,
+                datasets=args.datasets,
+                names=args.names,
+                model_sizer=args.model_sizer,
+                scaler_sizer=args.scaler_sizer,
+                model_adder=args.model_adder,
+                scaler_adder=args.scaler_adder,
+                device=args.device,
+                bins=80,
+                include_initial=True,
+                max_cells_per_dataset=None,
+                alpha_cap=float(args.alpha_cap),
+                save_dir=plot_save_dir,
+                normalize_per_lineage=args.normalize_per_lineage,
+                model_gamma=args.model_gamma,
+                scaler_gamma=args.scaler_gamma,
+                model_gaussian=args.model_gaussian,
+                scaler_gaussian=args.scaler_gaussian,
+            )
 
         # (9) θu scatter-pair plots (across datasets)
         plot_theta_u_scatter_pairs_dataset_level(
@@ -1389,27 +1404,29 @@ def main():
             show=False,
         )
     
-        plot_loglik_contours_around_mle_per_dataset(
-            results_csv_path=args.out,
-            datasets=args.datasets,
-            names=args.names,
-            model_sizer=args.model_sizer,
-            scaler_sizer=args.scaler_sizer,
-            model_adder=args.model_adder,
-            scaler_adder=args.scaler_adder,
-            device=args.device,
-            grid_n=30,          # start smaller if compute is heavy
-            levels=25,
-            alpha_cap=args.alpha_cap,
-            batch_size=200000,
-            save_dir=plot_save_dir,
-            percentile=args.ll_percentile,
-            normalize_per_lineage=args.normalize_per_lineage,
-        )
+        if not args.skip_heavy_plots:
+            plot_loglik_contours_around_mle_per_dataset(
+                results_csv_path=args.out,
+                datasets=args.datasets,
+                names=args.names,
+                model_sizer=args.model_sizer,
+                scaler_sizer=args.scaler_sizer,
+                model_adder=args.model_adder,
+                scaler_adder=args.scaler_adder,
+                device=args.device,
+                grid_n=30,
+                levels=25,
+                alpha_cap=args.alpha_cap,
+                batch_size=200000,
+                save_dir=plot_save_dir,
+                percentile=args.ll_percentile,
+                normalize_per_lineage=args.normalize_per_lineage,
+            )
 
         print(f"Saved dataset-level summary plots to: {plot_dir}")
 
         # Model-comparison summary figures (grouped bar, ΔLL heatmap, rank-lines)
+        # Always run — includes ll_grouped_bar_core.png which is needed for the notebook.
         plot_model_comparison(pd.read_csv(args.out), plot_save_dir, ll_percentile=args.ll_percentile)
 
         # Generate per_cell_ll_overlay.png for each lineage using dataset-level MLE params
@@ -1420,6 +1437,8 @@ def main():
         _ds_results_df = pd.read_csv(args.out)
 
         for _ds_path, _ds_display in zip(args.datasets, names):
+            if args.skip_heavy_plots:
+                continue
             _ds_row = _ds_results_df[_ds_results_df["dataset"].astype(str) == str(_ds_display)]
             if len(_ds_row) == 0:
                 continue
