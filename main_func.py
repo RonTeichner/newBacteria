@@ -1204,54 +1204,119 @@ def createLineages(
     else:
         u_np = None
 
-    observations = np.zeros((batch_size, int(nGenerations), 4))  # [f, xb, xd, T]
+    # When dimensionless, reject any lineage that contains a cycle with T
+    # outside [T_DL_MIN, T_DL_MAX] and regenerate it from scratch.
+    # If a lineage cannot be accepted within MAX_RETRIES_DL attempts it is
+    # simply dropped — the returned array may therefore have fewer rows than
+    # batch_size.
+    T_DL_MIN = 0.02
+    T_DL_MAX = 3.0
+    MAX_RETRIES_DL = 3
+
+    valid_obs   = []          # accepted lineage arrays,   shape (nGenerations, 4) each
+    valid_u_cols = []         # accepted OU path columns,  shape (len(ts),) each
 
     for l in range(batch_size):
-        if mechanismType in ['sizer', 'adder']:
-            #print(f'lineage {l}')
-            single_cs_series = u_np[:, l]  # length len(ts)
-            u0_lineage = single_cs_series[0]
-        elif mechanismType in ['LFC']:
-            mu_u, sigma_u = 1.0, 0.1 #
-            u0_lineage = mu_u + sigma_u*np.random.randn()
-            single_cs_series = None
+        retries = 0
+        accepted = False
+        last_bad_T = None   # most recent T value that caused a rejection
 
-        for g in range(int(nGenerations)):
-            if g == 0:
-                f = mu_eta
-                if mechanismType in ['sizer', 'LFC']:
-                    xd = u0_lineage
-                    xb = 0.5 * u0_lineage
-                elif mechanismType == 'adder':
-                    xd = 2 * u0_lineage
-                    xb = u0_lineage
+        while retries < MAX_RETRIES_DL:
+            # ── Set up control signal for this lineage ────────────────────
+            if mechanismType in ['sizer', 'adder']:
+                if retries == 0:
+                    single_cs_series = u_np[:, l]
                 else:
-                    raise ValueError(f"Unknown mechanismType: {mechanismType}")
+                    # Regenerate a fresh OU path for this lineage slot
+                    _u0_r = mu_u + sigma_u * torch.randn(1, device=device)
+                    while (_u0_r <= 0).any():
+                        _u0_r = mu_u + sigma_u * torch.randn(1, device=device)
+                    _u_r = ou_generate_paths_on_grid(
+                        u0=_u0_r, mu=mu_u, sigma=sigma_u, tau=tau_u,
+                        ts=ts, device=device,
+                    )
+                    single_cs_series = _u_r.detach().cpu().numpy()[:, 0]
+                u0_lineage = single_cs_series[0]
+            elif mechanismType in ['LFC']:
+                mu_u, sigma_u = 1.0, 0.1
+                u0_lineage = mu_u + sigma_u * np.random.randn()
+                single_cs_series = None
 
-                t_xd = 0.0
-                T = np.log(xd / xb) / (gamma_shape * gamma_scale)
-                t_xb = t_xd - T
-                initBacteria_t_xb = t_xb
-            else:
-                f_above_1 = True
-                while f_above_1:
-                    if noiseLess:
-                        f = mu_eta
+            # ── Simulate nGenerations cycles ──────────────────────────────
+            lin_obs = np.zeros((int(nGenerations), 4))
+            T_rejected = False
+
+            for g in range(int(nGenerations)):
+                if g == 0:
+                    f = mu_eta
+                    if mechanismType in ['sizer', 'LFC']:
+                        xd = u0_lineage
+                        xb = 0.5 * u0_lineage
+                    elif mechanismType == 'adder':
+                        xd = 2 * u0_lineage
+                        xb = u0_lineage
                     else:
-                        f = mu_eta + sigma_eta * np.random.randn()
-                    f_above_1 = (f >= 1) or (f <= 0)
+                        raise ValueError(f"Unknown mechanismType: {mechanismType}")
 
-                xb = observations[l, g-1, 2] * f  # um
-                t_xb = initBacteria_t_xb + observations[l, :g, 3].sum()
-
-                if noiseLess:
-                    t_xd, xd = get_divisionTime(xb, t_xb, single_cs_series, ts, gamma_shape, gamma_scale, mechanismType, alpha=gamma_shape * gamma_scale)
+                    t_xd = 0.0
+                    T = np.log(xd / xb) / (gamma_shape * gamma_scale)
+                    t_xb = t_xd - T
+                    initBacteria_t_xb = t_xb
                 else:
-                    t_xd, xd = get_divisionTime(xb, t_xb, single_cs_series, ts, gamma_shape, gamma_scale, mechanismType, LFC_beta=LFC_beta, LFC_sigma2_zeta=LFC_sigma2_zeta)
+                    f_above_1 = True
+                    while f_above_1:
+                        if noiseLess:
+                            f = mu_eta
+                        else:
+                            f = mu_eta + sigma_eta * np.random.randn()
+                        f_above_1 = (f >= 1) or (f <= 0)
 
-            observations[l, g] = np.array([f, xb, xd, t_xd - t_xb])
+                    xb = lin_obs[g-1, 2] * f
+                    t_xb = initBacteria_t_xb + lin_obs[:g, 3].sum()
 
-    return observations, u_np, ts
+                    if noiseLess:
+                        t_xd, xd = get_divisionTime(xb, t_xb, single_cs_series, ts, gamma_shape, gamma_scale, mechanismType, alpha=gamma_shape * gamma_scale)
+                    else:
+                        t_xd, xd = get_divisionTime(xb, t_xb, single_cs_series, ts, gamma_shape, gamma_scale, mechanismType, LFC_beta=LFC_beta, LFC_sigma2_zeta=LFC_sigma2_zeta)
+
+                T_cycle = t_xd - t_xb
+                lin_obs[g] = np.array([f, xb, xd, T_cycle])
+
+                # ── T-range check: reject entire lineage on first violation ──
+                if dimensionless and (T_cycle < T_DL_MIN or T_cycle > T_DL_MAX):
+                    T_rejected = True
+                    last_bad_T = T_cycle
+                    break
+
+            if not T_rejected:
+                valid_obs.append(lin_obs)
+                if mechanismType in ['sizer', 'adder']:
+                    valid_u_cols.append(single_cs_series)
+                accepted = True
+                break
+
+            retries += 1
+
+        if not accepted:
+            bad_T_str = f"  (last bad T = {last_bad_T:.4f})" if last_bad_T is not None else ""
+            print(
+                f"[createLineages] WARNING: lineage {l} could not satisfy "
+                f"T ∈ [{T_DL_MIN}, {T_DL_MAX}] after {MAX_RETRIES_DL} retries; skipping."
+                f"{bad_T_str}"
+            )
+
+    # ── Assemble outputs ──────────────────────────────────────────────────
+    if valid_obs:
+        observations = np.stack(valid_obs, axis=0)   # (n_valid, nGenerations, 4)
+    else:
+        observations = np.zeros((0, int(nGenerations), 4))
+
+    if mechanismType in ['sizer', 'adder']:
+        u_np_out = np.stack(valid_u_cols, axis=1) if valid_u_cols else np.zeros((len(ts), 0))
+    else:
+        u_np_out = None   # LFC has no OU path array
+
+    return observations, u_np_out, ts
 
 def plot_complete_lineage_from_createLineages(ts, u, observations, lineage_idx=0,
                                               mechanismType="sizer",

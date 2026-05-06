@@ -10,10 +10,17 @@ Thin wrappers that let Jupyter cells call CLI entry-points directly
 """
 
 import io
+import os
 import re
 import sys
 import html
+import pickle
+import shutil
+import warnings
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
+
+import numpy as np
+import pandas as pd
 
 
 @contextmanager
@@ -102,6 +109,7 @@ def run_ml_estimation_dataset(
     scaler_fptd: str,
     mechanisms: list[str] | None = None,
     ll_percentile: float = 15.0,
+    precomputed_csv: str | None = None,
     device: str = "cpu",
     seed: int = 0,
     restarts: int = 10,
@@ -125,6 +133,10 @@ def run_ml_estimation_dataset(
     Only the arguments relevant to the notebook runs are exposed; all
     others retain their script defaults.
 
+    precomputed_csv : str or None
+        Path to a previously saved results CSV.  When provided, the script
+        reads MLE parameters from that file instead of re-running the
+        optimisation (``--precomputed_csv`` flag).
     skip_heavy_plots : bool
         When True (default), passes --skip-heavy-plots to the script,
         skipping expensive per-dataset/per-lineage figure generation
@@ -173,6 +185,8 @@ def run_ml_estimation_dataset(
         "--batch-size",     str(batch_size),
         "--alpha-cap",      str(alpha_cap),
     ]
+    if precomputed_csv is not None:
+        argv.extend(["--precomputed_csv", precomputed_csv])
     if verbose:
         argv.append("--verbose")
     if skip_heavy_plots:
@@ -186,3 +200,248 @@ def run_ml_estimation_dataset(
     else:
         with _argv(argv):
             ml_estimation_dataset.main()
+
+
+# ── Bootstrap progress patterns (augment base set with run-level markers) ──
+_BOOTSTRAP_PROGRESS_PATTERNS = _PROGRESS_PATTERNS + [
+    re.compile(r"\[bootstrap\]"),
+]
+
+
+class _BootstrapProgressBuffer(_ProgressBuffer):
+    """Like _ProgressBuffer but also echoes [bootstrap] lines."""
+
+    def write(self, s: str) -> int:
+        n = io.StringIO.write(self, s)
+        if any(pat.search(s) for pat in _BOOTSTRAP_PROGRESS_PATTERNS):
+            line = s.rstrip("\n")
+            if "=== Dataset:" in line:
+                self._ds_index += 1
+                line = f"  [{self._ds_index}/{self._total}] {line.strip()}"
+            try:
+                self._real_out.write(line + "\n")
+                self._real_out.flush()
+            except Exception:
+                pass
+        return n
+
+
+def run_ml_estimation_bootstrap(
+    datasets: list[str],
+    names: list[str],
+    outdir_name: str,
+    model_sizer: str,
+    scaler_sizer: str,
+    model_adder: str,
+    scaler_adder: str,
+    model_fptd: str,
+    scaler_fptd: str,
+    mechanisms: list[str] | None = None,
+    ll_percentile: float = 15.0,
+    n_bootstrap: int = 20,
+    crop_fraction: float = 0.8,
+    bootstrap_seed: int = 42,
+    bootstrap_out_csv: str = "bootstrap_ll_summary.csv",
+    bootstrap_figure: str = "bootstrap_ll_grouped_bar.png",
+    keep_crops: bool = False,
+    device: str = "cpu",
+    seed: int = 0,
+    restarts: int = 10,
+    steps: int = 600,
+    lr: float = 5e-3,
+    lbfgs_steps: int = 150,
+    presample: int = 300,
+    presample_topk: int = 10,
+    batch_size: int = 200_000,
+    alpha_cap: float = 50.0,
+    verbose: bool = False,
+    skip_heavy_plots: bool = True,
+    collapse_output: bool = True,
+    collapse_max_height_px: int = 400,
+) -> None:
+    """
+    In-process bootstrap wrapper around ml_estimation_dataset.main().
+
+    Replicates the behaviour of ml_estimation_dataset_bootstrap.py but calls
+    ml_estimation_dataset.main() directly (no subprocess) so that stdout/stderr
+    can be captured and displayed as collapsible per-run logs in the notebook.
+
+    Parameters
+    ----------
+    datasets, names
+        Paths and display names for the real datasets (one entry per dataset).
+    outdir_name
+        Root output directory; bootstrap_crops/ and bootstrap_runs/ are created
+        inside it, along with the final summary CSV and figures.
+    model_*/scaler_*
+        Paths to the trained surrogate models and scalers.
+    n_bootstrap
+        Number of bootstrap resampling runs (default 20).
+    crop_fraction
+        Fraction of lineages to keep per dataset per run (default 0.8 = 80 %).
+    bootstrap_seed
+        Master RNG seed for reproducibility (default 42).
+    bootstrap_out_csv
+        Filename (inside outdir_name) for the aggregated results CSV.
+    bootstrap_figure
+        Filename (inside outdir_name) for the summary bar figure.
+    keep_crops
+        When True, the per-run crop .pkl files are NOT deleted after the run.
+    skip_heavy_plots
+        When True (default), passes --skip-heavy-plots to each inner run,
+        skipping expensive per-dataset figure generation.
+    collapse_output
+        When True (default), per-run stdout/stderr is shown in a collapsible
+        dropdown; selected progress lines are always echoed live.
+    """
+    import ml_estimation_dataset
+    import ml_estimation_dataset_bootstrap as bs
+    from ml_estimation_dataset_algorithm import load_observations_and_gt
+
+    if mechanisms is None:
+        mechanisms = ["sizer", "adder", "lfc", "fptd", "baseline"]
+
+    os.makedirs(outdir_name, exist_ok=True)
+
+    # ── Early exit: summary CSV already exists ────────────────────────────
+    csv_out = os.path.join(outdir_name, bootstrap_out_csv)
+    if os.path.isfile(csv_out):
+        print(f"[bootstrap] Summary CSV already exists: {csv_out}")
+        print("[bootstrap] Skipping runs — loading existing summary to regenerate figures.")
+        summary_df = pd.read_csv(csv_out)
+        bs._print_summary(summary_df)
+        fig_base, fig_ext = os.path.splitext(bootstrap_figure)
+        for suffix, filt in [
+            ("",             None),
+            ("_core",        bs.CORE_MECHANISMS),
+            ("_core_no_fptd", bs.CORE_NO_FPTD_MECHANISMS),
+        ]:
+            fig_out = os.path.join(outdir_name, f"{fig_base}{suffix}{fig_ext}")
+            bs._save_figure(summary_df, names, fig_out, mechanism_filter=filt)
+            print(f"[bootstrap] Figure saved: {fig_out}")
+        return
+
+    # ── Load all original datasets once ───────────────────────────────────
+    print("[bootstrap] Loading original datasets …")
+    datasets_obs, datasets_gt = [], []
+    for path in datasets:
+        obs, gt, _ = load_observations_and_gt(path)
+        datasets_obs.append(obs)
+        datasets_gt.append(gt)
+        print(f"  {os.path.basename(path)}: {obs.shape[0]} lineages")
+
+    rng = np.random.default_rng(bootstrap_seed)
+    run_results: list[pd.DataFrame | None] = []
+
+    # Shared argv suffix forwarded to every inner ml_estimation_dataset call
+    base_argv = [
+        "--model-sizer",    model_sizer,
+        "--scaler-sizer",   scaler_sizer,
+        "--model-adder",    model_adder,
+        "--scaler-adder",   scaler_adder,
+        "--model-fptd",     model_fptd,
+        "--scaler-fptd",    scaler_fptd,
+        "--mechanisms",     *mechanisms,
+        "--ll-percentile",  str(ll_percentile),
+        "--device",         device,
+        "--seed",           str(seed),
+        "--restarts",       str(restarts),
+        "--steps",          str(steps),
+        "--lr",             str(lr),
+        "--lbfgs-steps",    str(lbfgs_steps),
+        "--presample",      str(presample),
+        "--presample-topk", str(presample_topk),
+        "--batch-size",     str(batch_size),
+        "--alpha-cap",      str(alpha_cap),
+    ]
+    if verbose:
+        base_argv.append("--verbose")
+    if skip_heavy_plots:
+        base_argv.append("--skip-heavy-plots")
+
+    # ── Bootstrap loop ────────────────────────────────────────────────────
+    for i in range(n_bootstrap):
+        print(f"\n[bootstrap] ── Run {i+1}/{n_bootstrap} " + "─" * 40)
+
+        crop_dir   = os.path.join(outdir_name, "bootstrap_crops", f"run_{i:04d}")
+        run_outdir = os.path.join(outdir_name, "bootstrap_runs",  f"run_{i:04d}")
+        os.makedirs(crop_dir,   exist_ok=True)
+        os.makedirs(run_outdir, exist_ok=True)
+
+        # Create per-run lineage crops
+        crop_paths = []
+        for j, (obs, gt, name) in enumerate(zip(datasets_obs, datasets_gt, names)):
+            n_lin  = obs.shape[0]
+            n_crop = max(1, int(np.floor(n_lin * crop_fraction)))
+            if n_crop == n_lin and crop_fraction < 1.0:
+                warnings.warn(
+                    f"[bootstrap] Dataset '{name}' has only {n_lin} lineage(s); "
+                    f"cannot subsample to {crop_fraction:.0%} — using all."
+                )
+            idx = rng.choice(n_lin, size=n_crop, replace=False)
+            idx.sort()
+            obs_crop = obs[idx]
+            gt_crop  = [gt[k] for k in idx] if gt is not None else None
+            crop_path = os.path.join(crop_dir, f"ds_{j:04d}_{name}.pkl")
+            with open(crop_path, "wb") as fh:
+                pickle.dump({"observations": obs_crop, "gt_theta_u_list": gt_crop}, fh)
+            crop_paths.append(crop_path)
+
+        # Build argv for this run and call ml_estimation_dataset in-process
+        argv = [
+            "ml_estimation_dataset.py",
+            "--datasets",   *crop_paths,
+            "--names",      *names,
+            "--out",        bs._RESULTS_CSV,
+            "--outdirName", run_outdir,
+        ] + base_argv
+
+        try:
+            if collapse_output:
+                buf = _BootstrapProgressBuffer(total=len(datasets))
+                with _argv(argv), redirect_stdout(buf), redirect_stderr(buf):
+                    ml_estimation_dataset.main()
+                _show_collapsible(
+                    buf.getvalue(),
+                    f"Run {i+1}/{n_bootstrap} log (click to expand)",
+                    collapse_max_height_px,
+                )
+            else:
+                with _argv(argv):
+                    ml_estimation_dataset.main()
+        except Exception as exc:
+            warnings.warn(f"[bootstrap] Run {i+1} failed: {exc}. Skipping.")
+            run_results.append(None)
+            continue
+
+        # Read per-run results CSV
+        csv_path = os.path.join(run_outdir, bs._RESULTS_CSV)
+        if not os.path.isfile(csv_path):
+            warnings.warn(f"[bootstrap] Results CSV missing for run {i+1}: {csv_path}. Skipping.")
+            run_results.append(None)
+            continue
+        run_results.append(pd.read_csv(csv_path))
+
+    # ── Cleanup crop files ────────────────────────────────────────────────
+    if not keep_crops:
+        crops_root = os.path.join(outdir_name, "bootstrap_crops")
+        if os.path.isdir(crops_root):
+            shutil.rmtree(crops_root)
+            print(f"\n[bootstrap] Removed crop directory: {crops_root}")
+
+    # ── Aggregate, save CSV, print, and save figures ──────────────────────
+    summary_df = bs._aggregate_results(run_results, names, n_bootstrap)
+    summary_df.to_csv(csv_out, index=False)
+    print(f"[bootstrap] Summary CSV saved: {csv_out}")
+
+    bs._print_summary(summary_df)
+
+    fig_base, fig_ext = os.path.splitext(bootstrap_figure)
+    for suffix, filt in [
+        ("",              None),
+        ("_core",         bs.CORE_MECHANISMS),
+        ("_core_no_fptd", bs.CORE_NO_FPTD_MECHANISMS),
+    ]:
+        fig_out = os.path.join(outdir_name, f"{fig_base}{suffix}{fig_ext}")
+        bs._save_figure(summary_df, names, fig_out, mechanism_filter=filt)
+        print(f"[bootstrap] Figure saved: {fig_out}")

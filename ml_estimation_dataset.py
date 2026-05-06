@@ -227,7 +227,8 @@ def main():
 
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--ll-percentile", type=float, default=5.0,
-                    help="Percentile of per-cell log-likelihood distribution used as optimization objective (default: 85.0).")
+                    help="Lower percentile cut: per-cell LLs below this percentile are excluded from the dataset-level objective. "
+                         "E.g. 15.0 means the bottom 15%% of cells are dropped and the mean of the top 85%% is used.")
     ap.add_argument(
         "--perLineage",
         action="store_true",
