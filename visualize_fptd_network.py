@@ -345,41 +345,54 @@ def visualize(args):
     print(f"Total cells: {X.shape[0]}")
 
     # ------------------------------------------------------------------
-    # 2. Load log-normal network (for trimming)
+    # 2. Load log-normal network (for trimming) — optional
     # ------------------------------------------------------------------
     ln_model_path  = os.path.join(args.outdir, "model_lognormal_full_14features.pt")
     ln_scaler_path = os.path.join(args.outdir, "scalers_lognormal_full_14features.npz")
-    if not os.path.exists(ln_model_path) or not os.path.exists(ln_scaler_path):
-        raise FileNotFoundError(
-            f"Log-normal model not found at {ln_model_path} / {ln_scaler_path}. "
-            "Run train_fptd_real_data.py first."
-        )
 
-    ckpt_ln = torch.load(ln_model_path, map_location=device, weights_only=False)
-    model_ln = MLP(
-        in_dim=ckpt_ln.get("in_dim", 14),
-        hidden_sizes=ckpt_ln.get("hidden_sizes", (64, 64)),
-        head_hidden=ckpt_ln.get("head_hidden", 32),
-        dropout=ckpt_ln.get("dropout", 0.0),
-        out_dim=ckpt_ln.get("out_dim", 2),
-    ).to(device)
-    model_ln.load_state_dict(ckpt_ln["state_dict"])
-    model_ln.eval()
-
-    scalers_ln = np.load(ln_scaler_path)
-    x_mean_ln  = scalers_ln["x_mean"].astype(np.float32)
-    x_scale_ln = scalers_ln["x_scale"].astype(np.float32)
-    y_mean_ln  = scalers_ln["y_mean"].astype(np.float32)
-    y_scale_ln = scalers_ln["y_scale"].astype(np.float32)
+    # Also accept the gengamma model under its production filename as a fallback
+    fallback_model_path  = os.path.join(args.outdir, "fptd_real_model.pt")
+    fallback_scaler_path = os.path.join(args.outdir, "fptd_real_scalers.npz")
 
     # ------------------------------------------------------------------
     # 3. Apply trim mechanism
     # ------------------------------------------------------------------
-    mask = compute_trim_mask(
-        X, T_obs,
-        model_ln, x_mean_ln, x_scale_ln, y_mean_ln, y_scale_ln,
-        args.trim_keep_frac, device,
-    )
+    if os.path.exists(ln_model_path) and os.path.exists(ln_scaler_path):
+        ckpt_ln = torch.load(ln_model_path, map_location=device, weights_only=False)
+        model_ln = MLP(
+            in_dim=ckpt_ln.get("in_dim", 14),
+            hidden_sizes=ckpt_ln.get("hidden_sizes", (64, 64)),
+            head_hidden=ckpt_ln.get("head_hidden", 32),
+            dropout=ckpt_ln.get("dropout", 0.0),
+            out_dim=ckpt_ln.get("out_dim", 2),
+        ).to(device)
+        model_ln.load_state_dict(ckpt_ln["state_dict"])
+        model_ln.eval()
+
+        scalers_ln = np.load(ln_scaler_path)
+        x_mean_ln  = scalers_ln["x_mean"].astype(np.float32)
+        x_scale_ln = scalers_ln["x_scale"].astype(np.float32)
+        y_mean_ln  = scalers_ln["y_mean"].astype(np.float32)
+        y_scale_ln = scalers_ln["y_scale"].astype(np.float32)
+
+        mask = compute_trim_mask(
+            X, T_obs,
+            model_ln, x_mean_ln, x_scale_ln, y_mean_ln, y_scale_ln,
+            args.trim_keep_frac, device,
+        )
+        print(f"After trimming ({args.trim_keep_frac:.0%} keep): {mask.sum()} cells")
+    else:
+        # Log-normal model not available — fall back to a simple percentile trim on T
+        print(
+            f"[INFO] Log-normal model not found; falling back to T-percentile trim "
+            f"(keep central {args.trim_keep_frac:.0%})."
+        )
+        lo_pct = 100.0 * (1.0 - args.trim_keep_frac) / 2.0
+        hi_pct = 100.0 - lo_pct
+        T_lo, T_hi = np.percentile(T_obs, [lo_pct, hi_pct])
+        mask = (T_obs >= T_lo) & (T_obs <= T_hi)
+        print(f"After T-percentile trim ({args.trim_keep_frac:.0%} keep): {mask.sum()} cells")
+
     X_trim = X[mask]
     print(f"After trimming ({args.trim_keep_frac:.0%} keep): {X_trim.shape[0]} cells")
 
