@@ -3302,10 +3302,15 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
             hat_tau_plot = hat_tau
             tau_label = "tau_u (dimensionless)"
 
+        # Compute CV = sigma_u / mu_u (NaN where mu <= 0)
+        cv_mask = (gt_mu > 0) & (hat_mu > 0) & np.isfinite(gt_sig) & np.isfinite(hat_sig)
+        gt_cv = np.where(cv_mask, gt_sig / gt_mu, np.nan)
+        hat_cv = np.where(cv_mask, hat_sig / hat_mu, np.nan)
+
         # Colors per dataset
         colors = [ds_to_color.get(d, "0.55") for d in ds_list]
 
-        fig, axes = plt.subplots(1, 3, figsize=(16.8, 5.2))
+        fig, axes = plt.subplots(2, 2, figsize=(13.0, 10.0))
 
         def _scatter(ax, x, y, title, xlabel, ylabel):
             ax.scatter(x, y, s=55, alpha=0.78, linewidths=0, c=colors)
@@ -3324,16 +3329,9 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
             ax.set_ylabel(ylabel)
             ax.grid(alpha=0.25, linestyle="--")
 
+        # Top row: tau_u (left), CV = sigma_u/mu_u (right)
         _scatter(
-            axes[0],
-            gt_mu,
-            hat_mu,
-            f"{truth}: GT vs MLE — mu_u",
-            "GT mu_u (dimensionless)",
-            "MLE mu_u (dimensionless)",
-        )
-        _scatter(
-            axes[1],
+            axes[0, 0],
             gt_tau_plot,
             hat_tau_plot,
             f"{truth}: GT vs MLE — tau_u",
@@ -3341,7 +3339,24 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
             f"MLE {tau_label}",
         )
         _scatter(
-            axes[2],
+            axes[0, 1],
+            gt_cv,
+            hat_cv,
+            f"{truth}: GT vs MLE — CV (σ_u/μ_u)",
+            "GT CV (dimensionless)",
+            "MLE CV (dimensionless)",
+        )
+        # Bottom row: mu_u (left), sigma_u (right)
+        _scatter(
+            axes[1, 0],
+            gt_mu,
+            hat_mu,
+            f"{truth}: GT vs MLE — mu_u",
+            "GT mu_u (dimensionless)",
+            "MLE mu_u (dimensionless)",
+        )
+        _scatter(
+            axes[1, 1],
             gt_sig,
             hat_sig,
             f"{truth}: GT vs MLE — sigma_u",
@@ -3373,7 +3388,7 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
             fontsize=13,
         )
 
-        fig.tight_layout(rect=[0, 0.02, 0.84, 0.92])
+        fig.tight_layout(rect=[0, 0.02, 0.84, 0.95])
         out = os.path.join(pooled_dir, f"gt_vs_hat_theta_u_{truth}_dataset_level.png")
         fig.savefig(out, dpi=dpi, bbox_inches="tight")
 
