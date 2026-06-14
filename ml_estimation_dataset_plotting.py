@@ -1166,6 +1166,17 @@ def plot_per_cell_ll_overlay_dataset_level(
 
     path_by_name = {n: p for n, p in zip(names, datasets)}
 
+    # Derive mechanism name from the most common truth label in the CSV.
+    # Only append a suffix when all datasets share a single known mechanism
+    # (i.e. synthetic runs); leave the filename unchanged for real data where
+    # truth is absent, mixed, or "unknown".
+    _mech_suffix = ""
+    if "truth" in df.columns:
+        _truth_counts = df["truth"].dropna().str.lower().value_counts()
+        _known = _truth_counts.drop(labels=["unknown"], errors="ignore")
+        if len(_known) == 1:
+            _mech_suffix = f"_{_known.idxmax()}"
+
     sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
     sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
     sur_fptd = None
@@ -1925,20 +1936,21 @@ def plot_per_cell_ll_overlay_dataset_level(
         fig4, (ax4_pdf, ax4_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
         _hist_range4 = tuple(core4_xlim) if core4_xlim is not None else None
-        ax4_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={pooled_s.size})", range=_hist_range4)
-        ax4_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={pooled_a.size})", range=_hist_range4)
+        ax4_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label="sizer", range=_hist_range4)
+        ax4_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label="adder", range=_hist_range4)
         if pooled_lfc.size:
-            ax4_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})", range=_hist_range4)
+            ax4_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label="lfc", range=_hist_range4)
         if pooled_fptd_arr.size:
-            ax4_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={pooled_fptd_arr.size})", range=_hist_range4)
+            ax4_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label="fptd", range=_hist_range4)
         if pooled_baseline_arr.size:
-            ax4_pdf.hist(pooled_baseline_arr, bins=bins, density=True, alpha=0.45, color="black", label=f"baseline (n={pooled_baseline_arr.size})", range=_hist_range4)
-        ax4_pdf.set_title("POOLED per-cell LL PDF (overlay) — sizer / adder / lfc / fptd / baseline")
-        ax4_pdf.set_xlabel("per-cycle log-likelihood contribution")
-        ax4_pdf.set_ylabel("density")
+            ax4_pdf.hist(pooled_baseline_arr, bins=bins, density=True, alpha=0.45, color="black", label="baseline", range=_hist_range4)
+        ax4_pdf.set_title("Per-cell log likelihood PDF", fontsize=16)
+        ax4_pdf.set_xlabel("log-likelihood", fontsize=16)
+        ax4_pdf.set_ylabel("density", fontsize=16)
+        ax4_pdf.tick_params(labelsize=16)
         ax4_pdf.grid(alpha=0.25, linestyle="--")
         ax4_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-        ax4_pdf.legend(frameon=False)
+        ax4_pdf.legend(frameon=False, fontsize=16)
 
         xs, ys = _ecdf(pooled_s)
         ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer")
@@ -1953,21 +1965,22 @@ def plot_per_cell_ll_overlay_dataset_level(
         if pooled_baseline_arr.size:
             xs, ys = _ecdf(pooled_baseline_arr)
             ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
-        ax4_cdf.set_title("POOLED per-cell LL CDF (overlay) — sizer / adder / lfc / fptd / baseline")
-        ax4_cdf.set_xlabel("per-cycle log-likelihood contribution")
-        ax4_cdf.set_ylabel("CDF")
+        ax4_cdf.set_title("Per-cell log likelihood CDF", fontsize=16)
+        ax4_cdf.set_xlabel("log-likelihood", fontsize=16)
+        ax4_cdf.set_ylabel("CDF", fontsize=16)
+        ax4_cdf.tick_params(labelsize=16)
         ax4_cdf.set_ylim(-0.02, 1.02)
         ax4_cdf.grid(alpha=0.25, linestyle="--")
         ax4_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-        ax4_cdf.legend(frameon=False)
+        ax4_cdf.legend(frameon=False, fontsize=16)
 
         if core4_xlim is not None:
             ax4_pdf.set_xlim(*core4_xlim)
             ax4_cdf.set_xlim(*core4_xlim)
 
-        fig4.suptitle(f"POOLED — per-cycle LL overlay [core 4 + baseline] (include_initial={include_initial})", fontsize=13)
+        fig4.suptitle(f"POOLED — per-cycle LL overlay [core 4 + baseline] (include_initial={include_initial})", fontsize=16)
         fig4.tight_layout(rect=[0, 0.02, 1, 0.92])
-        fig4.savefig(os.path.join(pooled_dir, "per_cell_ll_pdf_cdf_overlay_core4_POOLED.png"), dpi=dpi)
+        fig4.savefig(os.path.join(pooled_dir, f"per_cell_ll_pdf_cdf_overlay_core4_POOLED{_mech_suffix}.png"), dpi=dpi)
         plt.close(fig4)
 
     # core-4 no-fptd POOLED overlay: adder, sizer, lfc, baseline only
@@ -3296,11 +3309,11 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
         if log_tau:
             gt_tau_plot = np.log10(np.maximum(gt_tau, 1e-300))
             hat_tau_plot = np.log10(np.maximum(hat_tau, 1e-300))
-            tau_label = "log10(tau_u) (dimensionless)"
+            tau_label = r"$\log_{10}(\tau_u)$"
         else:
             gt_tau_plot = gt_tau
             hat_tau_plot = hat_tau
-            tau_label = "tau_u (dimensionless)"
+            tau_label = r"$\tau_u$"
 
         # Compute CV = sigma_u / mu_u (NaN where mu <= 0)
         cv_mask = (gt_mu > 0) & (hat_mu > 0) & np.isfinite(gt_sig) & np.isfinite(hat_sig)
@@ -3324,44 +3337,45 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
                 ax.plot([lo, hi], [lo, hi], "k--", lw=1.0, alpha=0.9)
                 ax.set_xlim(lo, hi)
                 ax.set_ylim(lo, hi)
-            ax.set_title(title)
-            ax.set_xlabel(xlabel)
-            ax.set_ylabel(ylabel)
+            ax.set_title(title, fontsize=16)
+            ax.set_xlabel(xlabel, fontsize=16)
+            ax.set_ylabel(ylabel, fontsize=16)
+            ax.tick_params(labelsize=16)
             ax.grid(alpha=0.25, linestyle="--")
 
-        # Top row: tau_u (left), CV = sigma_u/mu_u (right)
+        # Top row: mu_u (left), CV = sigma_u/mu_u (right)
         _scatter(
             axes[0, 0],
-            gt_tau_plot,
-            hat_tau_plot,
-            f"{truth}: GT vs MLE — tau_u",
-            f"GT {tau_label}",
-            f"MLE {tau_label}",
+            gt_mu,
+            hat_mu,
+            f"{truth}: GT vs MLE — " + r"$\mu_u$",
+            r"GT $\mu_u$",
+            r"MLE $\hat{\mu}_u$",
         )
         _scatter(
             axes[0, 1],
             gt_cv,
             hat_cv,
-            f"{truth}: GT vs MLE — CV (σ_u/μ_u)",
-            "GT CV (dimensionless)",
-            "MLE CV (dimensionless)",
+            r"$\mathrm{" + truth + r"}$: GT vs MLE — CV ($\sigma_u/\mu_u$)",
+            r"GT CV ($\sigma_u/\mu_u$)",
+            r"MLE CV ($\hat{\sigma}_u/\hat{\mu}_u$)",
         )
-        # Bottom row: mu_u (left), sigma_u (right)
+        # Bottom row: tau_u (left), sigma_u (right)
         _scatter(
             axes[1, 0],
-            gt_mu,
-            hat_mu,
-            f"{truth}: GT vs MLE — mu_u",
-            "GT mu_u (dimensionless)",
-            "MLE mu_u (dimensionless)",
+            gt_tau_plot,
+            hat_tau_plot,
+            f"{truth}: GT vs MLE — " + r"$\tau_u$",
+            r"GT $\tau_u$",
+            r"MLE $\hat{\tau}_u$",
         )
         _scatter(
             axes[1, 1],
             gt_sig,
             hat_sig,
-            f"{truth}: GT vs MLE — sigma_u",
-            "GT sigma_u (dimensionless)",
-            "MLE sigma_u (dimensionless)",
+            f"{truth}: GT vs MLE — " + r"$\sigma_u$",
+            r"GT $\sigma_u$",
+            r"MLE $\hat{\sigma}_u$",
         )
 
         # Legend with dataset names (only those appearing in this truth group)
@@ -3375,17 +3389,17 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
             handles=group_handles,
             title="dataset",
             frameon=False,
-            fontsize=9,
-            title_fontsize=10,
+            fontsize=16,
+            title_fontsize=16,
             ncol=legend_ncol,
             bbox_to_anchor=(1.01, 1.0),
             loc="upper left",
         )
 
         fig.suptitle(
-            f"Dataset-level GT vs MLE (dimensionless) — truth={truth}\n"
-            f"(only datasets with identical perLineage GT θu)",
-            fontsize=13,
+            f"Dataset-level GT vs MLE — truth={truth}\n"
+            f"(only datasets with identical perLineage GT " + r"$\theta_u$)",
+            fontsize=16,
         )
 
         fig.tight_layout(rect=[0, 0.02, 0.84, 0.95])
@@ -3425,26 +3439,27 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
                 ax.plot([lo, hi], [lo, hi], "k--", lw=1.0, alpha=0.9)
                 ax.set_xlim(lo, hi)
                 ax.set_ylim(lo, hi)
-            ax.set_title(title)
-            ax.set_xlabel(xlabel)
-            ax.set_ylabel(ylabel)
+            ax.set_title(title, fontsize=16)
+            ax.set_xlabel(xlabel, fontsize=16)
+            ax.set_ylabel(ylabel, fontsize=16)
+            ax.tick_params(labelsize=16)
             ax.grid(alpha=0.25, linestyle="--")
 
         _scatter_lfc(
             axes[0],
             gt_beta,
             hat_beta,
-            "lfc: GT vs MLE — beta",
-            "GT beta",
-            "MLE beta_hat_lfc",
+            r"lfc: GT vs MLE — $\beta$",
+            r"GT $\beta$",
+            r"MLE $\hat{\beta}$",
         )
         _scatter_lfc(
             axes[1],
             gt_sigma2,
             hat_sigma2,
-            "lfc: GT vs MLE — sigma2_zeta",
-            "GT sigma2_zeta",
-            "MLE sigma2_zeta_hat_lfc",
+            r"lfc: GT vs MLE — $\sigma^2_\zeta$",
+            r"GT $\sigma^2_\zeta$",
+            r"MLE $\hat{\sigma}^2_\zeta$",
         )
 
         uniq_group = sorted(set(ds_list), key=lambda x: dataset_names.index(x) if x in dataset_names else 10**9)
@@ -3457,8 +3472,8 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
             handles=group_handles,
             title="dataset",
             frameon=False,
-            fontsize=9,
-            title_fontsize=10,
+            fontsize=16,
+            title_fontsize=16,
             ncol=legend_ncol,
             bbox_to_anchor=(1.01, 1.0),
             loc="upper left",
@@ -3466,11 +3481,11 @@ def plot_gt_vs_hat_theta_u_dataset_level_if_identical_gt(
 
         fig.suptitle(
             "Dataset-level GT vs MLE — truth=lfc",
-            fontsize=13,
+            fontsize=16,
         )
 
         fig.tight_layout(rect=[0, 0.02, 0.84, 0.92])
-        out = os.path.join(pooled_dir, "gt_vs_hat_lfc_dataset_level.png")
+        out = os.path.join(pooled_dir, "gt_vs_hat_theta_u_lfc_dataset_level.png")
         fig.savefig(out, dpi=dpi, bbox_inches="tight")
 
         if show:

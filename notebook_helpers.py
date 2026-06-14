@@ -445,3 +445,88 @@ def run_ml_estimation_bootstrap(
         fig_out = os.path.join(outdir_name, f"{fig_base}{suffix}{fig_ext}")
         bs._save_figure(summary_df, names, fig_out, mechanism_filter=filt)
         print(f"[bootstrap] Figure saved: {fig_out}")
+
+
+def regenerate_bootstrap_overlay_figures(
+    outdir_name: str,
+    datasets: list[str],
+    names: list[str],
+    model_sizer: str,
+    scaler_sizer: str,
+    model_adder: str,
+    scaler_adder: str,
+    model_fptd: str | None = None,
+    scaler_fptd: str | None = None,
+    device: str = "cpu",
+    alpha_cap: float = 50.0,
+) -> None:
+    """
+    Regenerate per_cell_ll_pdf_cdf_overlay_core4_POOLED.png for every
+    existing bootstrap run directory without re-running inference.
+
+    Scans <outdir_name>/bootstrap_runs/run_XXXX/ directories, finds the
+    saved results CSV, and calls plot_per_cell_ll_overlay_dataset_level
+    directly to redraw the figure with current plotting code.
+
+    Parameters
+    ----------
+    outdir_name
+        Root bootstrap output directory (same value passed to
+        run_ml_estimation_bootstrap).
+    datasets, names
+        Original dataset paths and display names (same as passed to
+        run_ml_estimation_bootstrap).
+    model_*/scaler_*
+        Paths to the trained surrogate models and scalers.
+    """
+    import glob
+    import ml_estimation_dataset_bootstrap as bs
+    from ml_estimation_dataset_plotting import plot_per_cell_ll_overlay_dataset_level
+
+    runs_root = os.path.join(outdir_name, "bootstrap_runs")
+    if not os.path.isdir(runs_root):
+        print(f"[regen] No bootstrap_runs directory found at: {runs_root}")
+        return
+
+    run_dirs = sorted(glob.glob(os.path.join(runs_root, "run_*")))
+    if not run_dirs:
+        print(f"[regen] No run directories found in: {runs_root}")
+        return
+
+    print(f"[regen] Found {len(run_dirs)} run(s) — regenerating overlay figures …\n")
+
+    for run_dir in run_dirs:
+        csv_path = os.path.join(run_dir, bs._RESULTS_CSV)
+        if not os.path.isfile(csv_path):
+            print(f"  [skip] No results CSV in {run_dir}")
+            continue
+
+        # Locate the crop dataset files saved during the bootstrap run.
+        # Fall back to the original datasets if crops are absent (already cleaned up).
+        run_idx  = os.path.basename(run_dir)   # e.g. "run_0000"
+        crop_dir = os.path.join(outdir_name, "bootstrap_crops", run_idx)
+        if os.path.isdir(crop_dir):
+            import glob as _glob
+            crop_files = sorted(_glob.glob(os.path.join(crop_dir, "*.pkl")))
+            ds_paths = crop_files if crop_files else datasets
+        else:
+            ds_paths = datasets
+
+        try:
+            plot_per_cell_ll_overlay_dataset_level(
+                results_csv_path = csv_path,
+                datasets         = ds_paths,
+                names            = names,
+                model_sizer      = model_sizer,
+                scaler_sizer     = scaler_sizer,
+                model_adder      = model_adder,
+                scaler_adder     = scaler_adder,
+                model_fptd       = model_fptd,
+                scaler_fptd      = scaler_fptd,
+                device           = device,
+                alpha_cap        = alpha_cap,
+                save_dir         = run_dir,
+            )
+            print(f"  [ok] {run_idx}")
+        except Exception as exc:
+            print(f"  [error] {run_idx}: {exc}")
