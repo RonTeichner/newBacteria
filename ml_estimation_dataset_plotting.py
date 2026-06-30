@@ -1756,7 +1756,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax5_cdf.set_ylim(-0.02, 1.02)
             ax5_cdf.grid(alpha=0.25, linestyle="--")
             ax5_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-            ax5_cdf.legend(frameon=False)
+            ax5_cdf.legend(frameon=False, loc="lower right")
 
             ax5_pdf.set_xlim(*core5_xlim)
             ax5_cdf.set_xlim(*core5_xlim)
@@ -1936,35 +1936,54 @@ def plot_per_cell_ll_overlay_dataset_level(
         fig4, (ax4_pdf, ax4_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
         _hist_range4 = tuple(core4_xlim) if core4_xlim is not None else None
-        ax4_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label="sizer", range=_hist_range4)
-        ax4_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label="adder", range=_hist_range4)
+
+        def _csv_mean_label(name: str, col: str, arr: np.ndarray) -> str:
+            """Legend label using the mean of the per-dataset trimmed LL from the CSV.
+
+            Falls back to np.mean(arr) if the column is absent or all-NaN.
+            Format: 'sizer  $\\bar{l}_{\\text{sizer}}=0.50$'
+            """
+            mean_val = np.nan
+            if col in df.columns:
+                vals = pd.to_numeric(df[col], errors="coerce").dropna()
+                if len(vals) > 0:
+                    mean_val = float(vals.mean())
+            if not np.isfinite(mean_val):
+                if arr.size > 0:
+                    mean_val = float(np.mean(arr))
+                else:
+                    return name
+            return f"{name}, {mean_val:.2f}"
+
+        ax4_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=_csv_mean_label("sizer", "ll_sizer", pooled_s), range=_hist_range4)
+        ax4_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=_csv_mean_label("adder", "ll_adder", pooled_a), range=_hist_range4)
         if pooled_lfc.size:
-            ax4_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label="lfc", range=_hist_range4)
+            ax4_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=_csv_mean_label("lfc", "ll_lfc", pooled_lfc), range=_hist_range4)
         if pooled_fptd_arr.size:
-            ax4_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label="fptd", range=_hist_range4)
+            ax4_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label=_csv_mean_label("fptd", "ll_fptd", pooled_fptd_arr), range=_hist_range4)
         if pooled_baseline_arr.size:
-            ax4_pdf.hist(pooled_baseline_arr, bins=bins, density=True, alpha=0.45, color="black", label="baseline", range=_hist_range4)
+            ax4_pdf.hist(pooled_baseline_arr, bins=bins, density=True, alpha=0.45, color="black", label=_csv_mean_label("baseline", "ll_baseline", pooled_baseline_arr), range=_hist_range4)
         ax4_pdf.set_title("Per-cell log likelihood PDF", fontsize=16)
         ax4_pdf.set_xlabel("log-likelihood", fontsize=16)
         ax4_pdf.set_ylabel("density", fontsize=16)
         ax4_pdf.tick_params(labelsize=16)
         ax4_pdf.grid(alpha=0.25, linestyle="--")
         ax4_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-        ax4_pdf.legend(frameon=False, fontsize=16)
+        ax4_pdf.legend(frameon=False, fontsize=14, loc="best")
 
         xs, ys = _ecdf(pooled_s)
-        ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer")
+        ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label=_csv_mean_label("sizer", "ll_sizer", pooled_s))
         xs, ys = _ecdf(pooled_a)
-        ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="adder")
+        ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label=_csv_mean_label("adder", "ll_adder", pooled_a))
         if pooled_lfc.size:
             xs, ys = _ecdf(pooled_lfc)
-            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
+            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label=_csv_mean_label("lfc", "ll_lfc", pooled_lfc))
         if pooled_fptd_arr.size:
             xs, ys = _ecdf(pooled_fptd_arr)
-            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
+            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label=_csv_mean_label("fptd", "ll_fptd", pooled_fptd_arr))
         if pooled_baseline_arr.size:
             xs, ys = _ecdf(pooled_baseline_arr)
-            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
+            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label=_csv_mean_label("baseline", "ll_baseline", pooled_baseline_arr))
         ax4_cdf.set_title("Per-cell log likelihood CDF", fontsize=16)
         ax4_cdf.set_xlabel("log-likelihood", fontsize=16)
         ax4_cdf.set_ylabel("CDF", fontsize=16)
@@ -1972,7 +1991,7 @@ def plot_per_cell_ll_overlay_dataset_level(
         ax4_cdf.set_ylim(-0.02, 1.02)
         ax4_cdf.grid(alpha=0.25, linestyle="--")
         ax4_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-        ax4_cdf.legend(frameon=False, fontsize=16)
+        ax4_cdf.legend(frameon=False, fontsize=14, loc="best")
 
         if core4_xlim is not None:
             ax4_pdf.set_xlim(*core4_xlim)

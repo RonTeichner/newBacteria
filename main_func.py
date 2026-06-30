@@ -583,7 +583,7 @@ class SDE_1D(nn.Module):
         return self.WienerGain*torch.ones_like(c)
 
 
-def plot_cs_and_lineage(ts, samples, observations, xlabel, ylabel, title='', mechanismType='sizer', FPTs=None, paramStr='', xlim=None, ylim=None, filename=None, hist=None, bin_edges=None, plotOnlyInputHist=False, likelihoodDict=None):
+def plot_cs_and_lineage(ts, samples, observations, xlabel, ylabel, title='', mechanismType='sizer', FPTs=None, paramStr='', xlim=None, ylim=None, filename=None, hist=None, bin_edges=None, plotOnlyInputHist=False, likelihoodDict=None, suppress_show=False):
     samples = np.transpose(samples[:,:,0])
     colors = ['brown', 'magenta', 'purple']
     axx,ab = 16/3, 9/3
@@ -694,7 +694,9 @@ def plot_cs_and_lineage(ts, samples, observations, xlabel, ylabel, title='', mec
             plt.plot(bin_edges[:-1] + np.diff(bin_edges)/2, hist)
     
     plt.tight_layout()
-    if filename is None:
+    if suppress_show:
+        pass  # caller handles save/show
+    elif filename is None:
         plt.show()
     else:
         plt.savefig(filename, dpi=150)
@@ -1320,14 +1322,21 @@ def createLineages(
 
 def plot_complete_lineage_from_createLineages(ts, u, observations, lineage_idx=0,
                                               mechanismType="sizer",
-                                              titleStr="", xlabel="min",
-                                              ylabel=r"$\mathrm{[\mu m]}$",
+                                              tau_u=None, mu_u=None, sigma_u=None,
+                                              xlabel="min",
+                                              ylabel=r"$\mu m$",
+                                              ylim=[0, 1.2],
                                               extra_minutes=5):
     """
     Plot the 'complete lineage' in the SAME time origin as createLineages:
     time starts at 0, which corresponds to the birth of generation 1.
     Therefore we drop generation 0 (which started at negative time).
     """
+    # Build title from OU parameters
+    title = (r"$\tau_u=$" + f"{tau_u}" +
+             r", $\mu_u=$" + f"{mu_u}" +
+             r", $\sigma_u=$" + f"{sigma_u}")
+
     # Ensure u is (T, B, 1)
     if isinstance(u, torch.Tensor):
         u_np = u.detach().cpu().numpy()
@@ -1351,9 +1360,34 @@ def plot_complete_lineage_from_createLineages(ts, u, observations, lineage_idx=0
         observations=obs_plot,                                     # (1,nGen-1,4)
         xlabel=xlabel,
         ylabel=ylabel,
-        title=titleStr,
-        mechanismType=mechanismType
+        title=title,
+        mechanismType=mechanismType,
+        suppress_show=True,  # we handle font sizes, save, and show below
     )
+
+    # Apply font sizes, legend, save, then show
+    plt.xlabel(xlabel, fontsize=22)
+    plt.ylabel(ylabel, fontsize=22)
+    plt.title(title, fontsize=22)
+    plt.xticks(fontsize=18)
+    plt.yticks(fontsize=18)
+    plt.tight_layout()
+    if ylim is not None:
+        plt.ylim(ylim)
+
+    import matplotlib.lines as mlines
+    legend_handles = [
+        mlines.Line2D([], [], color='green', marker='o', linestyle='None', markersize=7, label=r'$x_b$'),
+        mlines.Line2D([], [], color='red',   marker='o', linestyle='None', markersize=7, label=r'$x_d$'),
+        mlines.Line2D([], [], color='green', linestyle='--', linewidth=1.5, label=r'$\Delta(t)$'),
+        mlines.Line2D([], [], color='black', linestyle='--', linewidth=1.5, label=r'$x(t)$'),
+        mlines.Line2D([], [], color='red',   linestyle='-',  linewidth=1.5, label=r'$u(t)$'),
+    ]
+    plt.legend(handles=legend_handles, fontsize=16, ncol=3, loc='lower right')
+
+    fname = f"./workspace/lineage_{mechanismType}_tau{tau_u}_mu{mu_u}_sig{sigma_u}_idx{lineage_idx}.png"
+    plt.savefig(fname, dpi=200)
+    plt.show()
 
 def createLineages_torchsde(mu_eta, sigma_eta, gamma_shape, gamma_scale, mu_u, sigma_u, tau_u, nGenerations, batch_size, mechanismType, noiseLess=False, sdeRes='adaptive'):
         nMinPerGeneration = 60.0

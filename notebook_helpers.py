@@ -530,3 +530,62 @@ def regenerate_bootstrap_overlay_figures(
             print(f"  [ok] {run_idx}")
         except Exception as exc:
             print(f"  [error] {run_idx}: {exc}")
+
+
+def regenerate_core4_overlay_single(
+    results_csv_path: str,
+    outdir_name: str,
+    datasets: list[str],
+    names: list[str],
+    model_sizer: str,
+    scaler_sizer: str,
+    model_adder: str,
+    scaler_adder: str,
+    model_fptd: str,
+    scaler_fptd: str,
+    device: str = "cpu",
+    alpha_cap: float = 50.0,
+) -> None:
+    """
+    Regenerate per_cell_ll_pdf_cdf_overlay_core4_POOLED.png for a single
+    (non-bootstrap) run without re-running the optimisation.
+
+    Reads MLE results from *results_csv_path* and calls
+    plot_per_cell_ll_overlay_dataset_level directly, saving the figure to
+    <outdir_name>/POOLED/ (same location as the original run).
+
+    Parameters
+    ----------
+    results_csv_path
+        Path to the per-dataset results CSV produced by run_ml_estimation_dataset
+        (the ``out`` argument, e.g. ``ml_per_dataset_results_level_synthAdder.csv``).
+    outdir_name
+        Output directory used in the original run_ml_estimation_dataset call
+        (the ``outdir_name`` argument).  The regenerated figure is saved there.
+    datasets, names
+        Same dataset paths and display names passed to run_ml_estimation_dataset.
+    model_*/scaler_*
+        Paths to the trained surrogate models and scalers.
+    """
+    from ml_estimation_dataset_plotting import plot_per_cell_ll_overlay_dataset_level
+
+    print(f"[regen] Regenerating core-4 overlay from {results_csv_path} …")
+    try:
+        plot_per_cell_ll_overlay_dataset_level(
+            results_csv_path = results_csv_path,
+            datasets         = datasets,
+            names            = names,
+            model_sizer      = model_sizer,
+            scaler_sizer     = scaler_sizer,
+            model_adder      = model_adder,
+            scaler_adder     = scaler_adder,
+            model_fptd       = model_fptd,
+            scaler_fptd      = scaler_fptd,
+            device           = device,
+            alpha_cap        = alpha_cap,
+            save_dir         = outdir_name,
+        )
+        print(f"[regen] Done — figure saved to {outdir_name}/POOLED/")
+    except Exception as exc:
+        print(f"[regen] Error: {exc}")
+        raise
