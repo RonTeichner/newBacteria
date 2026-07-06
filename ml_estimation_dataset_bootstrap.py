@@ -529,13 +529,13 @@ def _save_figure(summary_df: pd.DataFrame, names: list[str], out_path: str,
         labels_used.append(mech)
 
     ax.set_xticks(x)
-    ax.set_xticklabels(datasets, rotation=20, ha="right", fontsize=16)
-    ax.set_xlabel("Dataset", fontsize=16)
-    ax.set_ylabel("Mean log-likelihood (±1 std)", fontsize=16)
-    ax.set_title("Bootstrap LL summary", fontsize=16)
-    ax.tick_params(axis="y", labelsize=16)
+    ax.set_xticklabels(datasets, rotation=20, ha="right", fontsize=22)
+    ax.set_xlabel("Dataset", fontsize=22)
+    ax.set_ylabel("Mean log-likelihood (±1 std)", fontsize=22)
+    ax.set_title("Bootstrap LL summary", fontsize=22)
+    ax.tick_params(axis="y", labelsize=22)
     if labels_used:
-        ax.legend(handles, labels_used, loc="best", fontsize=16)
+        ax.legend(handles, labels_used, loc="upper left", fontsize=16)
     ax.grid(axis="y", linestyle="--", alpha=0.4)
     fig.tight_layout()
 
