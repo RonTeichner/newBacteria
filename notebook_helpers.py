@@ -479,9 +479,11 @@ def regenerate_bootstrap_overlay_figures(
     model_*/scaler_*
         Paths to the trained surrogate models and scalers.
     """
-    import glob
+    import glob, importlib
     import ml_estimation_dataset_bootstrap as bs
-    from ml_estimation_dataset_plotting import plot_per_cell_ll_overlay_dataset_level
+    import ml_estimation_dataset_plotting as _plt_mod
+    importlib.reload(_plt_mod)
+    plot_per_cell_ll_overlay_dataset_level = _plt_mod.plot_per_cell_ll_overlay_dataset_level
 
     runs_root = os.path.join(outdir_name, "bootstrap_runs")
     if not os.path.isdir(runs_root):

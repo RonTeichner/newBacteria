@@ -515,6 +515,7 @@ def _save_figure(summary_df: pd.DataFrame, names: list[str], out_path: str,
         if not means:
             continue
 
+        _DISPLAY_NAMES = {"fptd": "data-driven"}
         bar = ax.bar(
             positions, means,
             width=bar_width * 0.9,
@@ -522,11 +523,11 @@ def _save_figure(summary_df: pd.DataFrame, names: list[str], out_path: str,
             yerr=stds,
             capsize=4,
             error_kw={"elinewidth": 1.5},
-            label=mech,
+            label=_DISPLAY_NAMES.get(mech, mech),
             alpha=0.85,
         )
         handles.append(bar)
-        labels_used.append(mech)
+        labels_used.append(_DISPLAY_NAMES.get(mech, mech))
 
     ax.set_xticks(x)
     ax.set_xticklabels(datasets, rotation=20, ha="right", fontsize=22)

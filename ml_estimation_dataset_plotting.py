@@ -213,7 +213,7 @@ def plot_ml_summary_from_csv(
                 if _ll_l.size > 0:
                     ax_pdf.hist(_ll_l, bins=30, alpha=0.7, color="tab:green", label="lfc", density=True)
                 if _ll_f.size > 0:
-                    ax_pdf.hist(_ll_f, bins=30, alpha=0.7, color="tab:red", label="fptd", density=True)
+                    ax_pdf.hist(_ll_f, bins=30, alpha=0.7, color="tab:red", label="data-driven", density=True)
                 if _ll_gm.size > 0:
                     ax_pdf.hist(_ll_gm, bins=30, alpha=0.7, color="tab:purple", label="gamma", density=True)
                 if _ll_gs.size > 0:
@@ -247,7 +247,7 @@ def plot_ml_summary_from_csv(
                     ax_cdf.plot(xs_l, ys_l, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
                 if _ll_f.size > 0:
                     xs_f, ys_f = _ecdf(_ll_f)
-                    ax_cdf.plot(xs_f, ys_f, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
+                    ax_cdf.plot(xs_f, ys_f, lw=2.0, alpha=0.9, color="tab:red", label="data-driven")
                 if _ll_gm.size > 0:
                     xs_gm, ys_gm = _ecdf(_ll_gm)
                     ax_cdf.plot(xs_gm, ys_gm, lw=2.0, alpha=0.9, color="tab:purple", label="gamma")
@@ -363,7 +363,7 @@ def _plot_cell_ll_distributions(
         if lfc_vals is not None and lfc_vals.size > 0:
             ax_pdf.hist(lfc_vals, bins=50, alpha=0.7, color="tab:green", label="lfc", density=True, range=xlim)
         if fptd_vals is not None and fptd_vals.size > 0:
-            ax_pdf.hist(fptd_vals, bins=50, alpha=0.7, color="tab:red", label="fptd", density=True, range=xlim)
+            ax_pdf.hist(fptd_vals, bins=50, alpha=0.7, color="tab:red", label="data-driven", density=True, range=xlim)
         ax_pdf.set_title(f"Per-cell LL PDF — sizer vs adder vs lfc vs fptd [cell level]{sfx}")
         ax_pdf.set_xlabel("cell log-likelihood")
         ax_pdf.set_ylabel("density")
@@ -382,7 +382,7 @@ def _plot_cell_ll_distributions(
             ax_cdf.plot(xs_l, ys_l, lw=2.0, color="tab:green", label="lfc")
         if fptd_vals is not None and fptd_vals.size > 0:
             xs_f, ys_f = _ecdf(fptd_vals)
-            ax_cdf.plot(xs_f, ys_f, lw=2.0, color="tab:red", label="fptd")
+            ax_cdf.plot(xs_f, ys_f, lw=2.0, color="tab:red", label="data-driven")
         ax_cdf.set_title(f"Per-cell LL CDF (ECDF) — sizer vs adder vs lfc vs fptd [cell level]{sfx}")
         ax_cdf.set_xlabel("cell log-likelihood")
         ax_cdf.set_ylabel("CDF")
@@ -1634,7 +1634,7 @@ def plot_per_cell_ll_overlay_dataset_level(
         if per_lfc is not None and per_lfc.size:
             ax_pdf.hist(per_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={per_lfc.size})", range=_hist_range)
         if per_fptd_ds.size:
-            ax_pdf.hist(per_fptd_ds, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={per_fptd_ds.size})", range=_hist_range)
+            ax_pdf.hist(per_fptd_ds, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"data-driven (n={per_fptd_ds.size})", range=_hist_range)
         if per_gamma_ds.size:
             ax_pdf.hist(per_gamma_ds, bins=bins, density=True, alpha=0.45, color="tab:orange", label=f"gamma (n={per_gamma_ds.size})", range=_hist_range)
         if per_gaussian_ds.size:
@@ -1669,7 +1669,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
         if per_fptd_ds.size:
             xs, ys = _ecdf(per_fptd_ds)
-            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="data-driven")
         if per_gamma_ds.size:
             xs, ys = _ecdf(per_gamma_ds)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:orange", label="gamma")
@@ -1714,7 +1714,8 @@ def plot_per_cell_ll_overlay_dataset_level(
         # core-5 per-dataset overlay: sizer, adder, lfc, fptd, and baseline
         _core5_arrays = [x for x in [per_s, per_a, per_lfc if per_lfc is not None else np.array([], dtype=float), per_fptd_ds, per_baseline_ds] if x.size > 0]
         if _core5_arrays:
-            core5_xlim = (-1.0, float(np.max([a.max() for a in _core5_arrays])))
+            _core5_union = np.concatenate(_core5_arrays)
+            core5_xlim = (-1.0, float(np.percentile(_core5_union, 99.5)))
             fig5, (ax5_pdf, ax5_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
             _hist_range5 = tuple(core5_xlim)
@@ -1725,15 +1726,16 @@ def plot_per_cell_ll_overlay_dataset_level(
             if per_lfc is not None and per_lfc.size:
                 ax5_pdf.hist(per_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={per_lfc.size})", range=_hist_range5)
             if per_fptd_ds.size:
-                ax5_pdf.hist(per_fptd_ds, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={per_fptd_ds.size})", range=_hist_range5)
+                ax5_pdf.hist(per_fptd_ds, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"data-driven (n={per_fptd_ds.size})", range=_hist_range5)
             if per_baseline_ds.size:
                 ax5_pdf.hist(per_baseline_ds, bins=bins, density=True, alpha=0.45, color="black", label=f"baseline (n={per_baseline_ds.size})", range=_hist_range5)
-            ax5_pdf.set_title("Per-cell log-likelihood PDF (overlay) — sizer / adder / lfc / fptd / baseline")
-            ax5_pdf.set_xlabel("per-cycle log-likelihood contribution")
-            ax5_pdf.set_ylabel("density")
+            ax5_pdf.set_title("Per-cell log likelihood PDF", fontsize=16)
+            ax5_pdf.set_xlabel("log-likelihood", fontsize=16)
+            ax5_pdf.set_ylabel("density", fontsize=16)
+            ax5_pdf.tick_params(labelsize=16)
             ax5_pdf.grid(alpha=0.25, linestyle="--")
             ax5_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-            ax5_pdf.legend(frameon=False)
+            ax5_pdf.legend(frameon=False, fontsize=14, loc="best")
 
             if per_s.size:
                 xs, ys = _ecdf(per_s)
@@ -1746,22 +1748,23 @@ def plot_per_cell_ll_overlay_dataset_level(
                 ax5_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
             if per_fptd_ds.size:
                 xs, ys = _ecdf(per_fptd_ds)
-                ax5_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
+                ax5_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="data-driven")
             if per_baseline_ds.size:
                 xs, ys = _ecdf(per_baseline_ds)
                 ax5_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
-            ax5_cdf.set_title("Per-cell log-likelihood CDF (overlay) — sizer / adder / lfc / fptd / baseline")
-            ax5_cdf.set_xlabel("per-cycle log-likelihood contribution")
-            ax5_cdf.set_ylabel("CDF")
+            ax5_cdf.set_title("Per-cell log likelihood CDF", fontsize=16)
+            ax5_cdf.set_xlabel("log-likelihood", fontsize=16)
+            ax5_cdf.set_ylabel("CDF", fontsize=16)
+            ax5_cdf.tick_params(labelsize=16)
             ax5_cdf.set_ylim(-0.02, 1.02)
             ax5_cdf.grid(alpha=0.25, linestyle="--")
             ax5_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-            ax5_cdf.legend(frameon=False, loc="lower right")
+            ax5_cdf.legend(frameon=False, fontsize=14, loc="lower right")
 
             ax5_pdf.set_xlim(*core5_xlim)
             ax5_cdf.set_xlim(*core5_xlim)
 
-            fig5.suptitle(f"{ds_name} — per-cycle LL overlay [core 5: sizer/adder/lfc/fptd/baseline] (include_initial={include_initial})", fontsize=13)
+            fig5.suptitle(ds_name, fontsize=16)
             fig5.tight_layout(rect=[0, 0.02, 1, 0.92])
             fig5.savefig(os.path.join(out_dir, "per_cell_ll_pdf_cdf_overlay_core5.png"), dpi=dpi)
             plt.close(fig5)
@@ -1769,7 +1772,8 @@ def plot_per_cell_ll_overlay_dataset_level(
         # core-5 no-fptd per-dataset overlay: adder, sizer, lfc, baseline only
         _core5nf_arrays = [x for x in [per_s, per_a, per_lfc if per_lfc is not None else np.array([], dtype=float), per_baseline_ds] if x.size > 0]
         if _core5nf_arrays:
-            core5nf_xlim = (-1.0, float(np.max([a.max() for a in _core5nf_arrays])))
+            _core5nf_union = np.concatenate(_core5nf_arrays)
+            core5nf_xlim = (-1.0, float(np.percentile(_core5nf_union, 99.5)))
             fig5nf, (ax5nf_pdf, ax5nf_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
             _hist_range5nf = tuple(core5nf_xlim)
@@ -1781,12 +1785,13 @@ def plot_per_cell_ll_overlay_dataset_level(
                 ax5nf_pdf.hist(per_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={per_lfc.size})", range=_hist_range5nf)
             if per_baseline_ds.size:
                 ax5nf_pdf.hist(per_baseline_ds, bins=bins, density=True, alpha=0.45, color="black", label=f"baseline (n={per_baseline_ds.size})", range=_hist_range5nf)
-            ax5nf_pdf.set_title("Per-cell log-likelihood PDF (overlay) — adder / sizer / lfc / baseline")
-            ax5nf_pdf.set_xlabel("per-cycle log-likelihood contribution")
-            ax5nf_pdf.set_ylabel("density")
+            ax5nf_pdf.set_title("Per-cell log likelihood PDF", fontsize=16)
+            ax5nf_pdf.set_xlabel("log-likelihood", fontsize=16)
+            ax5nf_pdf.set_ylabel("density", fontsize=16)
+            ax5nf_pdf.tick_params(labelsize=16)
             ax5nf_pdf.grid(alpha=0.25, linestyle="--")
             ax5nf_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-            ax5nf_pdf.legend(frameon=False)
+            ax5nf_pdf.legend(frameon=False, fontsize=14, loc="best")
 
             if per_s.size:
                 xs, ys = _ecdf(per_s)
@@ -1800,18 +1805,19 @@ def plot_per_cell_ll_overlay_dataset_level(
             if per_baseline_ds.size:
                 xs, ys = _ecdf(per_baseline_ds)
                 ax5nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
-            ax5nf_cdf.set_title("Per-cell log-likelihood CDF (overlay) — adder / sizer / lfc / baseline")
-            ax5nf_cdf.set_xlabel("per-cycle log-likelihood contribution")
-            ax5nf_cdf.set_ylabel("CDF")
+            ax5nf_cdf.set_title("Per-cell log likelihood CDF", fontsize=16)
+            ax5nf_cdf.set_xlabel("log-likelihood", fontsize=16)
+            ax5nf_cdf.set_ylabel("CDF", fontsize=16)
+            ax5nf_cdf.tick_params(labelsize=16)
             ax5nf_cdf.set_ylim(-0.02, 1.02)
             ax5nf_cdf.grid(alpha=0.25, linestyle="--")
             ax5nf_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-            ax5nf_cdf.legend(frameon=False)
+            ax5nf_cdf.legend(frameon=False, fontsize=14, loc="lower right")
 
             ax5nf_pdf.set_xlim(*core5nf_xlim)
             ax5nf_cdf.set_xlim(*core5nf_xlim)
 
-            fig5nf.suptitle(f"{ds_name} — per-cycle LL overlay [adder/sizer/lfc/baseline] (include_initial={include_initial})", fontsize=13)
+            fig5nf.suptitle(ds_name, fontsize=16)
             fig5nf.tight_layout(rect=[0, 0.02, 1, 0.92])
             fig5nf.savefig(os.path.join(out_dir, "per_cell_ll_pdf_cdf_overlay_core5_no_fptd.png"), dpi=dpi)
             plt.close(fig5nf)
@@ -1848,7 +1854,7 @@ def plot_per_cell_ll_overlay_dataset_level(
         if pooled_lfc.size:
             ax_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})", range=_hist_range)
         if pooled_fptd_arr.size:
-            ax_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"fptd (n={pooled_fptd_arr.size})", range=_hist_range)
+            ax_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label=f"data-driven (n={pooled_fptd_arr.size})", range=_hist_range)
         if pooled_gamma_arr.size:
             ax_pdf.hist(pooled_gamma_arr, bins=bins, density=True, alpha=0.45, color="tab:orange", label=f"gamma (n={pooled_gamma_arr.size})", range=_hist_range)
         if pooled_gaussian_arr.size:
@@ -1881,7 +1887,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
         if pooled_fptd_arr.size:
             xs, ys = _ecdf(pooled_fptd_arr)
-            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd")
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="data-driven")
         if pooled_gamma_arr.size:
             xs, ys = _ecdf(pooled_gamma_arr)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:orange", label="gamma")
@@ -1960,7 +1966,7 @@ def plot_per_cell_ll_overlay_dataset_level(
         if pooled_lfc.size:
             ax4_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=_csv_mean_label("lfc", "ll_lfc", pooled_lfc), range=_hist_range4)
         if pooled_fptd_arr.size:
-            ax4_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label=_csv_mean_label("fptd", "ll_fptd", pooled_fptd_arr), range=_hist_range4)
+            ax4_pdf.hist(pooled_fptd_arr, bins=bins, density=True, alpha=0.45, color="tab:red", label=_csv_mean_label("data-driven", "ll_fptd", pooled_fptd_arr), range=_hist_range4)
         if pooled_baseline_arr.size:
             ax4_pdf.hist(pooled_baseline_arr, bins=bins, density=True, alpha=0.45, color="black", label=_csv_mean_label("baseline", "ll_baseline", pooled_baseline_arr), range=_hist_range4)
         ax4_pdf.set_title("Per-cell log likelihood PDF", fontsize=16)
@@ -1980,7 +1986,7 @@ def plot_per_cell_ll_overlay_dataset_level(
             ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label=_csv_mean_label("lfc", "ll_lfc", pooled_lfc))
         if pooled_fptd_arr.size:
             xs, ys = _ecdf(pooled_fptd_arr)
-            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label=_csv_mean_label("fptd", "ll_fptd", pooled_fptd_arr))
+            ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label=_csv_mean_label("data-driven", "ll_fptd", pooled_fptd_arr))
         if pooled_baseline_arr.size:
             xs, ys = _ecdf(pooled_baseline_arr)
             ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label=_csv_mean_label("baseline", "ll_baseline", pooled_baseline_arr))
@@ -2010,43 +2016,45 @@ def plot_per_cell_ll_overlay_dataset_level(
         fig4nf, (ax4nf_pdf, ax4nf_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
         _hist_range4nf = tuple(core4nf_xlim)
-        ax4nf_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={pooled_s.size})", range=_hist_range4nf)
-        ax4nf_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={pooled_a.size})", range=_hist_range4nf)
+        ax4nf_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=_csv_mean_label("sizer", "ll_sizer", pooled_s), range=_hist_range4nf)
+        ax4nf_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=_csv_mean_label("adder", "ll_adder", pooled_a), range=_hist_range4nf)
         if pooled_lfc.size:
-            ax4nf_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})", range=_hist_range4nf)
+            ax4nf_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=_csv_mean_label("lfc", "ll_lfc", pooled_lfc), range=_hist_range4nf)
         if pooled_baseline_arr.size:
-            ax4nf_pdf.hist(pooled_baseline_arr, bins=bins, density=True, alpha=0.45, color="black", label=f"baseline (n={pooled_baseline_arr.size})", range=_hist_range4nf)
-        ax4nf_pdf.set_title("POOLED per-cell LL PDF (overlay) — adder / sizer / lfc / baseline")
-        ax4nf_pdf.set_xlabel("per-cycle log-likelihood contribution")
-        ax4nf_pdf.set_ylabel("density")
+            ax4nf_pdf.hist(pooled_baseline_arr, bins=bins, density=True, alpha=0.45, color="black", label=_csv_mean_label("baseline", "ll_baseline", pooled_baseline_arr), range=_hist_range4nf)
+        ax4nf_pdf.set_title("Per-cell log likelihood PDF", fontsize=16)
+        ax4nf_pdf.set_xlabel("log-likelihood", fontsize=16)
+        ax4nf_pdf.set_ylabel("density", fontsize=16)
+        ax4nf_pdf.tick_params(labelsize=16)
         ax4nf_pdf.grid(alpha=0.25, linestyle="--")
         ax4nf_pdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-        ax4nf_pdf.legend(frameon=False)
+        ax4nf_pdf.legend(frameon=False, fontsize=14, loc="best")
 
         xs, ys = _ecdf(pooled_s)
-        ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer")
+        ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label=_csv_mean_label("sizer", "ll_sizer", pooled_s))
         xs, ys = _ecdf(pooled_a)
-        ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="adder")
+        ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label=_csv_mean_label("adder", "ll_adder", pooled_a))
         if pooled_lfc.size:
             xs, ys = _ecdf(pooled_lfc)
-            ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
+            ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label=_csv_mean_label("lfc", "ll_lfc", pooled_lfc))
         if pooled_baseline_arr.size:
             xs, ys = _ecdf(pooled_baseline_arr)
-            ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label="baseline")
-        ax4nf_cdf.set_title("POOLED per-cell LL CDF (overlay) — adder / sizer / lfc / baseline")
-        ax4nf_cdf.set_xlabel("per-cycle log-likelihood contribution")
-        ax4nf_cdf.set_ylabel("CDF")
+            ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="black", label=_csv_mean_label("baseline", "ll_baseline", pooled_baseline_arr))
+        ax4nf_cdf.set_title("Per-cell log likelihood CDF", fontsize=16)
+        ax4nf_cdf.set_xlabel("log-likelihood", fontsize=16)
+        ax4nf_cdf.set_ylabel("CDF", fontsize=16)
+        ax4nf_cdf.tick_params(labelsize=16)
         ax4nf_cdf.set_ylim(-0.02, 1.02)
         ax4nf_cdf.grid(alpha=0.25, linestyle="--")
         ax4nf_cdf.axvline(0.0, color="k", lw=1.0, alpha=0.6)
-        ax4nf_cdf.legend(frameon=False)
+        ax4nf_cdf.legend(frameon=False, fontsize=14, loc="best")
 
         ax4nf_pdf.set_xlim(*core4nf_xlim)
         ax4nf_cdf.set_xlim(*core4nf_xlim)
 
-        fig4nf.suptitle(f"POOLED — per-cycle LL overlay [adder/sizer/lfc/baseline] (include_initial={include_initial})", fontsize=13)
+        fig4nf.suptitle(f"POOLED — per-cycle LL overlay [core 4 + baseline] (include_initial={include_initial})", fontsize=16)
         fig4nf.tight_layout(rect=[0, 0.02, 1, 0.92])
-        fig4nf.savefig(os.path.join(pooled_dir, "per_cell_ll_pdf_cdf_overlay_core4_POOLED_no_fptd.png"), dpi=dpi)
+        fig4nf.savefig(os.path.join(pooled_dir, f"per_cell_ll_pdf_cdf_overlay_core4_POOLED{_mech_suffix}_no_fptd.png"), dpi=dpi)
         plt.close(fig4nf)
 
     return save_dir
@@ -2565,9 +2573,9 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
         if ratios.size:
             ax_pdf.hist(ratios, bins=bins, density=True, alpha=0.75, label="sizer − adder")
         if fptd_sizer_ratios.size:
-            ax_pdf.hist(fptd_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:red", label="fptd − sizer")
+            ax_pdf.hist(fptd_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:red", label="data-driven − sizer")
         if fptd_adder_ratios.size:
-            ax_pdf.hist(fptd_adder_ratios, bins=bins, density=True, alpha=0.55, color="tab:purple", label="fptd − adder")
+            ax_pdf.hist(fptd_adder_ratios, bins=bins, density=True, alpha=0.55, color="tab:purple", label="data-driven − adder")
         if gamma_sizer_ratios.size:
             ax_pdf.hist(gamma_sizer_ratios, bins=bins, density=True, alpha=0.55, color="tab:orange", label="gamma − sizer")
         if gamma_adder_ratios.size:
@@ -2608,10 +2616,10 @@ def plot_per_cell_ll_ratio_distributions_dataset_level(
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label="sizer − adder")
         if fptd_sizer_ratios.size:
             xs, ys = _ecdf(fptd_sizer_ratios)
-            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="fptd − sizer")
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:red", label="data-driven − sizer")
         if fptd_adder_ratios.size:
             xs, ys = _ecdf(fptd_adder_ratios)
-            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:purple", label="fptd − adder")
+            ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:purple", label="data-driven − adder")
         if gamma_sizer_ratios.size:
             xs, ys = _ecdf(gamma_sizer_ratios)
             ax_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:orange", label="gamma − sizer")
