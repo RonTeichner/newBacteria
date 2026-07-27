@@ -583,7 +583,7 @@ class SDE_1D(nn.Module):
         return self.WienerGain*torch.ones_like(c)
 
 
-def plot_cs_and_lineage(ts, samples, observations, xlabel, ylabel, title='', mechanismType='sizer', FPTs=None, paramStr='', xlim=None, ylim=None, filename=None, hist=None, bin_edges=None, plotOnlyInputHist=False, likelihoodDict=None, suppress_show=False):
+def plot_cs_and_lineage(ts, samples, observations, xlabel, ylabel, title='', mechanismType='sizer', FPTs=None, paramStr='', xlim=None, ylim=None, filename=None, hist=None, bin_edges=None, plotOnlyInputHist=False, likelihoodDict=None, enable_title=True, suppress_show=False):
     samples = np.transpose(samples[:,:,0])
     colors = ['brown', 'magenta', 'purple']
     axx,ab = 16/3, 9/3
@@ -638,7 +638,8 @@ def plot_cs_and_lineage(ts, samples, observations, xlabel, ylabel, title='', mec
             else:
                 plt.plot(ts, sample[:len(ts)], color=colors[i], linewidth = 0.5, label=f'u')
     if not(likelihoodDict is None):
-        axs[0].set_title(title, fontsize=16)
+        if enable_title:
+            axs[0].set_title(title, fontsize=16)
         axs[0].set_xlabel(xlabel, fontsize=12)
         axs[0].set_ylabel(ylabel, fontsize=12)
         #axs[0].set_xlim([0, 500])
@@ -647,7 +648,8 @@ def plot_cs_and_lineage(ts, samples, observations, xlabel, ylabel, title='', mec
         #if len(t_xb) > 1:
         #    axs[0].set_xlim([t_xb[0], t_xb[-1]])
     else:
-        plt.title(title, fontsize=16)
+        if enable_title:
+            plt.title(title, fontsize=16)
         #plt.xlim([0, 500])
         #plt.ylim([0, 1.4])
         plt.xlabel(xlabel)
@@ -1336,6 +1338,8 @@ def plot_complete_lineage_from_createLineages(ts, u, observations, lineage_idx=0
     title = (r"$\tau_u=$" + f"{tau_u}" +
              r", $\mu_u=$" + f"{mu_u}" +
              r", $\sigma_u=$" + f"{sigma_u}")
+    
+    enable_title = False
 
     # Ensure u is (T, B, 1)
     if isinstance(u, torch.Tensor):
@@ -1362,15 +1366,17 @@ def plot_complete_lineage_from_createLineages(ts, u, observations, lineage_idx=0
         ylabel=ylabel,
         title=title,
         mechanismType=mechanismType,
+        enable_title=enable_title,
         suppress_show=True,  # we handle font sizes, save, and show below
     )
 
     # Apply font sizes, legend, save, then show
     plt.xlabel(xlabel, fontsize=22)
     plt.ylabel(ylabel, fontsize=22)
-    plt.title(title, fontsize=22)
-    plt.xticks(fontsize=18)
-    plt.yticks(fontsize=18)
+    if enable_title:
+        plt.title(title, fontsize=22)
+    plt.xticks(fontsize=20)
+    plt.yticks(fontsize=20)
     plt.tight_layout()
     if ylim is not None:
         plt.ylim(ylim)
