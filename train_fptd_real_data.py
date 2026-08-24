@@ -176,8 +176,8 @@ def normalize_dataset(obs: np.ndarray) -> Tuple[np.ndarray, float, float]:
 # ---------------------------------------------------------------------------
 
 def extract_cells(
-    obs_n: np.ndarray, alpha_cap: float = 50.0
-) -> Tuple[np.ndarray, np.ndarray]:
+    obs_n: np.ndarray, alpha_cap: float = 50.0, return_ids: bool = False
+):
     """
     Flatten obs_n (L, Gmax, 4) into per-cell arrays.
 
@@ -189,6 +189,11 @@ def extract_cells(
            xd_prev_norm, log_xd_prev_norm, alpha_prev, log_alpha_prev,
            T_prev, log_T_prev]
     T_target : (N,)  dimensionless inter-division times
+    If return_ids is True, also returns:
+    lin_ids  : (N,) int64 — lineage index for each valid cell
+    cell_ids : (N,) int64 — generation index within lineage for each valid cell
+    excl_lin_ids  : (M,) int64 — lineage index for each excluded real cell
+    excl_cell_ids : (M,) int64 — generation index for each excluded real cell
 
     Notes
     -----
@@ -199,6 +204,11 @@ def extract_cells(
 
     X_parts: List[np.ndarray] = []
     T_parts: List[np.ndarray] = []
+    if return_ids:
+        lin_id_parts:      List[np.ndarray] = []
+        cell_id_parts:     List[np.ndarray] = []
+        excl_lin_parts:    List[np.ndarray] = []
+        excl_cell_parts:   List[np.ndarray] = []
 
     for i in range(L):
         lin = obs_n[i]  # (Gmax, 4)
@@ -231,6 +241,17 @@ def extract_cells(
             & np.isfinite(xd_prev_lin) & (xd_prev_lin > 0)
             & np.isfinite(T_prev_lin)  & (T_prev_lin  > 0)
         )
+
+        if return_ids:
+            # real cells: T is finite (NaN-padded slots are not real)
+            real_mask = np.isfinite(T_lin)
+            valid_ks = np.where(valid)[0]
+            excl_ks  = np.where(real_mask & ~valid)[0]
+            lin_id_parts.append(np.full(len(valid_ks), i, dtype=np.int64))
+            cell_id_parts.append(valid_ks.astype(np.int64))
+            if len(excl_ks):
+                excl_lin_parts.append(np.full(len(excl_ks), i, dtype=np.int64))
+                excl_cell_parts.append(excl_ks.astype(np.int64))
 
         if not valid.any():
             continue
@@ -276,9 +297,24 @@ def extract_cells(
         T_parts.append(T.astype(np.float32))
 
     if not X_parts:
+        if return_ids:
+            empty64 = np.empty((0,), dtype=np.int64)
+            excl_lin  = np.concatenate(excl_lin_parts,  axis=0) if excl_lin_parts  else empty64
+            excl_cell = np.concatenate(excl_cell_parts, axis=0) if excl_cell_parts else empty64
+            return (np.empty((0, 14), dtype=np.float32), np.empty((0,), dtype=np.float32),
+                    empty64, empty64, excl_lin, excl_cell)
         return np.empty((0, 14), dtype=np.float32), np.empty((0,), dtype=np.float32)
 
-    return np.concatenate(X_parts, axis=0), np.concatenate(T_parts, axis=0)
+    X_out = np.concatenate(X_parts, axis=0)
+    T_out = np.concatenate(T_parts, axis=0)
+    if return_ids:
+        empty64 = np.empty((0,), dtype=np.int64)
+        lin_ids  = np.concatenate(lin_id_parts,  axis=0) if lin_id_parts  else empty64
+        cell_ids = np.concatenate(cell_id_parts, axis=0) if cell_id_parts else empty64
+        excl_lin  = np.concatenate(excl_lin_parts,  axis=0) if excl_lin_parts  else empty64
+        excl_cell = np.concatenate(excl_cell_parts, axis=0) if excl_cell_parts else empty64
+        return X_out, T_out, lin_ids, cell_ids, excl_lin, excl_cell
+    return X_out, T_out
 
 
 # ---------------------------------------------------------------------------
@@ -915,15 +951,29 @@ def train(args):
     if need_training:
         X_parts = []
         T_parts = []
-        for path in args.datasets:
+        ds_names_loaded   = []   # display name for each loaded dataset (all, including skipped)
+        lin_ids_by_ds     = []   # valid-cell lineage indices, one entry per dataset in ds_names_loaded
+        cell_ids_by_ds    = []   # valid-cell generation indices, one entry per dataset in ds_names_loaded
+        excl_lin_by_ds    = []   # excluded-cell lineage indices, one entry per dataset in ds_names_loaded
+        excl_cell_by_ds   = []   # excluded-cell generation indices, one entry per dataset in ds_names_loaded
+        xpart_to_ds       = []   # maps X_parts index → ds_names_loaded index
+        for path, ds_name in zip(args.datasets, ds_names):
             obs, _gt, _ids = load_observations_and_gt(path)
             obs_n, _U0, _T0 = normalize_dataset(obs)
-            X_i, T_i = extract_cells(obs_n, alpha_cap=args.alpha_cap)
+            X_i, T_i, lin_ids_i, cell_ids_i, excl_lin_i, excl_cell_i = extract_cells(
+                obs_n, alpha_cap=args.alpha_cap, return_ids=True)
+            loaded_idx = len(ds_names_loaded)
+            ds_names_loaded.append(ds_name)
+            lin_ids_by_ds.append(lin_ids_i)
+            cell_ids_by_ds.append(cell_ids_i)
+            excl_lin_by_ds.append(excl_lin_i)
+            excl_cell_by_ds.append(excl_cell_i)
             if X_i.shape[0] == 0:
                 print(f"[WARN] No valid cells after cleaning for {path}, skipping.")
                 continue
             X_parts.append(X_i)
             T_parts.append(T_i)
+            xpart_to_ds.append(loaded_idx)
             print(f"  {path}: {X_i.shape[0]} valid cells")
 
         if not X_parts:
@@ -947,6 +997,42 @@ def train(args):
         n_val = max(1, int(N * args.val_frac))
         idx_val = idx[:n_val]
         idx_tr  = idx[n_val:]
+
+        # ------------------------------------------------------------------
+        # 2b. Save cell split CSV
+        # ------------------------------------------------------------------
+        split_label = np.empty(N, dtype=object)
+        split_label[idx_tr]  = "train"
+        split_label[idx_val] = "val"
+
+        cumsum = np.concatenate([[0], np.cumsum(dataset_cell_counts)])
+        split_rows = []
+        # Valid cells (train / val): dataset_labels indexes into X_parts;
+        # xpart_to_ds maps that to the index in ds_names_loaded/lin_ids_by_ds.
+        for g in range(N):
+            xpart_idx = int(dataset_labels[g])
+            ds_idx    = xpart_to_ds[xpart_idx]
+            local_idx = g - cumsum[xpart_idx]
+            split_rows.append({
+                "dataset":     ds_names_loaded[ds_idx],
+                "lineage_idx": int(lin_ids_by_ds[ds_idx][local_idx]),
+                "cell_idx":    int(cell_ids_by_ds[ds_idx][local_idx]),
+                "split":       split_label[g],
+            })
+        # Excluded cells (all datasets, including those with no valid cells)
+        for ds_idx, ds_name in enumerate(ds_names_loaded):
+            for lin, cell in zip(excl_lin_by_ds[ds_idx], excl_cell_by_ds[ds_idx]):
+                split_rows.append({
+                    "dataset":     ds_name,
+                    "lineage_idx": int(lin),
+                    "cell_idx":    int(cell),
+                    "split":       "excluded",
+                })
+        df_split = pd.DataFrame(split_rows).sort_values(
+            ["dataset", "lineage_idx", "cell_idx"]).reset_index(drop=True)
+        split_csv_path = os.path.join(args.outdir, "cell_split.csv")
+        df_split.to_csv(split_csv_path, index=False)
+        print(f"Cell split CSV saved to {split_csv_path} ({len(df_split)} rows)")
 
         # ------------------------------------------------------------------
         # 3.  Standardise inputs using training-set statistics
