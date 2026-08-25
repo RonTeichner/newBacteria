@@ -125,6 +125,7 @@ def run_ml_estimation_dataset(
     collapse_output: bool = True,
     collapse_label: str = "Run log (click to expand)",
     collapse_max_height_px: int = 400,
+    fptd_cell_split: str | None = None,
 ) -> None:
     """
     Call ml_estimation_dataset.main() in-process with the given arguments.
@@ -187,6 +188,8 @@ def run_ml_estimation_dataset(
     ]
     if precomputed_csv is not None:
         argv.extend(["--precomputed_csv", precomputed_csv])
+    if fptd_cell_split is not None:
+        argv.extend(["--fptd-cell-split", fptd_cell_split])
     if verbose:
         argv.append("--verbose")
     if skip_heavy_plots:
@@ -258,6 +261,7 @@ def run_ml_estimation_bootstrap(
     skip_heavy_plots: bool = True,
     collapse_output: bool = True,
     collapse_max_height_px: int = 400,
+    fptd_cell_split: str | None = None,
 ) -> None:
     """
     In-process bootstrap wrapper around ml_estimation_dataset.main().
@@ -358,6 +362,8 @@ def run_ml_estimation_bootstrap(
         base_argv.append("--verbose")
     if skip_heavy_plots:
         base_argv.append("--skip-heavy-plots")
+    if fptd_cell_split is not None:
+        base_argv.extend(["--fptd-cell-split", fptd_cell_split])
 
     # ── Bootstrap loop ────────────────────────────────────────────────────
     for i in range(n_bootstrap):

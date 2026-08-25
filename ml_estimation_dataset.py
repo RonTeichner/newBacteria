@@ -160,7 +160,8 @@ def main():
     
     ap.add_argument("--model-fptd", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_model.pt", help="Path to the trained FPTD model checkpoint (.pt). If not provided, FPTD model is skipped.",)
     ap.add_argument("--scaler-fptd", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers.npz", help="Path to the FPTD scaler file (.npz). If not provided, FPTD model is skipped.",)
-    
+    ap.add_argument("--fptd-cell-split", default=None, help="Path to cell_split.csv from FPTD training. When provided, FPTD LL is computed only on validation cells.")
+
     ap.add_argument("--model-gamma", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_model_gamma.pt", help="Path to the trained Gamma model checkpoint (.pt). If not provided, Gamma model is skipped.")
     ap.add_argument("--scaler-gamma", default="/Users/ron.teichner/Projects/newBacteria/distribution_analysis_results/fptd_net/fptd_real_scalers_gamma.npz", help="Path to the Gamma scaler file (.npz). If not provided, Gamma model is skipped.")
     
@@ -416,6 +417,19 @@ def main():
     if args.out_cell_ll_baseline is None:
         args.out_cell_ll_baseline = os.path.join(plot_save_dir, "ml_per_lineage_cell_ll_baseline.csv")
 
+    # Build val_cells lookup from cell_split.csv if provided
+    # Structure: {csv_dataset_name: {lineage_idx: set(cell_indices)}}
+    _fptd_val_cells_by_ds: dict | None = None
+    if getattr(args, "fptd_cell_split", None) and os.path.exists(args.fptd_cell_split):
+        _split_df = pd.read_csv(args.fptd_cell_split)
+        _val_df = _split_df[_split_df["split"] == "val"]
+        _fptd_val_cells_by_ds = {}
+        for _, _row in _val_df.iterrows():
+            _ds_key = str(_row["dataset"])
+            _lid_key = int(_row["lineage_idx"])
+            _fptd_val_cells_by_ds.setdefault(_ds_key, {}).setdefault(_lid_key, set()).add(int(_row["cell_idx"]))
+        print(f"[FPTD val-only] Loaded cell split from {args.fptd_cell_split}; FPTD LL restricted to val cells.")
+
     # Load FPTD surrogate if paths provided and files exist
     sur_fptd_main = None
     _fptd_available = (
@@ -604,6 +618,14 @@ def main():
             for ds_path, ds_display in zip(args.datasets, names):
                 truth = infer_truth_from_name(ds_path)
                 print(f"\n=== Dataset: {ds_path} (truth={truth}) ===")
+
+                # Resolve val_cells for this dataset (matched by CSV key appearing in ds_path)
+                _val_cells_this_ds: dict | None = None
+                if _fptd_val_cells_by_ds is not None:
+                    for _csv_key, _lin_dict in _fptd_val_cells_by_ds.items():
+                        if _csv_key in ds_path:
+                            _val_cells_this_ds = _lin_dict
+                            break
     
                 obs, gt_theta_u_list, lineage_ids = load_observations_and_gt(ds_path)
                 L, _, _ = obs.shape
@@ -808,7 +830,7 @@ def main():
                     if np.all(~np.isfinite(_f_vals)):
                         print(f"  [FPTD] Dataset {ds_display}: f is all NaN — skipping FPTD")
                     else:
-                        ll_fptd = fptd_ll_dataset(lineages, sur_fptd_main, percentile=args.ll_percentile)
+                        ll_fptd = fptd_ll_dataset(lineages, sur_fptd_main, percentile=args.ll_percentile, val_cells=_val_cells_this_ds)
 
                 ll_gamma = np.nan
                 if sur_gamma_main is not None:
@@ -3424,7 +3446,12 @@ def main():
                     # FPTD per-cell LL (parameter-free)
                     if sur_fptd_main is not None and "f" in _lin:
                         _ll_fptd_pc = fptd_loglik_per_cell(sur_fptd_main, _lin)
+                        _fptd_allowed_cells = (
+                            _val_cells_this_ds.get(_lid, set()) if _val_cells_this_ds is not None else None
+                        )
                         for _cell_idx, _ll_val in enumerate(_ll_fptd_pc):
+                            if _fptd_allowed_cells is not None and _cell_idx not in _fptd_allowed_cells:
+                                continue
                             fptd_cell_rows.append({
                                 "dataset": _ds_display,
                                 "lineage_id": _lineage_id,

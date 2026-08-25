@@ -2246,6 +2246,7 @@ def fptd_ll_dataset(
     lineages: List[Dict[str, torch.Tensor]],
     sur_fptd: "SurrogateGengamma",
     percentile: float = 0.0,
+    val_cells: dict | None = None,
 ) -> float:
     """Dataset-level mean per-cell log-likelihood under the FPTD model.
 
@@ -2266,10 +2267,14 @@ def fptd_ll_dataset(
     float : trimmed mean per-cell log-likelihood across all valid cells, or np.nan if none
     """
     all_ll = []
-    for lin in lineages:
+    for lin_idx, lin in enumerate(lineages):
         if "f" not in lin:
             continue
         ll = fptd_loglik_per_cell(sur_fptd, lin)
+        if val_cells is not None:
+            allowed = val_cells.get(lin_idx, set())
+            mask = np.array([i in allowed for i in range(len(ll))], dtype=bool)
+            ll = ll[mask]
         fin = ll[np.isfinite(ll)]
         if fin.size > 0:
             all_ll.append(fin)
