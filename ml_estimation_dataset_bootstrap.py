@@ -29,10 +29,10 @@ import pandas as pd
 # ──────────────────────────────────────────────────────────────────────────────
 MECH_COLORS = {
     "sizer":                "tab:blue",
-    "adder":                "tab:orange",
+    "adder":                "tab:purple",
     "lfc":                  "tab:green",
     "fptd":                 "tab:red",
-    "gamma":                "tab:purple",
+    "gamma":                "goldenrod",
     "gaussian":             "tab:brown",
     "lognormal":            "tab:pink",
     "lognormal_lasso_C":    "tab:cyan",

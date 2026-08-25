@@ -209,13 +209,13 @@ def plot_ml_summary_from_csv(
                 if _ll_s.size > 0:
                     ax_pdf.hist(_ll_s, bins=30, alpha=0.7, color="tab:blue", label="sizer", density=True)
                 if _ll_a.size > 0:
-                    ax_pdf.hist(_ll_a, bins=30, alpha=0.7, color="tab:orange", label="adder", density=True)
+                    ax_pdf.hist(_ll_a, bins=30, alpha=0.7, color="tab:purple", label="adder", density=True)
                 if _ll_l.size > 0:
                     ax_pdf.hist(_ll_l, bins=30, alpha=0.7, color="tab:green", label="lfc", density=True)
                 if _ll_f.size > 0:
                     ax_pdf.hist(_ll_f, bins=30, alpha=0.7, color="tab:red", label="data-driven", density=True)
                 if _ll_gm.size > 0:
-                    ax_pdf.hist(_ll_gm, bins=30, alpha=0.7, color="tab:purple", label="gamma", density=True)
+                    ax_pdf.hist(_ll_gm, bins=30, alpha=0.7, color="goldenrod", label="gamma", density=True)
                 if _ll_gs.size > 0:
                     ax_pdf.hist(_ll_gs, bins=30, alpha=0.7, color="tab:brown", label="gaussian", density=True)
                 if _ll_ln.size > 0:
@@ -241,7 +241,7 @@ def plot_ml_summary_from_csv(
                     ax_cdf.plot(xs_s, ys_s, lw=2.0, alpha=0.9, color="tab:blue", label="sizer")
                 if _ll_a.size > 0:
                     xs_a, ys_a = _ecdf(_ll_a)
-                    ax_cdf.plot(xs_a, ys_a, lw=2.0, alpha=0.9, color="tab:orange", label="adder")
+                    ax_cdf.plot(xs_a, ys_a, lw=2.0, alpha=0.9, color="tab:purple", label="adder")
                 if _ll_l.size > 0:
                     xs_l, ys_l = _ecdf(_ll_l)
                     ax_cdf.plot(xs_l, ys_l, lw=2.0, alpha=0.9, color="tab:green", label="lfc")
@@ -250,7 +250,7 @@ def plot_ml_summary_from_csv(
                     ax_cdf.plot(xs_f, ys_f, lw=2.0, alpha=0.9, color="tab:red", label="data-driven")
                 if _ll_gm.size > 0:
                     xs_gm, ys_gm = _ecdf(_ll_gm)
-                    ax_cdf.plot(xs_gm, ys_gm, lw=2.0, alpha=0.9, color="tab:purple", label="gamma")
+                    ax_cdf.plot(xs_gm, ys_gm, lw=2.0, alpha=0.9, color="goldenrod", label="gamma")
                 if _ll_gs.size > 0:
                     xs_gs, ys_gs = _ecdf(_ll_gs)
                     ax_cdf.plot(xs_gs, ys_gs, lw=2.0, alpha=0.9, color="tab:brown", label="gaussian")
@@ -359,7 +359,7 @@ def _plot_cell_ll_distributions(
         if s_vals.size > 0:
             ax_pdf.hist(s_vals, bins=50, alpha=0.7, color="tab:blue", label="sizer", density=True, range=xlim)
         if a_vals.size > 0:
-            ax_pdf.hist(a_vals, bins=50, alpha=0.7, color="tab:orange", label="adder", density=True, range=xlim)
+            ax_pdf.hist(a_vals, bins=50, alpha=0.7, color="tab:purple", label="adder", density=True, range=xlim)
         if lfc_vals is not None and lfc_vals.size > 0:
             ax_pdf.hist(lfc_vals, bins=50, alpha=0.7, color="tab:green", label="lfc", density=True, range=xlim)
         if fptd_vals is not None and fptd_vals.size > 0:
@@ -376,7 +376,7 @@ def _plot_cell_ll_distributions(
         if xs_s.size > 0:
             ax_cdf.plot(xs_s, ys_s, lw=2.0, color="tab:blue", label="sizer")
         if xs_a.size > 0:
-            ax_cdf.plot(xs_a, ys_a, lw=2.0, color="tab:orange", label="adder")
+            ax_cdf.plot(xs_a, ys_a, lw=2.0, color="tab:purple", label="adder")
         if lfc_vals is not None and lfc_vals.size > 0:
             xs_l, ys_l = _ecdf(lfc_vals)
             ax_cdf.plot(xs_l, ys_l, lw=2.0, color="tab:green", label="lfc")
@@ -1849,8 +1849,8 @@ def plot_per_cell_ll_overlay_dataset_level(
         fig, (ax_pdf, ax_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
         _hist_range = tuple(xlim) if xlim is not None else None
-        ax_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=f"sizer (n={pooled_s.size})", range=_hist_range)
-        ax_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=f"adder (n={pooled_a.size})", range=_hist_range)
+        ax_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, color="tab:blue", label=f"sizer (n={pooled_s.size})", range=_hist_range)
+        ax_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, color="tab:purple", label=f"adder (n={pooled_a.size})", range=_hist_range)
         if pooled_lfc.size:
             ax_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=f"lfc (n={pooled_lfc.size})", range=_hist_range)
         if pooled_fptd_arr.size:
@@ -1961,8 +1961,8 @@ def plot_per_cell_ll_overlay_dataset_level(
                     return name
             return f"{name}, {mean_val:.2f}"
 
-        ax4_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=_csv_mean_label("sizer", "ll_sizer", pooled_s), range=_hist_range4)
-        ax4_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=_csv_mean_label("adder", "ll_adder", pooled_a), range=_hist_range4)
+        ax4_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, color="tab:blue", label=_csv_mean_label("sizer", "ll_sizer", pooled_s), range=_hist_range4)
+        ax4_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, color="tab:purple", label=_csv_mean_label("adder", "ll_adder", pooled_a), range=_hist_range4)
         if pooled_lfc.size:
             ax4_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=_csv_mean_label("lfc", "ll_lfc", pooled_lfc), range=_hist_range4)
         if pooled_fptd_arr.size:
@@ -1978,9 +1978,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         ax4_pdf.legend(frameon=False, fontsize=14, loc="best")
 
         xs, ys = _ecdf(pooled_s)
-        ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label=_csv_mean_label("sizer", "ll_sizer", pooled_s))
+        ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:blue", label=_csv_mean_label("sizer", "ll_sizer", pooled_s))
         xs, ys = _ecdf(pooled_a)
-        ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label=_csv_mean_label("adder", "ll_adder", pooled_a))
+        ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:purple", label=_csv_mean_label("adder", "ll_adder", pooled_a))
         if pooled_lfc.size:
             xs, ys = _ecdf(pooled_lfc)
             ax4_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label=_csv_mean_label("lfc", "ll_lfc", pooled_lfc))
@@ -2016,8 +2016,8 @@ def plot_per_cell_ll_overlay_dataset_level(
         fig4nf, (ax4nf_pdf, ax4nf_cdf) = plt.subplots(1, 2, figsize=(13.2, 4.6))
 
         _hist_range4nf = tuple(core4nf_xlim)
-        ax4nf_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, label=_csv_mean_label("sizer", "ll_sizer", pooled_s), range=_hist_range4nf)
-        ax4nf_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, label=_csv_mean_label("adder", "ll_adder", pooled_a), range=_hist_range4nf)
+        ax4nf_pdf.hist(pooled_s, bins=bins, density=True, alpha=0.45, color="tab:blue", label=_csv_mean_label("sizer", "ll_sizer", pooled_s), range=_hist_range4nf)
+        ax4nf_pdf.hist(pooled_a, bins=bins, density=True, alpha=0.45, color="tab:purple", label=_csv_mean_label("adder", "ll_adder", pooled_a), range=_hist_range4nf)
         if pooled_lfc.size:
             ax4nf_pdf.hist(pooled_lfc, bins=bins, density=True, alpha=0.45, color="tab:green", label=_csv_mean_label("lfc", "ll_lfc", pooled_lfc), range=_hist_range4nf)
         if pooled_baseline_arr.size:
@@ -2031,9 +2031,9 @@ def plot_per_cell_ll_overlay_dataset_level(
         ax4nf_pdf.legend(frameon=False, fontsize=14, loc="best")
 
         xs, ys = _ecdf(pooled_s)
-        ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label=_csv_mean_label("sizer", "ll_sizer", pooled_s))
+        ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:blue", label=_csv_mean_label("sizer", "ll_sizer", pooled_s))
         xs, ys = _ecdf(pooled_a)
-        ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, label=_csv_mean_label("adder", "ll_adder", pooled_a))
+        ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:purple", label=_csv_mean_label("adder", "ll_adder", pooled_a))
         if pooled_lfc.size:
             xs, ys = _ecdf(pooled_lfc)
             ax4nf_cdf.plot(xs, ys, lw=2.0, alpha=0.9, color="tab:green", label=_csv_mean_label("lfc", "ll_lfc", pooled_lfc))
@@ -3539,7 +3539,7 @@ def plot_pooled_dataset_overview(
 
     Returns the path to the saved figure.
     """
-    colors = {"sizer": "steelblue", "adder": "darkorange", "unknown": "gray", "lfc": "tab:green"}
+    colors = {"sizer": "steelblue", "adder": "tab:purple", "unknown": "gray", "lfc": "tab:green"}
 
     # Collect pooled data per mechanism
     pooled = {
@@ -3717,7 +3717,7 @@ def plot_pooled_dataset_overview(
                 continue
             has_data = True
             ax.hexbin(x, y, gridsize=30, alpha=0.5, cmap=(
-                "Blues" if mech == "sizer" else "Oranges" if mech == "adder" else "Greys"
+                "Blues" if mech == "sizer" else "Purples" if mech == "adder" else "Greys"
             ), label=mech.capitalize(), mincnt=1)
         if not has_data:
             ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
@@ -3779,7 +3779,7 @@ def plot_pooled_dataset_overview_physical(
 
     Returns the path to the saved figure.
     """
-    colors = {"sizer": "steelblue", "adder": "darkorange", "unknown": "gray", "lfc": "tab:green"}
+    colors = {"sizer": "steelblue", "adder": "tab:purple", "unknown": "gray", "lfc": "tab:green"}
 
     # Collect pooled data per mechanism
     pooled = {
@@ -3959,7 +3959,7 @@ def plot_pooled_dataset_overview_physical(
                 continue
             has_data = True
             ax.hexbin(x, y, gridsize=30, alpha=0.5, cmap=(
-                "Blues" if mech == "sizer" else "Oranges" if mech == "adder" else "Greys"
+                "Blues" if mech == "sizer" else "Purples" if mech == "adder" else "Greys"
             ), label=mech.capitalize(), mincnt=1)
         if not has_data:
             ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)

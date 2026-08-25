@@ -784,7 +784,7 @@ def plot_fpt_distribution_comparison_from_FPTs(
 
     # -------- Plot 3x3 --------
     fig, axes = plt.subplots(3, 3, figsize=(21, 15))
-    colors = {"sizer": "steelblue", "adder": "darkorange"}
+    colors = {"sizer": "steelblue", "adder": "tab:purple"}
 
     ax_fpt_pdf = axes[0, 0]
     ax_fpt_cdf = axes[0, 1]

@@ -1689,10 +1689,10 @@ def main():
                         _lbl_a_ds = "adder"
                     _ax_ds.plot(
                         _t_births_ds[:_n_a_ds][_mask_a_ds], _lik_a_ds[_mask_a_ds],
-                        label=_lbl_a_ds, marker="s", color="tab:orange",
+                        label=_lbl_a_ds, marker="s", color="tab:purple",
                     )
                     if _pct_ll_a_ds is not None:
-                        _ax_ds.axhline(_pct_ll_a_ds, color="tab:orange", linestyle="--", linewidth=1.2)
+                        _ax_ds.axhline(_pct_ll_a_ds, color="tab:purple", linestyle="--", linewidth=1.2)
                 if _ll_lfc_ds is not None:
                     _n_lfc_ds = min(len(_t_births_ds), len(_ll_lfc_ds))
                     _lik_lfc_ds = _ll_lfc_ds[:_n_lfc_ds]
@@ -1752,10 +1752,10 @@ def main():
                         _lbl_gamma_ds = "gamma"
                     _ax_ds.plot(
                         _t_births_ds[:_n_gamma_ds][_mask_gamma_ds], _lik_gamma_ds[_mask_gamma_ds],
-                        label=_lbl_gamma_ds, marker="P", color="tab:purple",
+                        label=_lbl_gamma_ds, marker="P", color="goldenrod",
                     )
                     if _pct_ll_gamma_ds is not None:
-                        _ax_ds.axhline(_pct_ll_gamma_ds, color="tab:purple", linestyle="--", linewidth=1.2)
+                        _ax_ds.axhline(_pct_ll_gamma_ds, color="goldenrod", linestyle="--", linewidth=1.2)
                 if _ll_gaussian_ds is not None:
                     _n_gaussian_ds = min(len(_t_births_ds), len(_ll_gaussian_ds))
                     _lik_gaussian_ds = _ll_gaussian_ds[:_n_gaussian_ds]
@@ -1910,10 +1910,10 @@ def main():
                     if _ll_a_ds is not None:
                         _ax_zoom_ds.plot(
                             _t_births_ds[:_n_a_ds][_mask_a_ds], _lik_a_ds[_mask_a_ds],
-                            label=_lbl_a_ds, marker="s", color="tab:orange",
+                            label=_lbl_a_ds, marker="s", color="tab:purple",
                         )
                         if _pct_ll_a_ds is not None:
-                            _ax_zoom_ds.axhline(_pct_ll_a_ds, color="tab:orange", linestyle="--", linewidth=1.2)
+                            _ax_zoom_ds.axhline(_pct_ll_a_ds, color="tab:purple", linestyle="--", linewidth=1.2)
                     if _ll_lfc_ds is not None:
                         _ax_zoom_ds.plot(
                             _t_births_ds[:_n_lfc_ds][_mask_lfc_ds], _lik_lfc_ds[_mask_lfc_ds],
@@ -1931,10 +1931,10 @@ def main():
                     if _ll_gamma_ds is not None:
                         _ax_zoom_ds.plot(
                             _t_births_ds[:_n_gamma_ds][_mask_gamma_ds], _lik_gamma_ds[_mask_gamma_ds],
-                            label=_lbl_gamma_ds, marker="P", color="tab:purple",
+                            label=_lbl_gamma_ds, marker="P", color="goldenrod",
                         )
                         if _pct_ll_gamma_ds is not None:
-                            _ax_zoom_ds.axhline(_pct_ll_gamma_ds, color="tab:purple", linestyle="--", linewidth=1.2)
+                            _ax_zoom_ds.axhline(_pct_ll_gamma_ds, color="goldenrod", linestyle="--", linewidth=1.2)
                     if _ll_gaussian_ds is not None:
                         _ax_zoom_ds.plot(
                             _t_births_ds[:_n_gaussian_ds][_mask_gaussian_ds], _lik_gaussian_ds[_mask_gaussian_ds],
@@ -2691,7 +2691,7 @@ def main():
                         else:
                             _axes[0].set_title("Sizer (no MLE)")
                         if _ll_a_cells is not None:
-                            _axes[1].bar(np.arange(len(_ll_a_cells)), _ll_a_cells, color="tab:orange")
+                            _axes[1].bar(np.arange(len(_ll_a_cells)), _ll_a_cells, color="tab:purple")
                             _axes[1].set_xlabel("cell_idx")
                             _axes[1].set_ylabel("ll_cell")
                             _axes[1].set_title(f"Adder per-cell LL (lineage_{lid})")
@@ -2795,10 +2795,10 @@ def main():
                                 _lbl_a = "adder"
                             _ax.plot(
                                 _t_births[:_n_a][_mask_a], _lik_a[_mask_a],
-                                label=_lbl_a, marker="s", color="tab:orange",
+                                label=_lbl_a, marker="s", color="tab:purple",
                             )
                             if _pct_ll_a is not None:
-                                _ax.axhline(_pct_ll_a, color="tab:orange", linestyle="--", linewidth=1.2)
+                                _ax.axhline(_pct_ll_a, color="tab:purple", linestyle="--", linewidth=1.2)
                         if _ll_lfc_cells is not None:
                             _n_lfc = min(len(_t_births), len(_ll_lfc_cells))
                             _lik_lfc = _ll_lfc_cells[:_n_lfc]
@@ -2858,10 +2858,10 @@ def main():
                                 _lbl_gamma = "gamma"
                             _ax.plot(
                                 _t_births[:_n_gamma][_mask_gamma], _lik_gamma[_mask_gamma],
-                                label=_lbl_gamma, marker="P", color="tab:purple",
+                                label=_lbl_gamma, marker="P", color="goldenrod",
                             )
                             if _pct_ll_gamma is not None:
-                                _ax.axhline(_pct_ll_gamma, color="tab:purple", linestyle="--", linewidth=1.2)
+                                _ax.axhline(_pct_ll_gamma, color="goldenrod", linestyle="--", linewidth=1.2)
                         if _ll_gaussian_cells is not None:
                             _n_gaussian = min(len(_t_births), len(_ll_gaussian_cells))
                             _lik_gaussian = _ll_gaussian_cells[:_n_gaussian]
@@ -2995,10 +2995,10 @@ def main():
                             if _ll_a_cells is not None:
                                 _ax_zoom.plot(
                                     _t_births[:_n_a][_mask_a], _lik_a[_mask_a],
-                                    label=_lbl_a, marker="s", color="tab:orange",
+                                    label=_lbl_a, marker="s", color="tab:purple",
                                 )
                                 if _pct_ll_a is not None:
-                                    _ax_zoom.axhline(_pct_ll_a, color="tab:orange", linestyle="--", linewidth=1.2)
+                                    _ax_zoom.axhline(_pct_ll_a, color="tab:purple", linestyle="--", linewidth=1.2)
                             if _ll_lfc_cells is not None:
                                 _ax_zoom.plot(
                                     _t_births[:_n_lfc][_mask_lfc], _lik_lfc[_mask_lfc],
@@ -3016,10 +3016,10 @@ def main():
                             if _ll_gamma_cells is not None:
                                 _ax_zoom.plot(
                                     _t_births[:_n_gamma][_mask_gamma], _lik_gamma[_mask_gamma],
-                                    label=_lbl_gamma, marker="P", color="tab:purple",
+                                    label=_lbl_gamma, marker="P", color="goldenrod",
                                 )
                                 if _pct_ll_gamma is not None:
-                                    _ax_zoom.axhline(_pct_ll_gamma, color="tab:purple", linestyle="--", linewidth=1.2)
+                                    _ax_zoom.axhline(_pct_ll_gamma, color="goldenrod", linestyle="--", linewidth=1.2)
                             if _ll_gaussian_cells is not None:
                                 _ax_zoom.plot(
                                     _t_births[:_n_gaussian][_mask_gaussian], _lik_gaussian[_mask_gaussian],
