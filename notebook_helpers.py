@@ -597,3 +597,199 @@ def regenerate_core4_overlay_single(
     except Exception as exc:
         print(f"[regen] Error: {exc}")
         raise
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Validation-cell LL evaluation
+# ─────────────────────────────────────────────────────────────────────────────
+
+def compute_val_cell_ll(
+    datasets: list[str],
+    names: list[str],
+    cell_split_csv: str,
+    model_sizer: str,
+    scaler_sizer: str,
+    model_adder: str,
+    scaler_adder: str,
+    model_fptd: str,
+    scaler_fptd: str,
+    mechanisms: list[str] | None = None,
+    ll_percentile: float = 15.0,
+    device: str = "cpu",
+    alpha_cap: float = 50.0,
+    batch_size: int = 200_000,
+    presample: int = 300,
+    presample_topk: int = 10,
+) -> dict:
+    """Run a single MLE per mechanism on the concatenated validation-cell dataset.
+
+    All lineages from all datasets are pooled into one combined list.  A single
+    val_cells dict (re-indexed to the combined list) is built from *cell_split_csv*.
+    For each mechanism, one MLE is run on the combined lineage pool using only
+    val-cell contributions — the grid search itself only ever evaluates the
+    val-cell trimmed-mean objective.  This gives a single (theta, LL) per mechanism
+    on the held-out data.
+
+    Returns a dict mapping mechanism name -> float trimmed-mean LL (or np.nan).
+    Also returns the fitted parameters under the key ``"theta"``:
+      result["theta"]["sizer"] = (mu, tau, sigma) or None
+      result["theta"]["adder"] = (mu, tau, sigma) or None
+      result["theta"]["lfc"]   = (beta, sigma2_zeta) or None
+    """
+    import torch
+    from ml_estimation_dataset_algorithm import (
+        SurrogateGengamma,
+        normalize_dataset,
+        lineage_tensors,
+        load_observations_and_gt,
+        fit_theta_mle_dataset,
+        fit_lfc_mle_dataset,
+        fptd_ll_dataset,
+        fptd_loglik_per_cell,
+        fit_baseline_gengamma,
+        baseline_ll_dataset,
+        baseline_loglik_per_cell,
+    )
+
+    if mechanisms is None:
+        mechanisms = ["sizer", "adder", "lfc", "fptd", "baseline"]
+
+    # ── Parameter bounds (same as ml_estimation_dataset.py defaults) ──────────
+    bounds_sizer = {"mu": (0.3, 2.0), "tau": (1.0, 500.0), "sigma": (0.01, 1.0)}
+    bounds_adder = {"mu": (0.1, 1.5), "tau": (1.0, 500.0), "sigma": (0.01, 1.0)}
+    bounds_lfc   = {"beta": (-2.0, 2.0), "sigma2_zeta": (1e-4, 5.0)}
+
+    # ── Load cell split ───────────────────────────────────────────────────────
+    split_df = pd.read_csv(cell_split_csv)
+    val_cells_by_ds: dict[str, dict[int, set]] = {}
+    for _, row in split_df.iterrows():
+        if str(row.get("split", "")).strip().lower() != "val":
+            continue
+        ds_key   = str(row["dataset"]).strip()
+        lin_idx  = int(row["lineage_idx"])
+        cell_idx = int(row["cell_idx"])
+        val_cells_by_ds.setdefault(ds_key, {}).setdefault(lin_idx, set()).add(cell_idx)
+
+    # ── Load surrogates ───────────────────────────────────────────────────────
+    sur_sizer = SurrogateGengamma(model_sizer, scaler_sizer, device=device)
+    sur_adder = SurrogateGengamma(model_adder, scaler_adder, device=device)
+    sur_fptd  = SurrogateGengamma(model_fptd,  scaler_fptd,  device=device) if "fptd" in mechanisms else None
+
+    # ── Build combined lineage pool and re-indexed val_cells ──────────────────
+    all_lineages = []
+    combined_val_cells: dict[int, set] = {}
+    lin_offset = 0
+
+    for ds_path, ds_name in zip(datasets, names):
+        # Resolve cell_split key for this dataset.
+        # Normalize to lowercase+underscores for comparison so that e.g.
+        # csv_key="Tanouchi_37" matches ds_name="Tanouchi 37" or
+        # ds_path="./datasets/Tanouchi_ts_37.csv_with_f_orig.csv".
+        def _norm(s: str) -> str:
+            return s.lower().replace(" ", "_")
+
+        val_cells_ds: dict[int, set] | None = None
+        for csv_key, lin_dict in val_cells_by_ds.items():
+            if _norm(csv_key) in _norm(ds_path) or _norm(csv_key) == _norm(str(ds_name).strip()):
+                val_cells_ds = lin_dict
+                break
+        if val_cells_ds is None:
+            print(f"[val_ll] WARNING: no val cells found for '{ds_name}' — skipping dataset")
+            continue
+
+        obs, _, _ = load_observations_and_gt(ds_path)
+        obs_n, U0, T0 = normalize_dataset(obs)
+        L = obs_n.shape[0]
+
+        ds_lineages = []
+        for lid in range(L):
+            lin = lineage_tensors(obs_n[lid], device=device, alpha_cap=float(alpha_cap))
+            if lin:
+                ds_lineages.append((lid, lin))
+
+        n_val = sum(len(s) for s in val_cells_ds.values())
+        print(f"[val_ll] {ds_name}: {len(ds_lineages)} lineages, {n_val} val cells in split")
+
+        for orig_lid, lin in ds_lineages:
+            global_lin_idx = lin_offset + len(all_lineages) - lin_offset
+            # simpler: track insertion order
+            new_idx = len(all_lineages)
+            all_lineages.append(lin)
+            if orig_lid in val_cells_ds:
+                combined_val_cells[new_idx] = val_cells_ds[orig_lid]
+
+        lin_offset = len(all_lineages)
+
+    if not all_lineages:
+        print("[val_ll] No lineages loaded — returning all NaN")
+        return {m: np.nan for m in mechanisms}
+
+    total_val = sum(len(s) for s in combined_val_cells.values())
+    print(f"\n[val_ll] Combined pool: {len(all_lineages)} lineages, {total_val} val cells total")
+
+    rng = np.random.default_rng(0)
+    result: dict = {m: np.nan for m in mechanisms}
+    result["theta"] = {}
+
+    # ── sizer MLE on val cells ────────────────────────────────────────────────
+    if "sizer" in mechanisms:
+        print("\n[val_ll] Fitting sizer on val cells …")
+        ll_s, th_s = fit_theta_mle_dataset(
+            all_lineages, "sizer", sur_sizer, bounds_sizer,
+            presample=presample, presample_topk=presample_topk,
+            rng=rng, batch_size=batch_size, percentile=ll_percentile,
+            val_cells=combined_val_cells,
+        )
+        result["sizer"] = ll_s if (np.isfinite(ll_s) and ll_s > -1e20) else np.nan
+        result["theta"]["sizer"] = th_s
+        print(f"[val_ll] sizer: ll={result['sizer']:.4f}, theta={th_s}")
+
+    # ── adder MLE on val cells ────────────────────────────────────────────────
+    if "adder" in mechanisms:
+        print("\n[val_ll] Fitting adder on val cells …")
+        ll_a, th_a = fit_theta_mle_dataset(
+            all_lineages, "adder", sur_adder, bounds_adder,
+            presample=presample, presample_topk=presample_topk,
+            rng=rng, batch_size=batch_size, percentile=ll_percentile,
+            val_cells=combined_val_cells,
+        )
+        result["adder"] = ll_a if (np.isfinite(ll_a) and ll_a > -1e20) else np.nan
+        result["theta"]["adder"] = th_a
+        print(f"[val_ll] adder: ll={result['adder']:.4f}, theta={th_a}")
+
+    # ── lfc MLE on val cells ──────────────────────────────────────────────────
+    if "lfc" in mechanisms:
+        print("\n[val_ll] Fitting lfc on val cells …")
+        ll_lfc, th_lfc = fit_lfc_mle_dataset(
+            all_lineages, bounds_lfc=bounds_lfc, percentile=ll_percentile,
+            val_cells=combined_val_cells,
+        )
+        result["lfc"] = ll_lfc if (np.isfinite(ll_lfc) and ll_lfc > -1e20) else np.nan
+        result["theta"]["lfc"] = th_lfc
+        print(f"[val_ll] lfc: ll={result['lfc']:.4f}, theta={th_lfc}")
+
+    # ── fptd — no MLE, evaluate on val cells ─────────────────────────────────
+    if "fptd" in mechanisms and sur_fptd is not None:
+        print("\n[val_ll] Evaluating fptd on val cells …")
+        ll_fptd = fptd_ll_dataset(
+            all_lineages, sur_fptd, percentile=ll_percentile,
+            val_cells=combined_val_cells,
+        )
+        result["fptd"] = ll_fptd if np.isfinite(ll_fptd) else np.nan
+        print(f"[val_ll] fptd: ll={result['fptd']:.4f}")
+
+    # ── baseline — fit to val-cell T distribution, evaluate on val cells ──────
+    if "baseline" in mechanisms:
+        print("\n[val_ll] Fitting baseline on val cells …")
+        bl_params = fit_baseline_gengamma(all_lineages, val_cells=combined_val_cells)
+        if bl_params is not None:
+            ll_bl = baseline_ll_dataset(
+                all_lineages, bl_params, percentile=ll_percentile,
+                val_cells=combined_val_cells,
+            )
+            result["baseline"] = ll_bl if np.isfinite(ll_bl) else np.nan
+            result["theta"]["baseline"] = bl_params
+        print(f"[val_ll] baseline: ll={result['baseline']:.4f}")
+
+    print("\n[val_ll] Done.")
+    return result

@@ -996,6 +996,7 @@ def loglik_dataset(
     surrogate: SurrogateGengamma,
     batch_size: int = 200000,
     percentile: float = 85.0,
+    val_cells: Optional[dict] = None,
 ) -> torch.Tensor:
     """
     Dataset log-likelihood under hypothesis hyp with surrogate FPTD, shared theta_u.
@@ -1006,6 +1007,13 @@ def loglik_dataset(
 
     For speed, we concatenate per-cycle features across all lineages and do
     the surrogate forward pass in chunks (batch_size).
+
+    val_cells : dict[lin_idx -> set[cell_idx]] or None
+        When provided, only contributions from cells in this set are included in the
+        trimmed mean.  Features are still computed from all cells (predecessors are
+        always needed), but contributions from excluded cells are discarded after the
+        forward pass.  Cell indices are 0-based within each lineage (cell 0 = initial
+        term, cell k = FPT term for cycle k, k >= 1).
     """
     mu_u, tau_u, sig_u = theta_u
     device = mu_u.device
@@ -1013,13 +1021,15 @@ def loglik_dataset(
 
     # Initial terms across lineages
     y0_list = []
+    y0_mask = []  # True = include in trimmed mean (val cell filter)
     # Per-cycle concatenation buffers
     Tk_all = []
     u0_all = []
     xb_all = []
     alpha_all = []
+    fpt_mask_all = []  # True = include in trimmed mean
 
-    for lin in lineages:
+    for lin_idx, lin in enumerate(lineages):
         xb = lin["xb"]
         xd = lin["xd"]
         T = lin["T"]
@@ -1028,6 +1038,11 @@ def loglik_dataset(
 
         y0 = xd[0] if hyp == "sizer" else delta[0]
         y0_list.append(y0)
+        if val_cells is not None:
+            allowed = val_cells.get(lin_idx, set())
+            y0_mask.append(0 in allowed)
+        else:
+            y0_mask.append(True)
 
         # cycles 1..end contribute FPT terms (consistent with your lineage code)
         if xb.numel() >= 2:
@@ -1035,23 +1050,30 @@ def loglik_dataset(
             xb_k = xb[1:]
             alpha_k = alpha[1:]
             Tk = T[1:]
+            n_fpt = Tk.numel()
 
-            # append
             Tk_all.append(Tk)
             u0_all.append(u0_prev)
             xb_all.append(xb_k)
             alpha_all.append(alpha_k)
+
+            if val_cells is not None:
+                allowed = val_cells.get(lin_idx, set())
+                fpt_mask_all.append(np.array([k in allowed for k in range(1, n_fpt + 1)], dtype=bool))
+            else:
+                fpt_mask_all.append(np.ones(n_fpt, dtype=bool))
 
     if len(y0_list) == 0:
         return torch.tensor(-1e30, device=device, dtype=dtype)
 
     y0s = torch.stack(y0_list)
     ll0_parts = normal_logpdf(y0s, mu_u, sig_u)  # per-lineage initial terms, shape (L,)
+    y0_mask_np = np.array(y0_mask, dtype=bool)
 
     # If no FPT terms exist (degenerate), return trimmed mean above percentile of initial terms
     if len(Tk_all) == 0:
         contribs_np = ll0_parts.detach().cpu().numpy()
-        contribs_np = contribs_np[np.isfinite(contribs_np)]
+        contribs_np = contribs_np[y0_mask_np & np.isfinite(contribs_np)]
         if len(contribs_np) == 0:
             return torch.tensor(-1e30, device=device, dtype=dtype)
         min_ll = np.percentile(contribs_np, percentile)
@@ -1064,6 +1086,7 @@ def loglik_dataset(
     u0_prev = torch.cat(u0_all, dim=0)
     xb_k = torch.cat(xb_all, dim=0)
     alpha_k = torch.cat(alpha_all, dim=0)
+    fpt_mask_np = np.concatenate(fpt_mask_all) if fpt_mask_all else np.ones(0, dtype=bool)
 
     eps = 1e-12
     # Feature matrix (M, 12)
@@ -1111,9 +1134,14 @@ def loglik_dataset(
 
     ll_fpt_all = torch.cat(ll_fpt_parts, dim=0)  # shape (M,)
 
-    # Collect all per-cell contributions and take trimmed mean above the percentile threshold
-    all_contribs = torch.cat([ll0_parts, ll_fpt_all], dim=0)
-    contribs_np = all_contribs.detach().cpu().numpy()
+    # Apply val_cells masks and collect contributions
+    ll0_np = ll0_parts.detach().cpu().numpy()
+    ll_fpt_np = ll_fpt_all.detach().cpu().numpy()
+
+    ll0_masked = ll0_np[y0_mask_np]
+    ll_fpt_masked = ll_fpt_np[fpt_mask_np]
+
+    contribs_np = np.concatenate([ll0_masked, ll_fpt_masked])
     contribs_np = contribs_np[np.isfinite(contribs_np)]
     if len(contribs_np) == 0:
         return torch.tensor(-1e30, device=device, dtype=dtype)
@@ -1205,6 +1233,7 @@ def presample_seeds_dataset(
     batch_size: int = 200000,
     percentile: float = 85.0,
     fix_mu: Optional[float] = None,
+    val_cells: Optional[dict] = None,
 ) -> List[Tuple[float, float, float]]:
     """
     Sample theta candidates on a deterministic two-stage coarse-to-fine grid and return top-k
@@ -1252,7 +1281,7 @@ def presample_seeds_dataset(
             sig_t = torch.tensor(float(sig), device=device, dtype=dtype)
 
             with torch.no_grad():
-                ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
+                ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile, val_cells=val_cells)
                 llv = float(ll.detach().cpu())
             if np.isfinite(llv) and llv > -1e20:
                 cands.append((llv, mu_fixed, tau, sig))
@@ -1287,7 +1316,7 @@ def presample_seeds_dataset(
             sig_t = torch.tensor(float(sig), device=device, dtype=dtype)
 
             with torch.no_grad():
-                ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
+                ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile, val_cells=val_cells)
                 llv = float(ll.detach().cpu())
             if np.isfinite(llv) and llv > -1e20:
                 cands.append((llv, mu_fixed, tau, sig))
@@ -1315,7 +1344,7 @@ def presample_seeds_dataset(
         sig_t = torch.tensor(float(sig), device=device, dtype=dtype)
 
         with torch.no_grad():
-            ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
+            ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile, val_cells=val_cells)
             llv = float(ll.detach().cpu())
         if np.isfinite(llv) and llv > -1e20:
             cands.append((llv, mu, tau, sig))
@@ -1355,7 +1384,7 @@ def presample_seeds_dataset(
         sig_t = torch.tensor(float(sig), device=device, dtype=dtype)
 
         with torch.no_grad():
-            ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
+            ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile, val_cells=val_cells)
             llv = float(ll.detach().cpu())
         if np.isfinite(llv) and llv > -1e20:
             cands.append((llv, mu, tau, sig))
@@ -1389,6 +1418,7 @@ def fit_theta_mle_dataset(
     batch_size: int = 200000,
     percentile: float = 85.0,
     fix_mu: Optional[float] = None,
+    val_cells: Optional[dict] = None,
 ) -> Tuple[float, Optional[Tuple[float, float, float]]]:
     """
     Maximize dataset log-likelihood for one dataset and hypothesis.
@@ -1396,6 +1426,9 @@ def fit_theta_mle_dataset(
     (coarse sweep over the full bounds followed by a fine sweep around the coarse peak).
     When fix_mu is not None, the grid search is 2D (tau × sigma) with mu fixed to the given value.
     steps, lr, lbfgs_steps, and restarts are retained for backward compatibility but are not used.
+
+    val_cells : dict[lin_idx -> set[cell_idx]] or None
+        When provided, the grid search and final evaluation use only val-cell contributions.
     """
     rng = rng if rng is not None else np.random.default_rng()
     device = lineages[0]["xb"].device
@@ -1409,7 +1442,7 @@ def fit_theta_mle_dataset(
     seeds = presample_seeds_dataset(
         lineages, hyp, surrogate, bounds, rng=rng,
         n_samples=presample, topk=presample_topk, batch_size=batch_size, percentile=percentile,
-        fix_mu=fix_mu,
+        fix_mu=fix_mu, val_cells=val_cells,
     )
 
     mu0, tau0, sig0 = seeds[0]
@@ -1418,7 +1451,7 @@ def fit_theta_mle_dataset(
     sig_t = torch.tensor(float(sig0), device=device, dtype=dtype)
 
     with torch.no_grad():
-        ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile)
+        ll = loglik_dataset((mu_t, tau_t, sig_t), hyp, lineages, surrogate, batch_size=batch_size, percentile=percentile, val_cells=val_cells)
         llv = float(ll.detach().cpu())
 
     if np.isfinite(llv) and llv > -1e20:
@@ -1478,20 +1511,30 @@ def _lfc_per_cell_contribs(
     lineages: List[Dict[str, torch.Tensor]],
     beta: float,
     sigma2_zeta: float,
+    val_cells: Optional[dict] = None,
 ) -> np.ndarray:
     """Per-cell Gaussian log-pdf contributions for the LFC hypothesis.
 
     T^k ~ N((log(2) - beta * log(2 * x_b^k)) / alpha^k, sigma2_zeta / (alpha^k)^2)
 
     Returns a 1-D numpy array of per-cell log-pdf values.
+
+    val_cells : dict[lin_idx -> set[cell_idx]] or None
+        When provided, only cells whose index is in the corresponding set are included.
     """
     phi_list = []
     xb_list = []
     alpha_list = []
-    for lin in lineages:
+    for lin_idx, lin in enumerate(lineages):
         alpha = lin["alpha"].cpu().numpy()
         T = lin["T"].cpu().numpy()
         xb = lin["xb"].cpu().numpy()
+        if val_cells is not None:
+            allowed = val_cells.get(lin_idx, set())
+            keep = np.array([k in allowed for k in range(len(T))], dtype=bool)
+            alpha = alpha[keep]
+            T = T[keep]
+            xb = xb[keep]
         phi_list.append(alpha * T)
         xb_list.append(xb)
         alpha_list.append(alpha)
@@ -2419,13 +2462,16 @@ def gengamma_ols_ll_dataset(
 
 def fit_baseline_gengamma(
     lineages: List[Dict[str, torch.Tensor]],
+    val_cells: Optional[dict] = None,
 ) -> Optional[Tuple[float, float, float]]:
     """Fit a generalized gamma distribution (loc=0) to all finite positive T values
     across the given lineages.
 
     Parameters
     ----------
-    lineages : list of lineage dicts (from lineage_tensors), each must have a 'T' key.
+    lineages  : list of lineage dicts (from lineage_tensors), each must have a 'T' key.
+    val_cells : dict[lin_idx -> set[cell_idx]] or None
+                When provided, only T values from val cells are used for fitting.
 
     Returns
     -------
@@ -2433,8 +2479,12 @@ def fit_baseline_gengamma(
     """
     from scipy.stats import gengamma as _scipy_gengamma
     T_all = []
-    for lin in lineages:
+    for lin_idx, lin in enumerate(lineages):
         T_np = lin["T"].cpu().numpy()
+        if val_cells is not None:
+            allowed = val_cells.get(lin_idx, set())
+            mask = np.array([k in allowed for k in range(len(T_np))], dtype=bool)
+            T_np = T_np[mask]
         fin = T_np[np.isfinite(T_np) & (T_np > 0)]
         if fin.size > 0:
             T_all.append(fin)
@@ -2503,6 +2553,7 @@ def baseline_ll_dataset(
     lineages: List[Dict[str, torch.Tensor]],
     baseline_params: Tuple[float, float, float],
     percentile: float = 5.0,
+    val_cells: Optional[dict] = None,
 ) -> float:
     """Dataset-level trimmed-mean per-cell log-likelihood under the baseline model.
 
@@ -2511,14 +2562,20 @@ def baseline_ll_dataset(
     lineages        : list of lineage dicts
     baseline_params : (a, c, scale) from fit_baseline_gengamma
     percentile      : bottom percentile to discard before computing mean
+    val_cells       : dict[lin_idx -> set[cell_idx]] or None
+                      When provided, only cells in the set contribute to the mean.
 
     Returns
     -------
     float : trimmed mean per-cell log-likelihood, or np.nan if none valid
     """
     all_ll = []
-    for lin in lineages:
+    for lin_idx, lin in enumerate(lineages):
         ll = baseline_loglik_per_cell(lin, baseline_params)
+        if val_cells is not None:
+            allowed = val_cells.get(lin_idx, set())
+            mask = np.array([k in allowed for k in range(len(ll))], dtype=bool)
+            ll = ll[mask]
         fin = ll[np.isfinite(ll)]
         if fin.size > 0:
             all_ll.append(fin)
@@ -2693,6 +2750,7 @@ def fit_lfc_mle_dataset(
     lineages: List[Dict[str, torch.Tensor]],
     bounds_lfc: Dict[str, Tuple[float, float]],
     percentile: float = 85.0,
+    val_cells: Optional[dict] = None,
 ) -> Tuple[float, Optional[Tuple[float, float]]]:
     """MLE for the LFC hypothesis using a two-stage 100x100 coarse-to-fine grid search.
 
@@ -2703,6 +2761,8 @@ def fit_lfc_mle_dataset(
     lineages : list of lineage dicts (from lineage_tensors)
     bounds_lfc : dict with keys "beta" and "sigma2_zeta", each a (lo, hi) tuple
     percentile : trimmed-mean percentile threshold (same as sizer/adder)
+    val_cells  : dict[lin_idx -> set[cell_idx]] or None
+                 When provided, the grid search uses only val-cell contributions.
 
     Returns
     -------
@@ -2720,7 +2780,7 @@ def fit_lfc_mle_dataset(
     sigma2_coarse = np.logspace(np.log10(_s2_lo_safe), np.log10(max(sigma2_hi, _s2_lo_safe * 1.01)), 100)
 
     def _eval(b, s2):
-        contribs = _lfc_per_cell_contribs(lineages, b, s2)
+        contribs = _lfc_per_cell_contribs(lineages, b, s2, val_cells=val_cells)
         fin = contribs[np.isfinite(contribs)]
         if len(fin) == 0:
             return -1e30
