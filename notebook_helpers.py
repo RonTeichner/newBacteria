@@ -620,6 +620,7 @@ def compute_val_cell_ll(
     batch_size: int = 200_000,
     presample: int = 300,
     presample_topk: int = 10,
+    cache_path: str | None = None,
 ) -> dict:
     """Run a single MLE per mechanism on the concatenated validation-cell dataset.
 
@@ -635,7 +636,20 @@ def compute_val_cell_ll(
       result["theta"]["sizer"] = (mu, tau, sigma) or None
       result["theta"]["adder"] = (mu, tau, sigma) or None
       result["theta"]["lfc"]   = (beta, sigma2_zeta) or None
+
+    cache_path : str or None
+        If provided, the result dict is saved to this path as a JSON file after
+        the first run.  On subsequent calls with the same path, the saved result
+        is loaded and returned immediately without rerunning the MLE.
+        Pass cache_path=None (default) to always recompute.
     """
+    import json as _json
+
+    if cache_path is not None and os.path.exists(cache_path):
+        print(f"[val_ll] Loading cached results from {cache_path}")
+        with open(cache_path) as _f:
+            return _json.load(_f)
+
     import torch
     from ml_estimation_dataset_algorithm import (
         SurrogateGengamma,
@@ -792,4 +806,20 @@ def compute_val_cell_ll(
         print(f"[val_ll] baseline: ll={result['baseline']:.4f}")
 
     print("\n[val_ll] Done.")
+
+    if cache_path is not None:
+        os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
+        # Convert any non-serialisable values (nan, tuples) for JSON
+        def _to_json(obj):
+            if isinstance(obj, float) and np.isnan(obj):
+                return None
+            if isinstance(obj, tuple):
+                return list(obj)
+            if isinstance(obj, dict):
+                return {k: _to_json(v) for k, v in obj.items()}
+            return obj
+        with open(cache_path, "w") as _f:
+            _json.dump(_to_json(result), _f, indent=2)
+        print(f"[val_ll] Results saved to {cache_path}")
+
     return result
