@@ -991,12 +991,25 @@ def train(args):
         print(f"Total cells: {N}")
 
         # ------------------------------------------------------------------
-        # 2.  Train / validation split
+        # 2.  Train / validation split (balanced: fixed val count per dataset)
         # ------------------------------------------------------------------
-        idx = rng.permutation(N)
-        n_val = max(1, int(N * args.val_frac))
-        idx_val = idx[:n_val]
-        idx_tr  = idx[n_val:]
+        # Each dataset contributes at most val_frac of its cells, capped so
+        # that no dataset dominates the validation set.  The cap is the
+        # minimum across datasets of floor(n_ds * val_frac), which keeps the
+        # val set balanced regardless of dataset size differences.
+        n_val_per_ds_uncapped = [max(1, int(n * args.val_frac)) for n in dataset_cell_counts]
+        n_val_target = min(n_val_per_ds_uncapped)
+        idx_val_list = []
+        idx_tr_list  = []
+        cumsum = np.concatenate([[0], np.cumsum(dataset_cell_counts)])
+        for ds_i, n_ds in enumerate(dataset_cell_counts):
+            ds_idx = np.arange(cumsum[ds_i], cumsum[ds_i + 1])
+            ds_perm = rng.permutation(len(ds_idx))
+            n_val_ds = n_val_target
+            idx_val_list.append(ds_idx[ds_perm[:n_val_ds]])
+            idx_tr_list.append(ds_idx[ds_perm[n_val_ds:]])
+        idx_val = np.concatenate(idx_val_list)
+        idx_tr  = np.concatenate(idx_tr_list)
 
         # ------------------------------------------------------------------
         # 2b. Save cell split CSV
