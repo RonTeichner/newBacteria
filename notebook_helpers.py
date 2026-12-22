@@ -362,8 +362,13 @@ def run_ml_estimation_bootstrap(
         base_argv.append("--verbose")
     if skip_heavy_plots:
         base_argv.append("--skip-heavy-plots")
-    if fptd_cell_split is not None:
-        base_argv.extend(["--fptd-cell-split", fptd_cell_split])
+    # The split is keyed by (dataset name found in the file path, lineage position in
+    # the file). Each crop is a new file holding a subset of lineages, so the split is
+    # remapped per run: rows of dropped lineages are removed, kept lineages are
+    # renumbered to their position in the crop, and the dataset key becomes the crop
+    # file name. Without this the val cells would not match (FPTD scored on all cells,
+    # training cells included) or would point at the wrong lineages.
+    split_df = pd.read_csv(fptd_cell_split) if fptd_cell_split is not None else None
 
     # ── Bootstrap loop ────────────────────────────────────────────────────
     for i in range(n_bootstrap):
@@ -376,6 +381,7 @@ def run_ml_estimation_bootstrap(
 
         # Create per-run lineage crops
         crop_paths = []
+        crop_splits = []
         for j, (obs, gt, name) in enumerate(zip(datasets_obs, datasets_gt, names)):
             n_lin  = obs.shape[0]
             n_crop = max(1, int(np.floor(n_lin * crop_fraction)))
@@ -392,6 +398,15 @@ def run_ml_estimation_bootstrap(
             with open(crop_path, "wb") as fh:
                 pickle.dump({"observations": obs_crop, "gt_theta_u_list": gt_crop}, fh)
             crop_paths.append(crop_path)
+            if split_df is not None:
+                keys = [k for k in split_df["dataset"].astype(str).unique() if k in datasets[j]]
+                if keys:
+                    new_pos = {int(old): new for new, old in enumerate(idx)}
+                    rows = split_df[(split_df["dataset"].astype(str) == keys[0])
+                                    & split_df["lineage_idx"].isin(new_pos)].copy()
+                    rows["lineage_idx"] = rows["lineage_idx"].map(new_pos)
+                    rows["dataset"] = os.path.splitext(os.path.basename(crop_path))[0]
+                    crop_splits.append(rows)
 
         # Build argv for this run and call ml_estimation_dataset in-process
         argv = [
@@ -401,6 +416,10 @@ def run_ml_estimation_bootstrap(
             "--out",        bs._RESULTS_CSV,
             "--outdirName", run_outdir,
         ] + base_argv
+        if crop_splits:
+            run_split = os.path.join(crop_dir, "fptd_cell_split.csv")
+            pd.concat(crop_splits, ignore_index=True).to_csv(run_split, index=False)
+            argv.extend(["--fptd-cell-split", run_split])
 
         try:
             if collapse_output:

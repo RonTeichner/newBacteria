@@ -107,6 +107,7 @@ from ml_estimation_dataset_algorithm import (
     infer_truth_from_name,
     _try_dataset_gt,
     _lfc_per_cell_contribs,
+    lfc_loglik_per_cell,
     fptd_ll_dataset,
     gamma_ll_dataset,
     gaussian_ll_dataset,
@@ -1531,18 +1532,12 @@ def main():
                 _ll_lfc_ds = None
                 if _ok_lfc_ds:
                     _alpha_ds = _lin_ds["alpha"].cpu().numpy()
-                    _T_ds = _lin_ds["T"].cpu().numpy()
-                    _xb_ds = _lin_ds["xb"].cpu().numpy()
-                    _phi_ds = _alpha_ds * _T_ds
-                    _valid_ds = np.isfinite(_phi_ds) & np.isfinite(_xb_ds) & (_xb_ds > 0)
-                    if _valid_ds.any():
-                        _mu_lfc_ds = np.log(2.0) - _beta_lfc_ds * np.log(np.maximum(2.0 * _xb_ds[_valid_ds], 1e-12))
-                        _ll_lfc_valid_ds = (
-                            -0.5 * np.log(2 * np.pi * _sigma2_lfc_ds)
-                            - 0.5 * (_phi_ds[_valid_ds] - _mu_lfc_ds) ** 2 / _sigma2_lfc_ds
-                        )
-                        _ll_lfc_ds = np.full(len(_phi_ds), np.nan)
-                        _ll_lfc_ds[_valid_ds] = _ll_lfc_valid_ds
+                    _ll_lfc_ds = lfc_loglik_per_cell(
+                        _alpha_ds * _lin_ds["T"].cpu().numpy(), _lin_ds["xb"].cpu().numpy(),
+                        _beta_lfc_ds, _sigma2_lfc_ds, _alpha_ds,
+                    )
+                    if not np.isfinite(_ll_lfc_ds).any():
+                        _ll_lfc_ds = None
 
                 _ll_fptd_ds = None
                 if sur_fptd_main is not None and "f" in _lin_ds:
@@ -2097,18 +2092,11 @@ def main():
                         _ll_lfc_c = None
                         if _ok_lfc_c:
                             _alpha_c = _lin_c["alpha"].cpu().numpy()
-                            _T_c = _lin_c["T"].cpu().numpy()
-                            _xb_c = _lin_c["xb"].cpu().numpy()
-                            _phi_c = _alpha_c * _T_c
-                            _valid_c = np.isfinite(_phi_c) & np.isfinite(_xb_c) & (_xb_c > 0)
-                            _ll_lfc_c = np.full(len(_phi_c), np.nan)
-                            if _valid_c.any():
-                                _log_2xb_c = np.log(np.maximum(2.0 * _xb_c[_valid_c], 1e-12))
-                                _mean_c = np.log(2.0) - _beta_lfc_c * _log_2xb_c
-                                _ll_lfc_c[_valid_c] = (
-                                    -0.5 * np.log(2 * np.pi * _sigma2_lfc_c)
-                                    - 0.5 * (_phi_c[_valid_c] - _mean_c) ** 2 / _sigma2_lfc_c
-                                )
+                            # Density of T (includes log(alpha) Jacobian), same as the LFC fit.
+                            _ll_lfc_c = lfc_loglik_per_cell(
+                                _alpha_c * _lin_c["T"].cpu().numpy(), _lin_c["xb"].cpu().numpy(),
+                                _beta_lfc_c, _sigma2_lfc_c, _alpha_c,
+                            )
 
                         _ll_fptd_c = None
                         if sur_fptd_main is not None and "f" in _lin_c:
@@ -2623,19 +2611,12 @@ def main():
                         _ll_lfc_cells = None
                         if ok_lfc and np.isfinite(beta_lfc) and np.isfinite(sigma2_lfc) and sigma2_lfc > 0:
                             _alpha_lfc = lin["alpha"].cpu().numpy()
-                            _T_lfc = lin["T"].cpu().numpy()
-                            _xb_lfc = lin["xb"].cpu().numpy()
-                            _phi_lfc = _alpha_lfc * _T_lfc
-                            _valid_lfc = np.isfinite(_phi_lfc) & np.isfinite(_xb_lfc) & (_xb_lfc > 0)
-                            if _valid_lfc.any():
-                                _mu_lfc = np.log(2.0) - beta_lfc * np.log(np.maximum(2.0 * _xb_lfc[_valid_lfc], 1e-12))
-                                _ll_lfc_cells_valid = (
-                                    -0.5 * np.log(2 * np.pi * sigma2_lfc)
-                                    - 0.5 * (_phi_lfc[_valid_lfc] - _mu_lfc) ** 2 / sigma2_lfc
-                                )
-                                # Store as full array (nan where invalid) aligned with cell index
-                                _ll_lfc_cells = np.full(len(_phi_lfc), np.nan)
-                                _ll_lfc_cells[_valid_lfc] = _ll_lfc_cells_valid
+                            _ll_lfc_cells = lfc_loglik_per_cell(
+                                _alpha_lfc * lin["T"].cpu().numpy(), lin["xb"].cpu().numpy(),
+                                beta_lfc, sigma2_lfc, _alpha_lfc,
+                            )
+                            if not np.isfinite(_ll_lfc_cells).any():
+                                _ll_lfc_cells = None
 
                         _ll_fptd_cells = None
                         if sur_fptd_main is not None and "f" in lin:
@@ -3419,18 +3400,10 @@ def main():
 
                     if _ok_lfc:
                         _alpha_pc = _lin["alpha"].cpu().numpy()
-                        _T_pc = _lin["T"].cpu().numpy()
-                        _xb_pc = _lin["xb"].cpu().numpy()
-                        _phi_pc = _alpha_pc * _T_pc
-                        _valid_pc = np.isfinite(_phi_pc) & np.isfinite(_xb_pc) & (_xb_pc > 0)
-                        _ll_lfc_pc = np.full(len(_phi_pc), np.nan)
-                        if _valid_pc.any():
-                            _log_2xb_pc = np.log(np.maximum(2.0 * _xb_pc[_valid_pc], 1e-12))
-                            _mean_pc = np.log(2.0) - _beta_lfc * _log_2xb_pc
-                            _ll_lfc_pc[_valid_pc] = (
-                                -0.5 * np.log(2 * np.pi * _sigma2_lfc)
-                                - 0.5 * (_phi_pc[_valid_pc] - _mean_pc) ** 2 / _sigma2_lfc
-                            )
+                        _ll_lfc_pc = lfc_loglik_per_cell(
+                            _alpha_pc * _lin["T"].cpu().numpy(), _lin["xb"].cpu().numpy(),
+                            _beta_lfc, _sigma2_lfc, _alpha_pc,
+                        )
                         for _cell_idx, _ll_val in enumerate(_ll_lfc_pc):
                             lfc_cell_rows.append({
                                 "dataset": _ds_display,
